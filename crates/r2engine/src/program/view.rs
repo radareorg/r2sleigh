@@ -401,7 +401,7 @@ impl<S: Source + Sync + 'static> crate::body::Program for View<'_, S> {
     }
 
     fn interrupt_halts(&self, arch: &str, vector: u64) -> Option<r2source::Citation> {
-        r2source::Citation::interrupt(super::kernel(self.source().container()), arch, vector)
+        r2source::Citation::interrupt(&super::kernel(self.source().container()), arch, vector)
     }
 
     fn supervisor_halts(&self, entry: u64, instruction: u64) -> Option<r2source::Citation> {

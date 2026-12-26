@@ -1480,17 +1480,19 @@ pub(crate) fn declared_return(
             .and_then(|name| Citation::runtime(name.text()))
             .map(|citation| Return::Never(Never::cited(citation)));
     };
-    // Only a cited row states a "never" (D485), under what its binding rests on (D701); a row
-    // that does not states the import comes back, and with no cited row nothing decides (D797).
+    // Only a cited table states either way (D485, D831), under what its binding rests on (D701);
+    // a mangled name's row, an uncited one, or none leaves the call undecided (D797).
+    let unstated = Return::Unknown(ReturnUnknown::Unstated);
     let Some(row) = imports.row(name.text()) else {
-        return Some(Return::Unknown(ReturnUnknown::Unstated));
+        return Some(unstated);
     };
     Some(match row.noreturn {
-        false => Return::Comes,
-        true => match imports.citation(name.text(), row) {
+        r2abi::RowNoreturn::Stated(false) => Return::Comes,
+        r2abi::RowNoreturn::Stated(true) => match imports.citation(name.text(), row) {
             Some(citation) => Return::Never(Never::cited(citation)),
-            None => Return::Unknown(ReturnUnknown::Unstated),
+            None => unstated,
         },
+        r2abi::RowNoreturn::Unstated => unstated,
     })
 }
 
@@ -3728,16 +3730,19 @@ impl Native<'_> {
 
 /// The supervisor calls of a walked body whose number its convention seal folds to a constant a
 /// kernel row says never returns, by instruction (D505). One seal, then `O(ops)`.
-pub(crate) fn supervisor_halts(
+pub(crate) fn supervisor_halts<R>(
     target: &NativeTarget<'_>,
     program: &dyn Program,
-    kernel: r2abi::Kernel,
+    kernel: &r2source::Known<r2abi::Kernel, R>,
     (arch, bits): (&str, u32),
     body: crate::body::Body,
 ) -> BTreeMap<u64, r2source::Citation> {
     let entry = body.entry;
     let spec = target.arch.spec();
-    let table = r2abi::Syscalls::for_kernel(kernel, arch, bits);
+    // The number register is read for the kernel however it is held; the citation keeps its premise.
+    let linux = r2source::Premises::from_iter([r2source::Premise::LinuxKernel]);
+    let table = (kernel.granted(&linux))
+        .and_then(|kernel| r2abi::Syscalls::for_kernel(*kernel, arch, bits));
     let number = table
         .and_then(|table| r2sleigh_lift::lifted_register_storage(spec, table.number_register()));
     let (Some(number), Ok(native)) = (number, Native::over(target, program)) else {

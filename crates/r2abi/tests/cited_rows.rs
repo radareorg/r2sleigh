@@ -1,7 +1,7 @@
 //! Each cited row names its header on `.include=`, sits under a comment naming its standard, and
 //! states its tail where it spells `...` (doc/adr-call-boundary.md, S8).
 
-use r2abi::{CLibrary, Dll, Halt, Handle, LibraryId, LibraryRows, Release, Tail};
+use r2abi::{CLibrary, Dll, Halt, Handle, LibraryId, LibraryRows, Release, RowNoreturn, Tail};
 
 /// Each cited table and the fewest rows it holds.
 const CITED: [(&str, usize); 13] = [
@@ -196,7 +196,9 @@ fn no_uncited_row_states_noreturn() {
         (CLibrary::Bionic, ["__stack_chk_fail", "_Unwind_Resume"]),
     ] {
         let rows = LibraryRows::embedded(library);
-        let uncited = rows.rows().filter(|row| row.noreturn && !row.cited());
+        // An uncited row states nothing either way: not "never", and not "comes back" (D831).
+        let uncited =
+            (rows.rows()).filter(|row| !row.cited() && row.noreturn != RowNoreturn::Unstated);
         let names = uncited.map(|row| &*row.linked_name).collect::<Vec<_>>();
         assert_eq!(names, Vec::<&str>::new(), "{library:?}");
         let cited = |name: &str| rows.rows().find(|row| &*row.linked_name == name);
@@ -205,7 +207,7 @@ fn no_uncited_row_states_noreturn() {
         let always = ["exit", "__cxa_throw", "_ZSt9terminatev", "_Unwind_Resume"];
         for name in always.into_iter().chain(named) {
             assert!(
-                cited(name).is_some_and(|row| row.noreturn && row.cited()),
+                cited(name).is_some_and(|row| row.noreturn.never() && row.cited()),
                 "{library:?} {name}"
             );
         }
@@ -292,11 +294,11 @@ fn a_microsoft_row_cites_its_page() {
     }
     assert!(count >= 50, "{count} KERNEL32 rows");
     let exit = rows.row(LibraryId::Dll(Dll::Kernel32), "ExitProcess");
-    assert!(exit.is_some_and(|row| row.noreturn));
+    assert!(exit.is_some_and(|row| row.noreturn.never()));
     // TerminateProcess returns unless its handle is the caller's own, which GetCurrentProcess yields.
     let kernel32 = |name| rows.row(LibraryId::Dll(Dll::Kernel32), name).expect(name);
     let terminate = kernel32("TerminateProcess");
-    assert!(!terminate.noreturn);
+    assert_eq!(terminate.noreturn, RowNoreturn::Stated(false));
     assert_eq!(
         terminate.halts_on,
         Some((0, Halt::Handle(Handle::CurrentProcess)))
@@ -426,13 +428,13 @@ fn a_row_is_keyed_by_the_name_a_program_links() {
         assert!(glibc.rows().all(|row| &*row.linked_name != key), "{key}");
     }
     let assert_fail = glibc.row(LibraryId::Glibc, "__assert_fail").expect("cited");
-    assert!(assert_fail.noreturn);
+    assert!(assert_fail.noreturn.never());
     assert_eq!(assert_fail.tail, Tail::None);
     assert!(glibc.row(LibraryId::Glibc, "__errno_location").is_some());
     // error(3) exits on a nonzero status and returns on zero, so neither row is noreturn (D211).
     for name in ["error", "error_at_line"] {
         let row = glibc.row(LibraryId::Glibc, name).expect(name);
-        assert!(!row.noreturn, "{name}");
+        assert_eq!(row.noreturn, RowNoreturn::Stated(false), "{name}");
         assert_eq!(row.halts_on, Some((0, Halt::NonZero)), "{name}");
     }
     // D151's last two: libio's `__overflow` and glibc's `wcwidth` are cited, fixed prototypes.

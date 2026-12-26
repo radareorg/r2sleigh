@@ -1180,7 +1180,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             let sites = this.surveyed()?.supervisor.clone();
             let container = this.source().container();
             let table = r2abi::Syscalls::for_kernel(
-                super::kernel(container),
+                super::assumed_kernel(container),
                 &container.arch.name,
                 container.arch.bits,
             );

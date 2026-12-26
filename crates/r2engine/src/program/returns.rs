@@ -722,7 +722,7 @@ impl<S: Source + Sync + 'static> Walking<'_, S> {
         let arch = (container.arch.name.as_str(), container.arch.bits);
         // Sealed as the walk reads it: the same returns, so the seal's graph is the walk's.
         let body = self.lifted(walk.entry, walk.thumb, returns).ok()?;
-        let halts = crate::native::supervisor_halts(target, &self.program, kernel, arch, body);
+        let halts = crate::native::supervisor_halts(target, &self.program, &kernel, arch, body);
         if halts.is_empty() {
             return None;
         }

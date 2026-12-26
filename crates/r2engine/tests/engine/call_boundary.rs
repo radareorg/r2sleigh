@@ -1210,6 +1210,51 @@ fn a_printf_whose_format_counts_its_tail_leaves_the_callers_slot_alone() {
     assert!(text.contains(r#"printf("%d\n", (uint64_t)8U);"#), "{text}");
 }
 
+/// pf64.so `b`'s shape, `printf(format, x, y)` with `y` in EDI: `mov esi, edi; lea rdi, [format];
+/// mov eax, 1; call printf; ret`.
+fn printing_format(format: &[u8]) -> String {
+    let mut code = vec![0x90u8; 0xa0 + format.len()];
+    code[..0x14].copy_from_slice(&[
+        0x89, 0xfe, // 1000 mov esi, edi
+        0x48, 0x8d, 0x3d, 0x97, 0x00, 0x00, 0x00, // 1002 lea rdi, [rip + 0x97]: 0x10a0
+        0xb8, 0x01, 0x00, 0x00, 0x00, // 1009 mov eax, 1
+        0xe8, 0x7d, 0x00, 0x00, 0x00, // 100e call 0x1090
+        0xc3, // 1013 ret
+    ]);
+    code[0x90..0x96].copy_from_slice(&common::JUMP_STUB);
+    let code = Box::leak(code.into_boxed_slice());
+    let program = Literal::of_code(code, &[("caller", BASE, 0x14)])
+        .with_data_of(format.len() as u64)
+        .importing("printf");
+    let mut open = OpenProgram::of(program);
+    open.source_mut().write(common::TEXT, format);
+    let rendered = open.rendered(BASE).expect("it renders");
+    rendered.response.output.into_text()
+}
+
+/// D826: `%2$d` reads operand 2 and leaves operand 1 (pf64.so's double) with no stated class, so
+/// the count refuses as the counted read does: no `arg3` from an operand nothing places.
+#[test]
+fn a_positional_format_with_a_gap_refuses_its_count() {
+    let text = printing_format(b"%2$d\n\0");
+    assert!(
+        text.contains("(a tail operand's class is unstated)"),
+        "{text}"
+    );
+    assert!(!text.contains("arg3"), "{text}");
+}
+
+/// D826: a 65th operand is past the classes a format records, so the count refuses.
+#[test]
+fn a_format_past_the_classed_operands_refuses_its_count() {
+    let format = format!("{}\0", "%d".repeat(r2abi::format::CLASSED_OPERANDS + 1));
+    let text = printing_format(format.as_bytes());
+    assert!(
+        text.contains("(a tail operand's class is unstated)"),
+        "{text}"
+    );
+}
+
 /// `error(0, 0, "%s", x)` with `x` the entry RCX, the entry R8 left alone (D433).
 fn erroring_past_r8() -> String {
     let mut code = vec![0x90u8; 0xb0];

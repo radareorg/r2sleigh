@@ -773,6 +773,9 @@ pub enum VariadicCallsiteArgumentCountRefusal {
     /// The format consumes a floating operand, which the convention carries in
     /// its floating sequence rather than the integer one this recovery walks.
     FloatingVariadicArgument,
+    /// A tail operand's class is unstated: a `long double`, a positional gap, or past the
+    /// operands a format records (D826, `PrintfConsumedArguments::classable`).
+    UnclassedOperand,
     /// The callee's loop bounds its tail by a parameter the call does not carry.
     CountArgumentUnavailable,
     /// The callee's loop bounds its tail by a parameter this call passes no constant for.
@@ -793,6 +796,7 @@ impl VariadicCallsiteArgumentCountRefusal {
             Self::InsufficientRegisterArgumentCarriers => "insufficient_register_argument_carriers",
             Self::UnresolvedArgumentCarrier => "unresolved_argument_carrier",
             Self::FloatingVariadicArgument => "floating_variadic_argument",
+            Self::UnclassedOperand => "unclassed_operand",
             Self::CountArgumentUnavailable => "count_argument_unavailable",
             Self::CountArgumentNotConstant => "count_argument_not_constant",
             Self::FlagNotConstant => "flag_not_constant",
@@ -813,6 +817,7 @@ impl VariadicCallsiteArgumentCountRefusal {
             }
             Self::UnresolvedArgumentCarrier => "a tail argument's carrier is unresolved",
             Self::FloatingVariadicArgument => "the format reads a floating argument",
+            Self::UnclassedOperand => "a tail operand's class is unstated",
             Self::CountArgumentUnavailable => "the call passes no count argument",
             Self::CountArgumentNotConstant => "the count argument is no constant",
             Self::FlagNotConstant => "the flag argument is no constant",

@@ -1071,6 +1071,16 @@ impl Literal {
         self
     }
 
+    /// The same program with its symbol table naming `import` as an import, as `.dynsym` does.
+    pub(crate) fn naming_import(mut self, import: &str) -> Self {
+        self.container.symbols.push(Symbol {
+            name: import.into(),
+            import: true,
+            ..Symbol::default()
+        });
+        self
+    }
+
     /// The same program with an import: a linkage stub, and the slot it reads.
     pub(crate) fn importing(self, import: &str) -> Self {
         self.importing_through(STUB..STUB + 6, SLOT, import)
@@ -1137,11 +1147,16 @@ impl Literal {
     }
 
     /// The same program with a data section, where a write can put a string.
-    pub(crate) fn with_data(mut self) -> Self {
+    pub(crate) fn with_data(self) -> Self {
+        self.with_data_of(8)
+    }
+
+    /// [`Self::with_data`] with `vsize` bytes of data at `TEXT`.
+    pub(crate) fn with_data_of(mut self, vsize: u64) -> Self {
         self.container.sections.push(Section {
             name: ".data".to_owned(),
             vaddr: TEXT,
-            vsize: 8,
+            vsize,
             role: SectionRole::Data,
             loaded: true,
             ..Section::default()
