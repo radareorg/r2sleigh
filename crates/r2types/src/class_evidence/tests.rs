@@ -722,7 +722,73 @@ fn an_indexed_access_states_its_base_a_pointer() {
     for sum in [sum, scaled] {
         let kinds = loaded(ops(sum.clone()), 1);
         assert!(kinds.has(Evidence::POINTER), "{sum:?}: {kinds:?}");
+        assert!(kinds.has(Evidence::POINTEE_STATED), "{sum:?}: {kinds:?}");
     }
+}
+
+/// Two members read off one parameter are one record class, which that parameter names.
+#[test]
+fn a_parameter_s_members_are_one_record() {
+    let ops = vec![
+        load(tmp(1, 4), reg(RDI)),
+        store(global(0), tmp(1, 4)),
+        add(tmp(2, 8), reg(RDI), 8),
+        load(tmp(3, 8), tmp(2, 8)),
+        store(global(1), tmp(3, 8)),
+    ];
+    let (_, solved) = solved(ops);
+    let records = solved.evidence.records();
+    let named = (records.iter())
+        .find(|record| record.name == crate::evidence::RecordName::Parameter(0))
+        .expect("the parameter's record");
+    let spans = (named.accesses.iter()).map(|(at, width, _)| (*at, *width));
+    assert_eq!(spans.collect::<Vec<_>>(), [(0, 4), (8, 8)]);
+}
+
+/// Each arm of a loop's header is the same variable: what enters the loop, and the step the header
+/// takes. An arm that is neither carries its sign weakly.
+#[test]
+fn a_header_s_arms_are_links_of_one_variable() {
+    let to = |at| Varnode::constant(at, 8);
+    let value = reg(RDI);
+    let looped = |body: R2ILOp| {
+        let blocks = [
+            (0x1000, vec![R2ILOp::Branch { target: to(0x1004) }]),
+            (
+                0x1004,
+                vec![
+                    store(global(0), value.clone()),
+                    body,
+                    R2ILOp::CBranch {
+                        target: to(0x1004),
+                        cond: Varnode::register(RSI, 1),
+                    },
+                ],
+            ),
+            (0x1008, vec![R2ILOp::Return { target: reg(24) }]),
+        ]
+        .map(|(at, ops)| {
+            let mut block = R2ILBlock::new(at, 4);
+            ops.into_iter().for_each(|op| block.push(op));
+            block
+        });
+        let source = SsaArtifact::raw(&blocks, None).expect("raw SSA builds");
+        let graph = source.graph();
+        let header = (graph.insts.iter())
+            .find(|inst| graph.moves(inst.id).len() == 2)
+            .and_then(|inst| inst.output)
+            .expect("the header's merge");
+        let mut links = (links(&source).into_iter())
+            .filter(|(_, derived, _)| *derived == header)
+            .map(|(value, _, link)| (graph.def_inst(value).is_none(), link))
+            .collect::<Vec<_>>();
+        links.sort_by_key(|(entry, _)| !entry);
+        links
+    };
+    let step = add(value.clone(), value.clone(), 1);
+    assert_eq!(looped(step), [(true, Link::Moved), (false, Link::Moved)]);
+    let other = load(value.clone(), global(1));
+    assert_eq!(looped(other), [(true, Link::Moved), (false, Link::Weak)]);
 }
 
 /// Formal 0's one certified pointee, loaded at `width` and read by `uses` of `tmp(1)`.

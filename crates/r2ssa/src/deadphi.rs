@@ -983,6 +983,59 @@ mod tests {
                 .expect("the extension");
             assert_eq!(artifact.extends_a_factor(extension.id), factor, "{uses:?}");
         }
+        // The caller reads the register the extension was written to.
+        let mut block = r2il::R2ILBlock::new(0x1000, 4);
+        let wide = Varnode::register(16, 8);
+        block.push(R2ILOp::IntSExt {
+            dst: wide.clone(),
+            src: Varnode::register(0, 4),
+        });
+        block.push(R2ILOp::IntMult {
+            dst: unique(2, 8),
+            a: wide,
+            b: Varnode::register(8, 8),
+        });
+        block.push(R2ILOp::Subpiece {
+            dst: unique(3, 4),
+            src: unique(2, 8),
+            offset: 0,
+        });
+        block.push(store(0, unique(3, 4)));
+        block.push(R2ILOp::Return {
+            target: Varnode::register(24, 8),
+        });
+        let storage = |offset| CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        };
+        let interface = crate::SourceFunctionInterface::new_exact(
+            b"handed-back".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            [],
+            crate::SourceFunctionReturn::Register {
+                storage: storage(16),
+            },
+            [],
+        )
+        .and_then(|interface| interface.with_return_address_storage(storage(24)))
+        .expect("interface");
+        let mut arch = ArchSpec::new("x86-64");
+        arch.addr_size = 8;
+        for (name, offset) in [("rdi", 0), ("rsi", 8), ("rax", 16), ("rip", 24)] {
+            arch.add_register(RegisterDef::new(name, offset, 8));
+        }
+        let arch = crate::Arch::new(arch);
+        let artifact =
+            crate::SsaArtifact::for_decompile_with_interface(&[block], Some(&arch), interface)
+                .expect("artifact");
+        let graph = artifact.graph();
+        let extension = (graph.insts.iter())
+            .find(|inst| matches!(graph.op(inst.id), Some(crate::SSAOp::IntSExt { .. })))
+            .expect("the extension");
+        let held = extension.output.expect("a register");
+        assert!(artifact.live_out().contains(held));
+        assert!(!artifact.extends_a_factor(extension.id));
     }
 
     /// A loop's header first holds the value every way in brings, then its step; a join of two

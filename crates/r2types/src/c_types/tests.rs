@@ -285,6 +285,10 @@ fn an_entry_states_its_type_or_the_cause_of_its_fallback() {
         64,
     );
     assert_eq!(held.declared_type(), carrier, "{held:?}");
+    // One a declaration states is no doubt of the body's.
+    let to = CTypeLike::ptr(CTypeLike::uint(8));
+    let cited = decide(integer(64), vec![seed(to, Origin::CitedRow)], 64);
+    assert_eq!(cited.declared_type(), Some(CTypeLike::u64()), "{cited:?}");
     let word = decide(
         integer(64),
         vec![seed(CTypeLike::u64(), Origin::CitedRow)],

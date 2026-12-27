@@ -77,12 +77,10 @@ impl CTypeEntry {
         class_type(&self.class)
     }
 
-    /// Whether the body alone proves a pointer in a value of an integer class.
+    /// Whether the body alone proves a pointer, which only a value of an integer class can hold.
     fn holds_a_pointer(&self) -> bool {
         let pointer = |ty: &CTypeLike| matches!(ty.unaliased(), CTypeLike::Pointer(_));
-        matches!(self.basis, CTypeBasis::Body(_))
-            && matches!(self.class, MachineType::Integer { .. })
-            && self.spelled.as_ref().is_some_and(pointer)
+        matches!(self.basis, CTypeBasis::Body(_)) && self.spelled.as_ref().is_some_and(pointer)
     }
 
     /// The type a local is declared at: the carrier where nothing states one, else its class's own

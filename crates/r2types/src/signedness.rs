@@ -441,6 +441,14 @@ mod tests {
         };
         let below = Evidence::WEAK_SIGNED.join(Evidence::INTEGER);
         let above = Evidence::WEAK_UNSIGNED;
+        // A literal operand is no value a sign types.
+        let literal = SSAVar::constant(9, 4);
+        let against = SSAOp::IntSLess {
+            dst: dst.clone(),
+            a: value(4),
+            b: literal.clone(),
+        };
+        assert_eq!(infer(&[against], &[], false)(&literal), None);
         for (op, size, expected) in [
             (signed(8), 8, Some(below)),
             (signed(4), 4, Some(below)),
