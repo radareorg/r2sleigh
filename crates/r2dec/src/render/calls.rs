@@ -359,9 +359,8 @@ fn at_width(
     Some(CExpr::binary(BinaryOp::BitOr, low, above))
 }
 
-/// `ty` as C spells it: a standard scalar, a pointer to one, `void`, `char` or a tag `names`
-/// admits there, or a function pointer of such types; a typedef is its target, `char` and the
-/// prelude's own excepted, which claim no type.
+/// `ty` as C spells it: a scalar, `void`, a tag `names` admits, or a pointer to or function of such;
+/// a typedef is its target, `char` and the prelude's own excepted.
 pub(super) fn spellable(ty: &CType, names: &dyn Fn(&str, bool) -> bool) -> Option<CType> {
     match ty {
         CType::Void | CType::Bool | CType::Float(32 | 64) => Some(ty.clone()),

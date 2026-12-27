@@ -982,9 +982,8 @@ impl AloneProgram for HalfWords {
 
 impl Program for HalfWords {}
 
-/// Bytes that read as text are no string literal where no declaration says the callee takes
-/// characters: a literal ends at its NUL, and `half` reads past it (branchy `hv`, aarch64 clang).
-/// The address passes, with the text the bytes spell beside it (D884).
+/// Text is no literal where no declaration takes characters: `half` reads past the NUL a literal
+/// ends at (branchy `hv`, aarch64 clang), so the address passes with the text beside it (D884).
 #[test]
 fn text_bytes_passed_where_no_declaration_takes_characters_stay_an_address() {
     let machine = Machine::new("x86-64", "x86-64", 64);

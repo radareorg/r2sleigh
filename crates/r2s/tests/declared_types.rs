@@ -147,8 +147,7 @@ fn the_proof_line_names_each_unproven_parameter() {
     }
 }
 
-/// A guard against losing a declaration: the same functions with their DWARF print what it declares,
-/// as before D884: a signed and an unsigned scalar, a
+/// The same functions with their DWARF print what it declares: a signed and an unsigned scalar, a
 /// pointee, a qualified pointee, a record's members and a result.
 #[test]
 fn a_declaration_prints_its_sign_and_its_pointee() {
