@@ -461,6 +461,28 @@ pub(crate) struct Stated<'a> {
 }
 
 impl<'a> Stated<'a> {
+    /// A count is an integer, and so is what a read compare holds it against: C orders and equates
+    /// no pointer with an integer other than a null one. O(V + E).
+    fn counted(&mut self) {
+        let (graph, counts) = (self.source.graph(), self.source.counts());
+        let counted = |value: ValueId| counts.contains(graph.copied_from(value));
+        for op in (graph.insts.iter()).filter_map(|inst| graph.op(inst.id)) {
+            let (r2ssa::SSAOp::IntLess { dst, a, b }
+            | r2ssa::SSAOp::IntLessEqual { dst, a, b }
+            | r2ssa::SSAOp::IntEqual { dst, a, b }
+            | r2ssa::SSAOp::IntNotEqual { dst, a, b }) = op
+            else {
+                continue;
+            };
+            let literal = |value: ValueId| graph.var(value).is_const();
+            let read = !self.source.unobserved_values().contains(*dst);
+            if read && (counted(*a) || counted(*b)) && !literal(*a) && !literal(*b) {
+                self.value(*a, Cell::stated(Evidence::INTEGER));
+                self.value(*b, Cell::stated(Evidence::INTEGER));
+            }
+        }
+    }
+
     /// What the operations, the callee slots, the callees' accesses through each of `arguments` and
     /// the function's own state. O((V + E + A) x lattice height) with the drain.
     #[cfg_attr(
@@ -493,6 +515,7 @@ impl<'a> Stated<'a> {
         for (moved, derived, link) in links {
             stated.link(derived, moved, link);
         }
+        stated.counted();
         stated.computed();
         stated.slots(signatures);
         for (value, widths) in arguments {

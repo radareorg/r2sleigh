@@ -165,7 +165,7 @@ NAME=0x10000075c
 FILE=tests/fixtures/manual_limits_O0
 CMDS=aa; pdd @ 0x10000075c
 EXPECT=<<EOF
-r2sleigh_word_u64 _fnv_fold(r2sleigh_word_u8* arg0, r2sleigh_unproven_u64 arg1)
+r2sleigh_word_u64 _fnv_fold(r2sleigh_word_u8* arg0, uint64_t arg1)
 {
     uint64_t stack_m32_1;
     r2sleigh_unproven_u64 stack_m24_1;
@@ -174,7 +174,7 @@ r2sleigh_word_u64 _fnv_fold(r2sleigh_word_u8* arg0, r2sleigh_unproven_u64 arg1)
     uint8_t stack_m33_1;
     r2sleigh_unproven_u64 stack_m24_4;
 
-    /* r2dec proof: no individual construct is marked; 60 source obligations: 57 rendered, 3 elided, 0 refused; 14 statements rendered; a call reads the result (assuming ub-free); parameter 1 is unproven (NoClassEvidence) */
+    /* r2dec proof: no individual construct is marked; 60 source obligations: 57 rendered, 3 elided, 0 refused; 14 statements rendered; a call reads the result (assuming ub-free) */
     {
         stack_m32_1 = 0;
         stack_m24_1 = (uint64_t)0x14650fb0739d0383U;
@@ -615,14 +615,14 @@ NAME=0x100000d4c
 FILE=tests/fixtures/manual_limits_O0
 CMDS=aa; pdd @ 0x100000d4c
 EXPECT=<<EOF
-r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u8* arg0, r2sleigh_unproven_u64 arg1, uint8_t arg2, uint8_t arg3)
+r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u8* arg0, uint64_t arg1, uint8_t arg2, uint8_t arg3)
 {
     uint64_t stack_m40_1;
     r2sleigh_unproven_u64 stack_m32_1;
     uint8_t tmp_100000d8c_8_1;
     r2sleigh_unproven_u64 stack_m32_2;
 
-    /* r2dec proof: no individual construct is marked; 49 source obligations: 46 rendered, 3 elided, 0 refused; 12 statements rendered; a call reads the result (assuming ub-free); parameter 1 is unproven (NoClassEvidence) */
+    /* r2dec proof: no individual construct is marked; 49 source obligations: 46 rendered, 3 elided, 0 refused; 12 statements rendered; a call reads the result (assuming ub-free) */
     {
         stack_m40_1 = 0;
         stack_m32_1 = 0;
@@ -713,8 +713,8 @@ static inline struct r2sleigh_bits_256 r2sleigh_bits_zero_extend_64_256(uint64_t
 
 r2sleigh_word_u64 _main(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u64 arg1)
 {
-    r2sleigh_word_u64 _fnv_fold(r2sleigh_word_u8*, r2sleigh_unproven_u64);
-    r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u8*, r2sleigh_unproven_u64, uint8_t, uint8_t);
+    r2sleigh_word_u64 _fnv_fold(r2sleigh_word_u8*, uint64_t);
+    r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u8*, uint64_t, uint8_t, uint8_t);
     r2sleigh_word_u32 _out_param_parse(r2sleigh_word_u8*, struct fcn_1000005d8_arg1*);
     r2sleigh_word_u32 _sparse_switch(r2sleigh_unproven_u32, int32_t, r2sleigh_word_u32);
     r2sleigh_word_u32 _state_machine(r2sleigh_word_u8*);

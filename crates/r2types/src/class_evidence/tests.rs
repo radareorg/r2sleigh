@@ -1198,3 +1198,66 @@ fn a_loaded_value_s_sign_is_no_pointee_conflict() {
         assert!(!uses.has(Evidence::POINTEE_CONFLICT), "{signs:?}: {uses:?}");
     }
 }
+
+/// What a count from zero is compared with is an integer; what a walk from a parameter is compared
+/// with may be a pointer, which is ordered unsigned too.
+#[test]
+fn a_count_s_bound_is_an_integer() {
+    let to = |at| Varnode::constant(at, 8);
+    let flag = Varnode::register(RSI + 0x100, 1);
+    let bound = |from: Varnode| {
+        let at = tmp(1, 8);
+        let blocks = [
+            (
+                0x1000,
+                vec![
+                    R2ILOp::Copy {
+                        dst: reg(16),
+                        src: from,
+                    },
+                    R2ILOp::Branch { target: to(0x1004) },
+                ],
+            ),
+            (
+                0x1004,
+                vec![
+                    add(at.clone(), reg(16), 1),
+                    R2ILOp::Copy {
+                        dst: reg(16),
+                        src: at.clone(),
+                    },
+                    R2ILOp::IntLess {
+                        dst: flag.clone(),
+                        a: at,
+                        b: reg(RSI),
+                    },
+                    R2ILOp::CBranch {
+                        target: to(0x1004),
+                        cond: flag.clone(),
+                    },
+                ],
+            ),
+            (0x1008, vec![R2ILOp::Return { target: reg(24) }]),
+        ]
+        .map(|(at, ops)| {
+            let mut block = R2ILBlock::new(at, 4);
+            ops.into_iter().for_each(|op| block.push(op));
+            block
+        });
+        let source = SsaArtifact::raw(&blocks, None).expect("raw SSA builds");
+        let graph = source.graph();
+        let compare = (graph.insts.iter()).find_map(|inst| match graph.op(inst.id) {
+            Some(r2ssa::SSAOp::IntLess { b, .. }) => Some(*b),
+            _ => None,
+        });
+        let compared = compare.expect("the compare");
+        let stated = Stated::of(&source, &BTreeMap::new(), &[], 64);
+        stated.values.get(compared).map(|cell| cell.kinds)
+    };
+    let unsigned = Evidence::UNSIGNED;
+    assert_eq!(
+        bound(Varnode::constant(0, 8)),
+        Some(unsigned.join(Evidence::INTEGER))
+    );
+    assert_eq!(bound(reg(RDI)), Some(unsigned));
+}

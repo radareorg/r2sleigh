@@ -1776,6 +1776,32 @@ impl SsaArtifact {
         entering.all(|value| value == first).then_some(first)
     }
 
+    /// The values that count from zero, a loop's and each step of it: every way in brings the literal
+    /// 0, which is no object's address, and every other arm steps the count. Each as computed. O(moves).
+    pub fn counts(&self) -> crate::dense::IdSet<crate::graph::ValueId> {
+        let graph = self.graph();
+        let mut counts = crate::dense::IdSet::new(graph.values.len());
+        for merge in &graph.insts {
+            let first = self.first_moved(merge.id);
+            let (Some(first), Some(output)) = (first, merge.output) else {
+                continue;
+            };
+            let steps = |arm: &crate::graph::ValueId| graph.steps(merge.id, *arm);
+            let mut arms = self.read_moves(merge.id);
+            let counted = arms.all(|arm| steps(&arm) || graph.copied_from(arm) == first);
+            if counted
+                && self.literal(first) == Some(0)
+                && self.read_moves(merge.id).any(|arm| steps(&arm))
+            {
+                counts.insert(output);
+                (self.read_moves(merge.id).filter(steps)).for_each(|arm| {
+                    counts.insert(graph.copied_from(arm));
+                });
+            }
+        }
+        counts
+    }
+
     /// Whether `value` is narrower than the machine's addresses, or extended from below their width:
     /// never the base of an address. `O(1)`.
     pub(crate) fn never_an_address(&self, value: crate::graph::ValueId) -> bool {
