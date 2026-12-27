@@ -1205,8 +1205,8 @@ fn a_loaded_value_s_sign_is_no_pointee_conflict() {
 fn a_count_s_bound_is_an_integer() {
     let to = |at| Varnode::constant(at, 8);
     let flag = Varnode::register(RSI + 0x100, 1);
-    let bound = |from: Varnode| {
-        let at = tmp(1, 8);
+    let bound = |from: Varnode, at: Varnode| {
+        let step = tmp(1, 8);
         let blocks = [
             (
                 0x1000,
@@ -1221,10 +1221,10 @@ fn a_count_s_bound_is_an_integer() {
             (
                 0x1004,
                 vec![
-                    add(at.clone(), reg(16), 1),
+                    add(step.clone(), reg(16), 1),
                     R2ILOp::Copy {
                         dst: reg(16),
-                        src: at.clone(),
+                        src: step.clone(),
                     },
                     R2ILOp::IntLess {
                         dst: flag.clone(),
@@ -1255,9 +1255,30 @@ fn a_count_s_bound_is_an_integer() {
         stated.values.get(compared).map(|cell| cell.kinds)
     };
     let unsigned = Evidence::UNSIGNED;
-    assert_eq!(
-        bound(Varnode::constant(0, 8)),
-        Some(unsigned.join(Evidence::INTEGER))
-    );
-    assert_eq!(bound(reg(RDI)), Some(unsigned));
+    let zero = || Varnode::constant(0, 8);
+    let count = Some(unsigned.join(Evidence::INTEGER));
+    assert_eq!(bound(zero(), tmp(1, 8)), count);
+    assert_eq!(bound(reg(RDI), tmp(1, 8)), Some(unsigned));
+}
+
+/// The row of a parameter whose bytes are zero-extended: the access reads a byte, which the solve's
+/// `uint8_t` does not tell from a `char`.
+#[test]
+fn a_parameter_s_byte_row_takes_no_sign_from_the_solve() {
+    let ops = vec![
+        load(tmp(1, 1), reg(RDI)),
+        R2ILOp::IntZExt {
+            dst: tmp(2, 8),
+            src: tmp(1, 1),
+        },
+        store(global(0), tmp(2, 8)),
+    ];
+    let (source, solved) = solved(ops);
+    let entry = (source.facts().boundaries.parameters.values())
+        .find_map(r2ssa::SourceFormalParameterFact::value)
+        .expect("the entry value");
+    let byte = CTypeLike::ptr(CTypeLike::uint(8));
+    assert_eq!(solved.evidence.value_type(entry), Some(&byte));
+    let (row, _) = solved.recovered_parameter(&source, 0, 64);
+    assert_eq!(row, CTypeLike::ptr(crate::unstated_word(8)));
 }

@@ -1112,4 +1112,66 @@ mod tests {
         ];
         assert_eq!(first(&joined, 0x1008), (None, 0));
     }
+
+    /// A count enters at the literal 0 and only steps, whatever joins it at the header.
+    #[test]
+    fn a_count_starts_at_zero_and_only_steps() {
+        use r2il::{R2ILOp, Varnode};
+        let value = Varnode::register(0, 8);
+        let to = |at| Varnode::constant(at, 8);
+        let set = |src| R2ILOp::Copy {
+            dst: value.clone(),
+            src,
+        };
+        let add = || R2ILOp::IntAdd {
+            dst: value.clone(),
+            a: value.clone(),
+            b: Varnode::constant(1, 8),
+        };
+        let test = |target| R2ILOp::CBranch {
+            target,
+            cond: Varnode::register(8, 1),
+        };
+        let store = || R2ILOp::Store {
+            space: r2il::SpaceId::Ram,
+            addr: Varnode::register(0x10, 8),
+            val: value.clone(),
+            ordering: r2il::AccessOrdering::Plain,
+        };
+        // The header, a way back that steps, and one that does what `other` does.
+        let counted = |enters: u64, other: R2ILOp| {
+            let blocks = [
+                (
+                    0x1000,
+                    vec![set(to(enters)), R2ILOp::Branch { target: to(0x1004) }],
+                ),
+                (0x1004, vec![store(), test(to(0x100c))]),
+                (0x1008, vec![add(), R2ILOp::Branch { target: to(0x1004) }]),
+                (0x100c, vec![other, test(to(0x1004))]),
+                (
+                    0x1010,
+                    vec![R2ILOp::Return {
+                        target: Varnode::register(0x18, 8),
+                    }],
+                ),
+            ]
+            .map(|(addr, ops)| {
+                let mut block = r2il::R2ILBlock::new(addr, 4);
+                ops.into_iter().for_each(|op| block.push(op));
+                block
+            });
+            let artifact = crate::SsaArtifact::raw(&blocks, None).expect("raw SSA builds");
+            let graph = artifact.graph();
+            let stored = (graph.insts.iter())
+                .find_map(|inst| match graph.op(inst.id) {
+                    Some(crate::SSAOp::Store { val, .. }) => Some(*val),
+                    _ => None,
+                })
+                .expect("the store");
+            artifact.counts().contains(graph.copied_from(stored))
+        };
+        assert!(counted(0, add()));
+        assert!(!counted(1, add()));
+        assert!(!counted(0, set(Varnode::register(0x20, 8))));
+    }
 }

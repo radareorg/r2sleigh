@@ -461,22 +461,20 @@ pub(crate) struct Stated<'a> {
 }
 
 impl<'a> Stated<'a> {
-    /// A count is an integer, and so is what a read compare holds it against: C orders and equates
+    /// A count is an integer, and so is what a compare holds it against: C orders and equates
     /// no pointer with an integer other than a null one. O(V + E).
     fn counted(&mut self) {
         let (graph, counts) = (self.source.graph(), self.source.counts());
         let counted = |value: ValueId| counts.contains(graph.copied_from(value));
         for op in (graph.insts.iter()).filter_map(|inst| graph.op(inst.id)) {
-            let (r2ssa::SSAOp::IntLess { dst, a, b }
-            | r2ssa::SSAOp::IntLessEqual { dst, a, b }
-            | r2ssa::SSAOp::IntEqual { dst, a, b }
-            | r2ssa::SSAOp::IntNotEqual { dst, a, b }) = op
+            let (r2ssa::SSAOp::IntLess { a, b, .. }
+            | r2ssa::SSAOp::IntLessEqual { a, b, .. }
+            | r2ssa::SSAOp::IntEqual { a, b, .. }
+            | r2ssa::SSAOp::IntNotEqual { a, b, .. }) = op
             else {
                 continue;
             };
-            let literal = |value: ValueId| graph.var(value).is_const();
-            let read = !self.source.unobserved_values().contains(*dst);
-            if read && (counted(*a) || counted(*b)) && !literal(*a) && !literal(*b) {
+            if counted(*a) || counted(*b) {
                 self.value(*a, Cell::stated(Evidence::INTEGER));
                 self.value(*b, Cell::stated(Evidence::INTEGER));
             }
