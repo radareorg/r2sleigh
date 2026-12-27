@@ -29,7 +29,8 @@ pub enum ResultHeader<'a> {
     /// An unproven or refused carrier `bits` wide: the header spells [`crate::unproven_result`], a
     /// return converts to `declared`.
     Carrier { declared: &'a CTypeLike, bits: u32 },
-    /// Nothing decided: the unsigned machine word this wide.
+    /// Nothing decided and no carrier known: a return converts to the machine word this wide, and
+    /// the header spells it unproven (D884).
     Word(u32),
 }
 
@@ -37,8 +38,8 @@ impl ResultHeader<'_> {
     /// The unproven result's carrier width, where the header spells one.
     pub const fn carrier(self) -> Option<u32> {
         match self {
-            Self::Carrier { bits, .. } => Some(bits),
-            Self::Declared(_) | Self::Word(_) => None,
+            Self::Carrier { bits, .. } | Self::Word(bits) => Some(bits),
+            Self::Declared(_) => None,
         }
     }
 }
@@ -203,7 +204,7 @@ impl SourceOwnedFunctionFacts {
     }
 
     /// The header's result type: an unproven or refused result's carrier typedef, claiming no C
-    /// type (doc/adr-scratch-result.md, "Rendering of Unproven"; D833), else declared, else the word.
+    /// type (doc/adr-scratch-result.md, "Rendering of Unproven"; D833), else declared, else the word's.
     pub fn result_header(&self, ptr_bits: u32) -> ResultHeader<'_> {
         let fact = self.return_type();
         let declared = fact.and_then(ReturnTypeFact::declared);

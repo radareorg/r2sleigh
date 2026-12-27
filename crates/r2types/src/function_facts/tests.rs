@@ -2963,6 +2963,8 @@ fn the_formals_and_the_result_are_stated_at_their_classes() {
     assert_eq!(proven.result_class(64), Some(uint(32)));
     let written = sealed(Arc::new(signed_i32_return_source(true, false)));
     assert_eq!(written.result_header(64).carrier(), Some(32));
+    // A result nothing decides claims no type either: sqlite `sqlite3ExprAffinity` (D884).
+    assert_eq!(crate::ResultHeader::Word(64).carrier(), Some(64));
 }
 
 fn register_storage(offset: u64, size: u32) -> r2ssa::CanonicalStorageId {
