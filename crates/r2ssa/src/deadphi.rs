@@ -983,7 +983,19 @@ mod tests {
                 .expect("the extension");
             assert_eq!(artifact.extends_a_factor(extension.id), factor, "{uses:?}");
         }
-        // The caller reads the register the extension was written to.
+    }
+
+    /// The caller reads the register the extension was written to, so its high bytes count.
+    #[test]
+    fn an_extension_the_caller_reads_is_no_factor_s() {
+        use r2il::{R2ILOp, Varnode};
+        let unique = |at: u64, size| Varnode::unique(at * 0x10, size);
+        let store = |at: u64, val| R2ILOp::Store {
+            space: r2il::SpaceId::Ram,
+            addr: Varnode::constant(0x9000 + at, 8),
+            val,
+            ordering: r2il::AccessOrdering::Plain,
+        };
         let mut block = r2il::R2ILBlock::new(0x1000, 4);
         let wide = Varnode::register(16, 8);
         block.push(R2ILOp::IntSExt {

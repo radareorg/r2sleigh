@@ -153,9 +153,8 @@ impl Evidence {
         }
     }
 
-    /// What a callee slot typed `ty` states of its argument, `declared` where a declaration types
-    /// it: only a declared sign is the argument's, since a body reads its own copy as it likes.
-    /// A type that states none, a hole's among them, is evidence of no class (D835).
+    /// What a callee slot typed `ty` states of its argument: no class where it states no type (D835),
+    /// and a sign only where `declared`, since a body reads its own copy as it likes.
     pub(crate) fn of_slot(ty: &CTypeLike, declared: bool) -> Self {
         if crate::parameter_types::doubted_width(ty).is_some() {
             return Self::DOUBT;
@@ -599,10 +598,9 @@ impl<'a> Stated<'a> {
             let Some(signature) = signatures.get(site) else {
                 continue;
             };
-            for argument in &certificate.argument_certificates {
-                let Some(ty) = signature.params.get(argument.index) else {
-                    continue;
-                };
+            let slots = (certificate.argument_certificates.iter())
+                .filter_map(|argument| Some((argument, signature.params.get(argument.index)?)));
+            for (argument, ty) in slots {
                 let basis = signature.bases.get(argument.index);
                 let kinds = Evidence::of_slot(ty, basis.is_some_and(|basis| basis.states_type()));
                 let pointer = (kinds.has(Evidence::POINTER))
@@ -644,22 +642,17 @@ impl<'a> Stated<'a> {
                 self.formal(index, cell);
             }
         }
-        for op in source
-            .graph()
-            .insts
-            .iter()
-            .filter_map(|inst| source.graph().op(inst.id))
-        {
+        let graph = source.graph();
+        for op in (graph.insts.iter()).filter_map(|inst| graph.op(inst.id)) {
             if let Some(transfer) = op.transfer().filter(|transfer| !transfer.direct) {
                 self.address(*transfer.target, None);
             }
-            if let r2ssa::SSAOp::BlockTransfer(transfer) = op
-                && transfer.space == r2il::SpaceId::Ram
-            {
+            let r2ssa::SSAOp::BlockTransfer(transfer) = op else {
+                continue;
+            };
+            if transfer.space == r2il::SpaceId::Ram {
                 let element = crate::evidence::pointee_type_for_width(transfer.element_size);
-                for address in transfer.addresses() {
-                    self.address(address, element.as_ref());
-                }
+                (transfer.addresses()).for_each(|address| self.address(address, element.as_ref()));
             }
         }
     }
