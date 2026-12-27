@@ -78,6 +78,9 @@ Every number in this table is an estimate.
 
 Slice 1 on all 192 cells against 32bfe0bfb's engine, one grader (D883 at any depth): 26,832 correct type facts become
 marked, 72,180 silently wrong ones become marked, 1,272 stay silently wrong, and 0 facts are newly silent.
+On the debug builds 0 facts are newly silent and no class's correct total falls. One parameter does fall to marked, in
+two cells: sdb `json_get` (external) parameter 1 (x86-64 O2 and O3). r2s recovers 3 parameters where DWARF declares 2,
+so the declaration is not applied, and the `const char*` it printed came from a callee's slot.
 
 A binary with debug information keeps its declared types.
 
