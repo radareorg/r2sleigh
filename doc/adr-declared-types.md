@@ -90,7 +90,8 @@ A binary with debug information keeps its declared types.
   declared or from a declared aggregate's layout. A `Basis` alone does not make one: a callee slot's
   `Basis::Declared` states the callee, not the variable.
 - `PrintedType::undeclared` takes any type the body suggests and drops every claim the table above does not allow.
-- `PrintedType::own_record` and `of_body` take the record this parameter's own accesses laid out.
+- `PrintedType::own_record` and `of_body` take the record this parameter's own accesses laid out,
+  except that until slice 3 a merge can still join it with another base's.
 
 So a machine operation has no way to a definite sign or a scalar pointee. `crates/r2s/tests/declared_types.rs` checks
 the same rule on every subject r2s prints for the fixtures, stripped and with their DWARF.
