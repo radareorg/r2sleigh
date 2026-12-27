@@ -113,6 +113,21 @@ x86-64/O2/sqlite, 4 in x86-64/O2/zlib) and 0 have none now. In x86-64/O2/sqlite 
 The new missing facts are all in sqlite3Pragma: 8 on the first binary, 1 (zFake) on the second. The other classes
 are identical. The two facts newly silent in `r2s-549` against #553's head (likeInfoNorm and likeInfoAlt) are correct.
 
+Measured 2026-12-27 on all 192 cells with r2s at 32bfe0bfb's engine, against CI's reports of 32bfe0bfb under the old
+harness: 8 cells move and 184 are identical. Only `globals.referenced` moves, and no fact is newly silent:
+
+| Cell | correct | marked | silently_wrong | missing |
+|---|---|---|---|---|
+| x86-64/O2/sqlite | +70 | -2 | -68 | +8 |
+| x86-64/O3/sqlite | +79 | -2 | -77 | +8 |
+| x86-64/O2/sdb | +1 | 0 | -1 | +5 |
+| x86-64/O3/sdb | 0 | 0 | 0 | +3 |
+| x86-64/O2/zlib and x86-64/O3/zlib, each | +3 | 0 | -3 | 0 |
+| x86-64/O2/mujs and x86-64/O3/mujs, each | +1 | 0 | -1 | 0 |
+
+Each fact that moves belongs to a function whose DIE states a range list. The gcc 13.3 builds split no function
+for aarch64 and none at -O0, so those cells cannot move.
+
 ### Grading
 
 Each fact is **correct**, **marked** (wrong, and r2s states its own doubt about that fact), **silently_wrong**
@@ -171,7 +186,8 @@ The reports cannot give two counts exactly. They hold no layouts, so the 8,143 s
 judged again: 7,673 have another silent member and stay silent, an estimate from their member facts, and the other 470
 may turn marked. None can turn correct, since one marked member prevents it. They do not name marked facts, so the
 element order may turn at most 73 marked `struct.member` facts silent in #550's report and 72 in #544's, which is every
-marked member they hold. It moved no fact of 5 cells (1,336 functions) graded by both harnesses on r2s at 32bfe0bfb.
+marked member they hold. It moved no fact of the 192 cells graded at 32bfe0bfb's engine, which spells no
+`r2sleigh_unproven_u8*` in any silent fact.
 
 A pointer to a tag r2s recovered (r2types's record names, `fcn_<entry>_arg<slot>` and `fcn_<entry>_at_<address>`,
 `source_verdict.RECOVERED_TAG`) is graded by layout, not by name (ruling 2026-12-23, `source_verdict.recovered_verdict`,
