@@ -12,7 +12,7 @@ pub struct Declaration(Basis);
 
 impl Declaration {
     /// The function's own declaration, where one states its interface's types.
-    pub fn of_interface(interface: &r2ssa::SourceFunctionInterface) -> Option<Self> {
+    pub(crate) fn of_interface(interface: &r2ssa::SourceFunctionInterface) -> Option<Self> {
         (interface.types_are_declared()).then(|| Self(interface.types().basis))
     }
 

@@ -818,11 +818,9 @@ crates/r2types/src/convert.rs is_integer 1
 crates/r2types/src/convert.rs machine_storage 1
 crates/r2types/src/convert.rs may_be_subscripted 1
 crates/r2types/src/convert.rs subscript_element 1
-crates/r2types/src/evidence.rs DeclaredBound 1
 crates/r2types/src/evidence.rs EvidenceTypes 1
 crates/r2types/src/evidence.rs RecordClass 1
 crates/r2types/src/evidence.rs RecordName 1
-crates/r2types/src/evidence.rs declared_bound 1
 crates/r2types/src/evidence.rs handed_dereferenced 1
 crates/r2types/src/evidence.rs loaded_records 1
 crates/r2types/src/facts.rs ArrayIndexBase 1
@@ -937,10 +935,8 @@ crates/r2types/src/model.rs struct_named 1
 crates/r2types/src/model.rs struct_named_or_existing 1
 crates/r2types/src/model.rs struct_with_field 1
 crates/r2types/src/model.rs unknown_alias 1
-crates/r2types/src/parameter_types.rs IntegerDecl 1
 crates/r2types/src/parameter_types.rs ParameterType 1
 crates/r2types/src/parameter_types.rs ParameterTypes 1
-crates/r2types/src/parameter_types.rs SignFact 1
 crates/r2types/src/parameter_types.rs SlotType 1
 crates/r2types/src/parameter_types.rs of_interface 1
 crates/r2types/src/solver.rs SolvedTypes 1

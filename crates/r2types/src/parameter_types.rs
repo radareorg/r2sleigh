@@ -65,7 +65,7 @@ impl SlotType {
         &self.printed
     }
 
-    pub const fn is_declared(&self) -> bool {
+    pub(crate) const fn is_declared(&self) -> bool {
         self.printed.declaration().is_some()
     }
 
