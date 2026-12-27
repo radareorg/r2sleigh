@@ -28,6 +28,7 @@ B = "tests/equiv/r2s_batch.py"
 T = "tests/decbench/type_causes.py"
 F = "tests/dwarf_truth/facts.py"
 R = "tests/dwarf_truth/truth.py"
+S = "tests/dwarf_truth/source.py"
 
 INT_NAMES = {
     "int8_t": (1, True), "uint8_t": (1, False), "int16_t": (2, True), "uint16_t": (2, False),
@@ -779,7 +780,42 @@ MUTANTS += [
     m("local-count-always-marked", F, "                          doubts.local_count)", "                          True)", (DWARF_TRUTH,)),
     m("local-count-marked-by-control", F, "                          doubts.local_count)", "                          doubts.control)", (DWARF_TRUTH,)),
     m("local-count-doubt-marks-slot-types", F, 'judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), False,', 'judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), doubts.local_count,', (DWARF_TRUTH,)),
-    m("local-count-doubt-marks-loops", F, "getattr(shape, key) if shape else None, doubts.control)", "getattr(shape, key) if shape else None, doubts.control or doubts.local_count)", (DWARF_TRUTH,)),
+    m("local-count-doubt-marks-loops", F, "fn.shape.loops, actual, doubts.control)", "fn.shape.loops, actual, doubts.control or doubts.local_count)", (DWARF_TRUTH,)),
+]
+
+# D887: a braced `do { } while (0)` is no loop, and a switch is graded where the binary jumps through its table.
+MUTANTS += [
+    m("do-zero-is-a-loop", S, "if ends_do and [", "if False and [", (DWARF_TRUTH,)),
+    m("do-any-condition-is-no-loop", S, '== ["(", "0", ")"]', '!= []', (DWARF_TRUTH,)),
+    m("do-zero-prefix-is-enough", S, 'body[at + 1:at + 4]] == ["(", "0", ")"]', 'body[at + 1:at + 3]] == ["(", "0"]', (DWARF_TRUTH,)),
+    m("while-zero-is-no-loop", S, "if ends_do and [", "if [", (DWARF_TRUTH,)),
+    m("do-any-brace-closes-it", S, "closed_do = bool(dos) and dos[-1] == depth", "closed_do = bool(dos)", (DWARF_TRUTH,)),
+    m("do-never-closed", S, "                dos.pop()\n", "                pass\n", (DWARF_TRUTH,)),
+    m("switch-never-closed", S, "                inside.pop()\n", "                break\n", (DWARF_TRUTH,)),
+    m("switch-cases-to-the-outer", S, "labels[inside[-1][0]] += 1", "labels[inside[0][0]] += 1", (DWARF_TRUTH,)),
+    m("switch-unbraced-is-sited", S, "if braced else None", "if True else None", (DWARF_TRUTH,)),
+    m("table-sites-unread-is-none-tabled", R, "    if shape.sites is None:\n        return None\n", "    if shape.sites is None:\n        return ()\n", (DWARF_TRUTH,)),
+    m("table-shared-line-graded", R, "len(at) != len(shape.sites) or ", "", (DWARF_TRUTH,)),
+    m("table-unmapped-jump-dropped", R, " or any(jump not in at for jump in jumps):\n        return None\n    return tuple(at[line] for line in sorted(set(jumps)))", ":\n        return None\n    return tuple(at[line] for line in sorted(set(jumps) & set(at)))", (DWARF_TRUTH,)),
+    m("table-file-ignored", R, "at = {(Path(site.file).name, site.line): site for site in shape.sites}", "at = {(jump[0] if jump else '', site.line): site for site in shape.sites for jump in jumps or [None]}", (DWARF_TRUTH,)),
+    m("table-twice-for-two-jumps", R, "for line in sorted(set(jumps)))", "for line in sorted(jumps))", (DWARF_TRUTH,)),
+    m("table-stub-jump-counts", R, "(?!.*%rip)", "", (DWARF_TRUTH,)),
+    m("table-notrack-unread", R, "(?:notrack\\s+)?", "", (DWARF_TRUTH,)),
+    m("table-call-counts", R, "jmp\\s+\\*", "(?:jmp|call)\\s+\\*", (DWARF_TRUTH,)),
+    m("table-br-unread", R, "|br\\s+x)", ")", (DWARF_TRUTH,)),
+    m("table-unread-line-is-line-zero", R, ":([1-9]\\d*)(?:", ":(\\d+)(?:", (DWARF_TRUTH,)),
+    m("table-short-answer-fine", R, "    if len(rows) != len(jumps):", "    if False:", (DWARF_TRUTH,)),
+    m("table-hot-part-only", R, "jump_lines[at] for part in sub.code\n", "jump_lines[at] for part in sub.code[:1]\n", (DWARF_TRUTH,)),
+    m("table-stop-inclusive", R, "bisect.bisect_left(jumps, part.stop)", "bisect.bisect_right(jumps, part.stop)", (DWARF_TRUTH,)),
+    m("table-start-exclusive", R, "bisect.bisect_left(jumps, part.start)", "bisect.bisect_right(jumps, part.start)", (DWARF_TRUTH,)),
+    m("switch-unread-is-ungraded", F, "if tables is None or len(tables) == shape.switches:", "if tables is not None and len(tables) == shape.switches:", (DWARF_TRUTH,)),
+    m("switch-compares-graded", F, "if tables is None or len(tables) == shape.switches:", "if True:", (DWARF_TRUTH,)),
+    m("switch-table-not-owed", F, 'least = len(tables) if key == "switches" else', 'least = 0 if key == "switches" else', (DWARF_TRUTH,)),
+    m("switch-table-cases-not-owed", F, "else sum(site.cases for site in tables)", "else 0", (DWARF_TRUTH,)),
+    m("switch-excess-fine", F, "min(max(actual, least), most)", "max(actual, least)", (DWARF_TRUTH,)),
+    m("switch-excess-unclaimed", F, "    elif actual is not None and actual > most:\n", "    elif False:\n", (DWARF_TRUTH,)),
+    m("switch-excess-owned-by-the-truth", F, "yield dataclasses.replace(fact, claimed=True)", "yield fact", (DWARF_TRUTH,)),
+    m("switch-mixed-ungraded", F, "    if tables:\n        yield fact\n    elif", "    if", (DWARF_TRUTH,)),
 ]
 
 # D881: a function's code is every range its DWARF states, a split function's cold part included.

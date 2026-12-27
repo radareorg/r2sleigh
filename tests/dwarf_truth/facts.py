@@ -6,6 +6,7 @@ and only then may a recorded fact change for a reason other than r2s (``grade.py
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 import sys
@@ -211,6 +212,22 @@ def judge_count(cls: str, label: str, expected: int, actual: int | None, marked:
     return Fact(cls, "marked" if marked else "silently_wrong", label, bucket, f": expected {expected}, said {actual}")
 
 
+def switch_facts(key: str, name: str, shape: source.Shape, tables: tuple[source.Switch, ...] | None,
+                 actual: int | None, marked: bool):
+    """The function's switches or cases. A switch the compiler turned into compares is not graded: r2s may print it
+    or not, and only a count past the source's is wrong of it (doc/adr-dwarf-truth.md, "Switches")."""
+    cls, label, most = f"control.{key}", f"{name} {key}", getattr(shape, key)
+    if tables is None or len(tables) == shape.switches:
+        yield judge_count(cls, label, most, actual, marked)
+        return
+    least = len(tables) if key == "switches" else sum(site.cases for site in tables)
+    fact = judge_count(cls, label, most if actual is None else min(max(actual, least), most), actual, marked)
+    if tables:
+        yield fact
+    elif actual is not None and actual > most:
+        yield dataclasses.replace(fact, claimed=True)
+
+
 def pointee_of(dwarf, type_offset: int | None, said: Said | None) -> source_verdict.Pointee | None:
     """What grades a pointer to a recovered tag at this DIE: the layouts r2s's C defines."""
     return source_verdict.Pointee(dwarf, type_offset, said.structs) if said is not None else None
@@ -347,5 +364,8 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
     if source_shaped and fn.shape is not None:
         shape = said.shape if said else None
         for key in source.SHAPE:
-            yield judge_count(f"control.{key}", f"{name} {key}", getattr(fn.shape, key),
-                              getattr(shape, key) if shape else None, doubts.control)
+            actual = getattr(shape, key) if shape else None
+            if key == "loops":
+                yield judge_count(f"control.{key}", f"{name} {key}", fn.shape.loops, actual, doubts.control)
+            else:
+                yield from switch_facts(key, name, fn.shape, fn.tables, actual, doubts.control)

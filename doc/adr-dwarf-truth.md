@@ -77,7 +77,8 @@ Read from the debug build, per function placed at a FUNC symbol's start, from gc
   loops, and line rows cannot tell a `for` from a `goto`. So control is counted on tokens (`tests/dwarf_truth/source.py`)
   of the unit after the preprocessor under the build's own flags, matched to the DIE by name, file and
   `DW_AT_decl_line`, and counted the same way on the C r2s prints. A `for`/`while` is a loop (`do` closes with a
-  `while`), `switch` a switch, `case` a case; a `goto` loop is none, on either side. A function that inlines
+  `while`), `switch` a switch, `case` a case; a `goto` loop is none, on either side, and neither is a braced
+  `do { } while (0)`, whose body runs once (ruling 2026-12-27, ROADMAP D887). A function that inlines
   another (`DW_TAG_inlined_subroutine`: zstd's always-inline templates even at -O0) has its control and local
   count ungraded: its code is no longer its own source's.
 
@@ -143,7 +144,8 @@ Ten fact classes:
 | `locals.slot_type` | scalar local with a frame slot | r2s names that slot (`stack_mN`, `stack:` location) with the type |
 | `struct.member` | pointer-to-struct parameter or local | r2s's `struct` at that position lays a member at the offset with the size and type |
 | `globals.referenced` | each object the code addresses | r2s's code names an address inside it; one it names that the code does not is silently wrong |
-| `control.loops`, `.switches`, `.cases` | -O0 | count equal |
+| `control.loops` | -O0 | count equal |
+| `control.switches`, `.cases` | -O0, a switch the binary jumps through a table for | count equal ("Switches") |
 
 ### Marked
 
@@ -249,6 +251,30 @@ The grader marks `locals.count` by that field alone, and only where the count is
 a wrong count beside no stated doubt stays silently wrong. A missing field is no doubt. No other fact reads it, so a slot's
 type (`locals.slot_type`) is graded as before. A function r2s declares no local in states no doubt, so a source local it
 does not show there is silently wrong.
+
+### Switches
+
+A compiler turns a small or sparse switch into compares, and then the binary holds no switch to recover. Such a switch is
+not graded, and one the binary jumps through a table for is graded as before (ruling 2026-12-27, ROADMAP D887). The
+source and the debug build decide which it is, never what r2s printed, so a table r2s misses is still wrong.
+
+The evidence is an indirect jump of the function (`jmp *%rax`, `jmp *T(,%rax,8)`, `br x0`) that the DWARF line table
+places at the line of a `switch` token of its source (`truth.table_switches`). Two jumps at one switch, as gcc writes
+where the values lie in two groups, are one switch. With `T` the switches so found and `S` all of the source's:
+
+| The function | Graded |
+|---|---|
+| `T = S` | the count equals the source's |
+| `0 < T < S` | the count is at least that of `T` and at most that of `S`: r2s may print the compares as a switch or not |
+| `T = 0 < S` | not graded, except that a count past the source's is a wrong claim (outside the fact count, as a spurious global is) |
+
+`control.cases` is judged the same way over the `case` labels of those switches. The lower bound is a count, so in a
+mixed function a compare switch r2s prints can stand for a table it misses.
+
+- **Unread evidence** keeps every switch graded by equality: an indirect jump at no line, or at a line no `switch` stands
+  on (a computed `goto`), two switches on one line, or a switch whose body has no braces, whose labels are not known.
+- **A lookup table** (gcc's `CSWTCH`, a switch that only selects a value) and **a bit test** (`bt`) hold no indirect
+  jump, so they count as compares. Neither occurs in the 64 -O0 builds, and control is graded at -O0 only.
 
 ### Ratchet
 
@@ -406,6 +432,6 @@ Verdicts on hashes.c at gcc 13.3 -O0, 13 silent errors:
 ## Validation
 
 `tests/dwarf_truth/test_dwarf_truth.py` tests the shape counter, the reading of r2s's struct layouts and slot names,
-the verdicts, which doubt marks which fact, the members of an unreported struct local, the spurious-global claim and
+the verdicts, which doubt marks which fact, which switches a table proves, the members of an unreported struct local, the spurious-global claim and
 the per-fact ratchet without a compiler or r2s; the quality gate runs it. The harness changes no r2s
 behaviour.

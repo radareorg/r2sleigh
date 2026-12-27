@@ -6,6 +6,7 @@ They run no compiler and no r2s (doc/adr-dwarf-truth.md, "Validation").
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import io
 import json
@@ -23,7 +24,7 @@ import facts as graded  # noqa: E402
 import grade  # noqa: E402
 import source  # noqa: E402
 import truth as truths  # noqa: E402
-from target import X86_64  # noqa: E402
+from target import AARCH64, X86_64  # noqa: E402
 from truth import c_types  # noqa: E402
 
 PREPROCESSED = '''# 1 "t.c"
@@ -120,6 +121,109 @@ class ShapeTest(unittest.TestCase):
         code = "static int helper(void) { while (1) {} }\nint fcn_10(int a)\n{\n    switch (a) { case 0: break; }\n}\n"
         shape = source.shape_of(code, "fcn_10")
         self.assertEqual((shape.loops, shape.switches, shape.cases), (0, 1, 1))
+
+    def loops(self, body: str) -> int:
+        (shape,) = source.functions(f"int f(int a) {{ {body} }}\n")
+        return shape.loops
+
+    def test_a_do_while_zero_is_no_loop_and_every_other_loop_is(self) -> None:
+        # Ruling 2026-12-27: the macro idiom runs its body once (D887).
+        self.assertEqual(self.loops("do { a++; } while (0);"), 0)
+        self.assertEqual(self.loops("do { do { a++; } while (0); if (a) { a--; } } while (0);"), 0)
+        self.assertEqual(self.loops("do { while (a) { a--; } } while (0);"), 1)
+        self.assertEqual(self.loops("do { do { a--; } while (a); } while (0);"), 1)
+        for loop in ("do { a++; } while (a);", "do { a++; } while (1);", "do { a++; } while (0 + a);",
+                     "while (0) { a++; }", "if (a) { a++; } while (0) { a--; }", "for (;;) { break; }",
+                     "do { a++; } while (a); while (0) { a--; }"):
+            with self.subTest(loop=loop):
+                self.assertEqual(self.loops(loop), 2 if loop.count("while") == 2 else 1)
+
+    def test_each_switch_holds_the_cases_of_its_own_body(self) -> None:
+        text = ('# 5 "d/a.c"\nint f(int a) { switch (a) { case 1: switch (g(a)) { case 2: case 3: break; } case 4: ; }\n'
+                "switch (a) { case 7: break; } if (a) { a++; } }\n")
+        (shape,) = source.functions(text)
+        self.assertEqual((shape.switches, shape.cases), (3, 5))
+        self.assertEqual(shape.sites, (source.Switch("d/a.c", 5, 2), source.Switch("d/a.c", 5, 2),
+                                       source.Switch("d/a.c", 6, 1)))
+        (unbraced,) = source.functions("int f(int a) { switch (a) case 1: a++; return a; }\n")
+        self.assertEqual((unbraced.switches, unbraced.cases, unbraced.sites), (1, 1, None))
+
+
+TABLE, COMPARES = source.Switch("a.c", 7, 6), source.Switch("a.c", 9, 2)
+
+
+class SwitchTest(unittest.TestCase):
+    """A switch is graded by the table its binary jumps through, never by what r2s prints (D887)."""
+
+    def verdicts(self, sites, tables, switches: int | None, cases: int = 0,
+                 doubts: graded.Doubts = graded.Doubts()) -> list[tuple[str, str, bool]]:
+        fn = function(shape=source.Shape("f", "a.c", 1, 0, len(sites), sum(s.cases for s in sites), sites), tables=tables)
+        answer = None if switches is None else said(doubts, shape=source.Shape("f", "", 1, 0, switches, cases))
+        found = graded.facts(fn, answer, NoStructs(), [], [], True, {})
+        return [(f.cls, f.verdict, f.claimed) for f in found if f.cls in ("control.switches", "control.cases")]
+
+    def both(self, how: str, claimed: bool = False) -> list[tuple[str, str, bool]]:
+        return [("control.switches", how, claimed), ("control.cases", how, claimed)]
+
+    def test_a_table_switch_r2s_misses_is_silently_wrong(self) -> None:
+        self.assertEqual(self.verdicts((TABLE,), (TABLE,), 1, 6), self.both("correct"))
+        self.assertEqual(self.verdicts((TABLE,), (TABLE,), 0), self.both("silently_wrong"))
+        self.assertEqual(self.verdicts((TABLE,), (TABLE,), 0, 0, graded.Doubts(control=True)), self.both("marked"))
+        self.assertEqual(self.verdicts((TABLE,), (TABLE,), None), self.both("missing"))
+        # A table beside a switch of plain compares is still owed.
+        self.assertEqual(self.verdicts((TABLE, COMPARES), (TABLE,), 0), self.both("silently_wrong"))
+        self.assertEqual(self.verdicts((TABLE, COMPARES), (TABLE,), None), self.both("missing"))
+
+    def test_a_switch_of_plain_compares_is_graded_neither_way(self) -> None:
+        for switches, cases in ((0, 0), (1, 2), (None, 0)):
+            self.assertEqual(self.verdicts((COMPARES,), (), switches, cases), [])
+        for switches, cases in ((1, 6), (2, 8)):
+            self.assertEqual(self.verdicts((TABLE, COMPARES), (TABLE,), switches, cases), self.both("correct"))
+
+    def test_a_switch_past_the_sources_is_wrong_and_owned_by_the_claim(self) -> None:
+        self.assertEqual(self.verdicts((COMPARES,), (), 2, 3), self.both("silently_wrong", True))
+        self.assertEqual(self.verdicts((TABLE, COMPARES), (TABLE,), 3, 9), self.both("silently_wrong"))
+        self.assertEqual(self.verdicts((), (), 1, 1), self.both("silently_wrong"))
+        self.assertEqual(self.verdicts((), (), 0), self.both("correct"))
+
+    def test_unread_evidence_keeps_every_switch_graded(self) -> None:
+        self.assertEqual(self.verdicts((COMPARES,), None, 0), self.both("silently_wrong"))
+        self.assertEqual(self.verdicts((TABLE, COMPARES), None, 1, 6), self.both("silently_wrong"))
+
+    def test_the_tables_are_the_switches_at_a_jumps_line(self) -> None:
+        def tables(sites, *jumps):
+            return truths.table_switches(source.Shape("f", "a.c", 1, 0, 0, 0, sites), list(jumps))
+        both = (dataclasses.replace(TABLE, file="d/a.c"), COMPARES)
+        self.assertEqual(tables(both), ())
+        # gcc splits one switch over two tables where its values lie in two groups.
+        self.assertEqual(tables(both, ("a.c", 7), ("a.c", 7)), both[:1])
+        self.assertEqual(tables(both, ("a.c", 9), ("a.c", 7)), both)
+        for unread in (None, ("a.c", 8), ("b.c", 7)):  # no line, a computed goto's line, another file's line
+            self.assertIsNone(tables(both, ("a.c", 7), unread))
+        self.assertIsNone(tables(both, ("b.c", 7)))
+        self.assertIsNone(tables((TABLE, dataclasses.replace(COMPARES, line=7)), ("a.c", 7)))
+        self.assertIsNone(tables(None))
+
+    def test_the_indirect_jumps_are_read_from_the_code(self) -> None:
+        listing = {X86_64: ("  10:\tnotrack jmp *%rax\n  12:\tjmp    *0x4020(,%rax,8)\n  19:\tjmp    *0x2f(%rip)   # 48 <x>\n"
+                            "  1f:\tjmp    30 <f+0x10>\n  21:\tcall   *%rax\n  23:\tjmp    *%rax\n", [0x10, 0x12, 0x23]),
+                   AARCH64: ("  10:\tbr\tx0\n  14:\tblr\tx0\n  18:\tb.eq\t20 <f+0x20>\n  1c:\tbrk\t#0x1\n", [0x10])}
+        for target, (text, jumps) in listing.items():
+            with self.subTest(target=target.name), \
+                    mock.patch.multiple(truths, object_symbols=lambda *_: [], sections=lambda *_: {},
+                                        function_symbols_flat=lambda *_: []), \
+                    mock.patch("truth.subprocess.run", return_value=subprocess.CompletedProcess([], 0, text, "")):
+                self.assertEqual(truths.referenced(Path("debug"), target, [])[1], jumps)
+
+    def test_a_jumps_line_is_what_dwarf_gives_and_none_where_it_gives_none(self) -> None:
+        def lines(text: str, *jumps: int):
+            with mock.patch("truth.subprocess.run", return_value=subprocess.CompletedProcess([], 0, text, "")):
+                return truths.indirect_lines(Path("debug"), X86_64, list(jumps))
+        text = "/p/src/a.c:7 (discriminator 2)\n/p/src/a.c:19\n??:0\n/p/src/a.c:?\n"
+        self.assertEqual(lines(text, 1, 2, 3, 4), {1: ("a.c", 7), 2: ("a.c", 19), 3: None, 4: None})
+        self.assertEqual(lines(""), {})
+        with self.assertRaises(RuntimeError):
+            lines("??:0\n", 1, 2)
 
 
 class LayoutTest(unittest.TestCase):
@@ -323,13 +427,9 @@ class MarkedTest(unittest.TestCase):
         })
         self.assertTrue(graded.doubts_of({"residuals": [{"cause": "gap", "gap": "UnresolvedIndirectBranch"}]}).control)
 
-    def test_a_type_marker_marks_its_own_type(self) -> None:
-        answer = said(proto=c_types.parse_prototype("r2sleigh_result_u32 f(r2sleigh_word_u32 a)"))
-        self.assertEqual(verdicts(function(), answer)["signature.param_type: f parameter 0"], "marked")
-
     def test_the_local_count_doubt_marks_a_wrong_count_and_nothing_else(self) -> None:
         # Ruling 2026-12-27 (D886): one source local at entry - 16, as an int.
-        fn = function(locals=[truths.Local("n", INT, None, -16)], shape=source.Shape("f", "", 1, 1, 0, 0))
+        fn = function(locals=[truths.Local("n", INT, None, -16)], shape=source.Shape("f", "", 1, 1, 0, 0), tables=())
         slot, spare = ("stack_m16", "uint64_t", "stack:-16"), ("t1", "uint64_t", "carrier")
 
         def every(doubts: graded.Doubts, *held) -> dict[str, str]:
@@ -514,7 +614,8 @@ class SplitFunctionTest(unittest.TestCase):
     HOT, COLD, GAP, AFTER = (truths.Global(name, 0x5000 + 0x100 * at, 4) for at, name in
                              enumerate(("hot", "cold", "gap", "after")))
 
-    def read(self, fixture: str, refs: dict[int, set[int]]) -> truths.Truth:
+    def read(self, fixture: str, refs: dict[int, set[int]], jumps: dict[int, tuple[str, int]] | None = None,
+             shapes: dict[str, source.Shape] | None = None) -> truths.Truth:
         # `must_alloc` is hot at [0x13e0, 0x13fb) and cold at [0x1180, 0x1196); `main` at 0x11a0 lies between them.
         text = (truths.REPO / "tests" / "equiv" / "testdata" / "dwarf" / fixture).read_text()
         symbols = {0x13E0: (["must_alloc"], 0x1B), 0x11A0: (["main"], 0xD4)}
@@ -524,8 +625,18 @@ class SplitFunctionTest(unittest.TestCase):
         with (mock.patch("dwarf.subprocess.run", return_value=answer),
               mock.patch.multiple(truths, function_symbols=lambda *_: symbols, loaded_code=lambda *_: None,
                                   object_symbols=lambda *_: [], data_objects=lambda *_: objects,
-                                  referenced=lambda *_: refs, sections=lambda *_: loaded)):
-            return truths.read(Path("debug"), X86_64, {})
+                                  referenced=lambda *_: (refs, list(jumps or {})), sections=lambda *_: loaded,
+                                  indirect_lines=lambda *_: jumps or {})):
+            return truths.read(Path("debug"), X86_64, mock.Mock(get=lambda *_: shapes or {}))
+
+    def test_a_table_is_the_functions_whose_code_holds_its_jump(self) -> None:
+        line = self.read("cold.gcc.O2.txt", {}).functions[0x13E0].decl_line
+        sites = (source.Switch("a.c", 7, 3), source.Switch("a.c", 9, 2), source.Switch("a.c", 11, 4))
+        shapes = {"must_alloc": source.Shape("must_alloc", "a.c", line, 0, 3, 9, sites)}
+        # Hot at 0x13e0, cold at 0x1195; at each part's end and in `main`, a jump no switch line explains.
+        jumps = {0x1195: ("a.c", 9), 0x1196: None, 0x11A0: ("a.c", 50), 0x13E0: ("a.c", 7), 0x13FB: ("a.c", 50)}
+        self.assertEqual(self.read("cold.gcc.O2.txt", {}, jumps, shapes).functions[0x13E0].tables, sites[:2])
+        self.assertEqual(self.read("cold.gcc.O2.txt", {}, {}, shapes).functions[0x13E0].tables, ())
 
     def test_the_globals_of_both_parts_are_the_functions_and_the_gaps_are_not(self) -> None:
         refs = {0x13FA: {0x5000}, 0x1180: {0x5100}, 0x1195: {0x5100, 0x5000}, 0x1196: {0x5200}, 0x11A0: {0x5200},

@@ -72,6 +72,8 @@ class Function:
     # Another function's body is inlined into it (``inlines``).
     inlined: bool = False
     shape: source.Shape | None = None
+    # The switches of ``shape`` the binary dispatches through a table; None where that cannot be read.
+    tables: tuple[source.Switch, ...] | None = None
 
 
 @dataclass
@@ -180,8 +182,37 @@ _INSN = re.compile(r"^\s*([0-9a-f]+):\s")
 _RELOC = re.compile(r"^\s*[0-9a-f]+:\s+(R_\w+)\s+([^\s+-]+)([+-]0x[0-9a-f]+)?\s*$")
 
 
-def referenced(binary: Path, target: Target, objects: list[Global]) -> dict[int, set[int]]:
-    """``instruction address -> data addresses`` it names, from the debug build's own code.
+# x86-64 `jmp *%rax` or `jmp *0x0(,%rax,8)`, never `jmp *0x0(%rip)` (a stub's); AArch64 `br x0`.
+_INDIRECT = re.compile(r":\s+(?:notrack\s+)?(?:jmp\s+\*(?!.*%rip)|br\s+x)")
+
+
+def indirect_lines(binary: Path, target: Target, jumps: list[int]) -> dict[int, tuple[str, int] | None]:
+    """The file name and line DWARF gives each jump, or None where it gives none: one ``addr2line`` run."""
+    if not jumps:
+        return {}
+    proc = subprocess.run([target.tool("addr2line"), "-e", str(binary)], input="".join(f"{a:#x}\n" for a in jumps),
+                          capture_output=True, text=True, check=True)
+    rows = proc.stdout.splitlines()
+    if len(rows) != len(jumps):
+        raise RuntimeError(f"addr2line answered {len(rows)} of {len(jumps)} addresses of {binary}")
+    found = (re.match(r"(.+):([1-9]\d*)(?: \(discriminator \d+\))?$", row) for row in rows)
+    return {at: (Path(row.group(1)).name, int(row.group(2))) if row else None for at, row in zip(jumps, found)}
+
+
+def table_switches(shape: source.Shape, jumps: list[tuple[str, int] | None]) -> tuple[source.Switch, ...] | None:
+    """The switches an indirect jump of the function stands at the line of (doc/adr-dwarf-truth.md, "Switches").
+
+    None, so every switch stays graded, where a jump has no switch's line or two switches share one."""
+    if shape.sites is None:
+        return None
+    at = {(Path(site.file).name, site.line): site for site in shape.sites}
+    if len(at) != len(shape.sites) or any(jump not in at for jump in jumps):
+        return None
+    return tuple(at[line] for line in sorted(set(jumps)))
+
+
+def referenced(binary: Path, target: Target, objects: list[Global]) -> tuple[dict[int, set[int]], list[int]]:
+    """``instruction address -> data addresses`` it names, from the debug build's own code, and its indirect jumps.
 
     x86-64: objdump resolves each RIP-relative operand. AArch64: the linker kept each relocation (``--emit-relocs``),
     whose symbol plus addend is the address an ``adrp``/``add``/``ldr`` pair forms. One pass over the disassembly.
@@ -196,6 +227,7 @@ def referenced(binary: Path, target: Target, objects: list[Global]) -> dict[int,
     proc = subprocess.run([target.tool("objdump"), "-dr", "--no-show-raw-insn", str(binary)],
                           capture_output=True, text=True, check=True)
     out: dict[int, set[int]] = {}
+    jumps: list[int] = []
     last = 0
     for line in proc.stdout.splitlines():
         reloc = _RELOC.match(line)
@@ -210,6 +242,8 @@ def referenced(binary: Path, target: Target, objects: list[Global]) -> dict[int,
         if not insn:
             continue
         last = int(insn.group(1), 16)
+        if _INDIRECT.search(line):
+            jumps.append(last)
         if target.name == "x86-64":
             for found in _X86_TARGET.finditer(line):
                 out.setdefault(last, set()).add(int(found.group(1), 16))
@@ -219,7 +253,7 @@ def referenced(binary: Path, target: Target, objects: list[Global]) -> dict[int,
                     address = int(found.group(1), 16)
                     if any(address in extent for extent in data):
                         out.setdefault(last, set()).add(address)
-    return out
+    return out, jumps
 
 
 def function_symbols_flat(binary: Path, target: Target) -> list[tuple[int, int, str]]:
@@ -250,7 +284,9 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
         ungradable.setdefault(gone.why, []).append(gone.name)
     objects = data_objects(dwarf, object_symbols(debug, target))
     starts = [g.address for g in objects]
-    refs = referenced(debug, target, objects)
+    refs, jumps = referenced(debug, target, objects)
+    jumps.sort()
+    jump_lines = indirect_lines(debug, target, jumps)
     loaded = sections(debug, target)
     ref_addresses = sorted(refs)
     import bisect
@@ -302,6 +338,10 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
         unit_shapes = shapes.get(sub.unit, {})
         shape = unit_shapes.get(sub.name)
         function.shape = shape if shape is not None and shape.line == sub.decl_line else None
+        if function.shape is not None:
+            function.tables = table_switches(function.shape, [
+                jump_lines[at] for part in sub.code
+                for at in jumps[bisect.bisect_left(jumps, part.start):bisect.bisect_left(jumps, part.stop)]])
         functions[sub.low_pc] = function
     return Truth(dwarf, functions, {k: sorted(v) for k, v in sorted(ungradable.items())}, objects, loaded)
 
