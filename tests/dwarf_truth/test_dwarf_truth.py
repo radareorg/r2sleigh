@@ -327,6 +327,34 @@ class MarkedTest(unittest.TestCase):
         answer = said(proto=c_types.parse_prototype("r2sleigh_result_u32 f(r2sleigh_word_u32 a)"))
         self.assertEqual(verdicts(function(), answer)["signature.param_type: f parameter 0"], "marked")
 
+    def test_the_local_count_doubt_marks_a_wrong_count_and_nothing_else(self) -> None:
+        # Ruling 2026-12-27 (D886): one source local at entry - 16, as an int.
+        fn = function(locals=[truths.Local("n", INT, None, -16)], shape=source.Shape("f", "", 1, 1, 0, 0))
+        slot, spare = ("stack_m16", "uint64_t", "stack:-16"), ("t1", "uint64_t", "carrier")
+
+        def every(doubts: graded.Doubts, *held) -> dict[str, str]:
+            answer = said(doubts, locals=list(held), shape=source.Shape("f", "", 1, 0, 0, 0))
+            return {f.ident: f.verdict for f in graded.facts(fn, answer, NoStructs(), [], [], True, {})}
+
+        doubt = graded.doubts_of({"verdict": {"source_local_count_unknown": True}})
+        self.assertEqual(doubt, graded.Doubts(local_count=True))
+        stated, silent = every(doubt, slot, spare), every(graded.Doubts(), slot, spare)
+        self.assertEqual(silent["locals.slot_type: f local n at -16"], "silently_wrong")
+        self.assertEqual(silent["control.loops: f loops"], "silently_wrong")
+        self.assertEqual({k: v for k, v in stated.items() if silent[k] != v}, {"locals.count: f locals": "marked"})
+        self.assertEqual(silent["locals.count: f locals"], "silently_wrong")
+        for doubts in (doubt, graded.Doubts()):
+            self.assertEqual(every(doubts, slot)["locals.count: f locals"], "correct")
+
+    def test_only_a_stated_doubt_marks_the_local_count(self) -> None:
+        for verdict in (None, {}, {"source_local_count_unknown": False}, {"source_local_count_unknown": "unknown"}):
+            self.assertFalse(graded.doubts_of({"verdict": verdict}).local_count)
+        self.assertFalse(graded.doubts_of({"residuals": [{"cause": "source_local_count_unknown"}]}).local_count)
+
+    def test_a_type_marker_marks_its_own_type(self) -> None:
+        answer = said(proto=c_types.parse_prototype("r2sleigh_result_u32 f(r2sleigh_word_u32 a)"))
+        self.assertEqual(verdicts(function(), answer)["signature.param_type: f parameter 0"], "marked")
+
 
 class MemberTest(unittest.TestCase):
     def setUp(self) -> None:

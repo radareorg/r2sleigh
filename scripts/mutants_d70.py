@@ -769,6 +769,19 @@ MUTANTS += [
     m("loaded-end-inclusive", D, "range(vaddr + start - offset, vaddr + stop - offset)", "range(vaddr + start - offset, vaddr + stop - offset + 1)", (EQUIV,)),
 ]
 
+# D886: only the output's own doubt marks the local count, and it marks nothing else.
+MUTANTS += [
+    m("local-count-doubt-assumed", F, 'verdict.get("source_local_count_unknown") is True', 'True', (DWARF_TRUTH,)),
+    m("local-count-doubt-unread", F, 'verdict.get("source_local_count_unknown") is True', 'False', (DWARF_TRUTH,)),
+    m("local-count-doubt-absent-is-doubt", F, 'verdict.get("source_local_count_unknown") is True', 'verdict.get("source_local_count_unknown") is not False', (DWARF_TRUTH,)),
+    m("local-count-doubt-any-truth", F, 'verdict.get("source_local_count_unknown") is True', 'bool(verdict.get("source_local_count_unknown"))', (DWARF_TRUTH,)),
+    m("local-count-never-marked", F, "                          doubts.local_count)", "                          False)", (DWARF_TRUTH,)),
+    m("local-count-always-marked", F, "                          doubts.local_count)", "                          True)", (DWARF_TRUTH,)),
+    m("local-count-marked-by-control", F, "                          doubts.local_count)", "                          doubts.control)", (DWARF_TRUTH,)),
+    m("local-count-doubt-marks-slot-types", F, 'judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), False,', 'judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), doubts.local_count,', (DWARF_TRUTH,)),
+    m("local-count-doubt-marks-loops", F, "getattr(shape, key) if shape else None, doubts.control)", "getattr(shape, key) if shape else None, doubts.control or doubts.local_count)", (DWARF_TRUTH,)),
+]
+
 # D881: a function's code is every range its DWARF states, a split function's cold part included.
 MUTANTS += [
     m("lists-marker-row-is-a-range", D, '[0-9a-f]{8,16}\\s+)?(?P<base>', '[0-9a-f]{8,16}\\s+){0}(?P<base>', (EQUIV,)),

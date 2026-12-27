@@ -89,19 +89,23 @@ RESULT_GAPS = {"UnprovenReturn"}
 
 @dataclass(frozen=True)
 class Doubts:
-    """What the record says r2s does not trust: its result, its parameter list, its control shape."""
+    """What the record says r2s does not trust: its result, its parameter list, its control shape, and that its
+    locals are as many as the source's."""
     result: bool = False
     arity: bool = False
     control: bool = False
+    local_count: bool = False
 
 
 def doubts_of(record: dict) -> Doubts:
     causes = {r.get("cause") for r in record.get("residuals", [])}
     gaps = {r.get("gap") for r in record.get("residuals", [])}
-    unassigned = {u.get("cause") for u in (record.get("verdict") or {}).get("unassigned", [])}
+    verdict = record.get("verdict") or {}
+    unassigned = {u.get("cause") for u in verdict.get("unassigned", [])}
     return Doubts(result=bool(causes & RESULT_CAUSES or gaps & RESULT_GAPS),
                   arity=bool((causes | unassigned) & ARITY_CAUSES),
-                  control=bool(gaps & CONTROL_GAPS))
+                  control=bool(gaps & CONTROL_GAPS),
+                  local_count=verdict.get("source_local_count_unknown") is True)
 
 
 @dataclass
@@ -292,7 +296,8 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
             yield from member_facts(dwarf, name, f"parameter {index}", offset, actual, said)
     source_shaped = source_shaped and not fn.inlined
     if source_shaped:
-        yield judge_count("locals.count", f"{name} locals", len(fn.locals), len(said.locals) if said else None, False)
+        yield judge_count("locals.count", f"{name} locals", len(fn.locals), len(said.locals) if said else None,
+                          doubts.local_count)
     by_slot: dict[int, list[str]] = {}
     for local_name, spelled, location in (said.locals if said else []):
         slot = slot_of(local_name, location)

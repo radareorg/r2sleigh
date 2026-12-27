@@ -159,7 +159,7 @@ A fact is marked only by r2s's doubt about that fact, never by a residual elsewh
 | a member r2s lays at the wrong offset | its member spelled through a carrier or hole typedef |
 | a spurious `globals.referenced` | every statement that forms the address is a residual's |
 | `control.*` | a gap that ends control (`GapKind::ends_control`: an unresolved indirect branch, a transfer not followed) |
-| `locals.count` | nothing: r2s states no doubt about how many locals it names |
+| `locals.count` | `verdict.source_local_count_unknown` ("A local's origin"), and nothing else is marked by it |
 
 `r2sleigh_unproven_u8*` is how r2s spells a pointer whose pointee no evidence proves (ROADMAP D883). It makes two
 claims: that the type is a pointer, which r2s asserts, and what it points at, which r2s doubts. Only the second is
@@ -228,6 +228,27 @@ at every level, because they stay facts of the code (an `-O2` local in a registe
 A function is ungradable, and named under its reason, where source-gold's predicate refuses it (`declared`), or
 where two DIEs share its entry. Every fact is counted per build cell (`<arch>/<opt>/<program>`) and class, and the
 report gives per program, per level, per arch and overall totals.
+
+### A local's origin
+
+r2dec declares names to spell a value more than one place reads, and objects to spell the frame's bytes. Neither is a
+local of the source, so their number is not the source's. Each local declaration states where it comes from
+(`r2dec::report::LocalOrigin`, ruling 2026-12-27, ROADMAP D886), read off its `SymbolRole` and nothing else:
+
+| Origin | Role | It is |
+|---|---|---|
+| `temporary` | `Carrier`, `FrameValue`, `RenderCursor` | a name the rendering gives a value, or a cursor it steps |
+| `frame-region` | `StackLocal` | bytes of the frame, which may hold any number of the source's locals |
+| `declared` | none yet | a local the source declares. Only debug information states one, and r2s reads none |
+
+`pddj` prints the origin on each `local` of `variables`. The number of source locals is unknown where some local is not
+`declared`. `ProofClauses` holds that once, derived from the origins of the declarations: the proof line ends with
+`source local count unknown`, and `pddj` prints `verdict.source_local_count_unknown`.
+
+The grader marks `locals.count` by that field alone, and only where the count is wrong: an equal count stays correct, and
+a wrong count beside no stated doubt stays silently wrong. A missing field is no doubt. No other fact reads it, so a slot's
+type (`locals.slot_type`) is graded as before. A function r2s declares no local in states no doubt, so a source local it
+does not show there is silently wrong.
 
 ### Ratchet
 
