@@ -3689,6 +3689,25 @@ fn an_unsigned_compare_proves_an_integer_only_below_a_pointer() {
     assert_eq!(solved.evidence.value_type(wide), None);
 }
 
+/// A byte an access reads is a `char` as much as a `uint8_t`, so the solve names neither; a wider
+/// pointee, and an access that states none, take the solve's name.
+#[test]
+fn an_access_of_a_byte_takes_no_sign_from_the_solve() {
+    let byte = |signedness| {
+        CTypeLike::ptr(CTypeLike::Int {
+            bits: 8,
+            signedness,
+        })
+    };
+    assert!(reads_a_byte(&CTypeLike::ptr(crate::unstated_word(8))));
+    assert!(!reads_a_byte(&CTypeLike::ptr(crate::unstated_word(32))));
+    assert!(!reads_a_byte(&CTypeLike::ptr(CTypeLike::Void)));
+    assert!(names_a_byte(&byte(crate::Signedness::Unsigned)));
+    assert!(names_a_byte(&byte(crate::Signedness::Signed)));
+    assert!(!names_a_byte(&CTypeLike::ptr(CTypeLike::uint(32))));
+    assert!(!names_a_byte(&CTypeLike::uint(8)));
+}
+
 /// A slot's sign types an integer only where the body states none, and a slot's name only in the
 /// class the row has.
 #[test]

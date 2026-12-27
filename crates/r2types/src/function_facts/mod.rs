@@ -1378,7 +1378,8 @@ impl SolvedFunction {
             .and_then(|entry| self.evidence.value_type(entry))
             .filter(|ty| !matches!(ty, CTypeLike::Int { .. }))
             .filter(|ty| class(ty) == evidence.uses.class())
-            .filter(|ty| states_no_other_sign(ty, own));
+            .filter(|ty| states_no_other_sign(ty, own))
+            .filter(|ty| !evidence.certified.is_some_and(reads_a_byte) || !names_a_byte(ty));
         match named.cloned().or(handed) {
             Some(ty) => {
                 let row = crate::ParameterType::stated(slot(&ty));
@@ -1387,6 +1388,16 @@ impl SolvedFunction {
             None => (row.ty.spelled(), row),
         }
     }
+}
+
+/// Whether a certified access reads the pointee as a byte, which is as much a `char` as a `uint8_t`.
+fn reads_a_byte(certified: &CTypeLike) -> bool {
+    *certified == CTypeLike::ptr(crate::unstated_word(8))
+}
+
+/// Whether `ty` is the solve's pointer to a byte of either sign.
+fn names_a_byte(ty: &CTypeLike) -> bool {
+    matches!(ty, CTypeLike::Pointer(to) if matches!(**to, CTypeLike::Int { bits: 8, .. }))
 }
 
 /// Whether `ty` states no sign, or the one the parameter's `own` uses do.
