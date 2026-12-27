@@ -3319,19 +3319,28 @@ fn handed_twice_block() -> R2ILBlock {
 
 /// The exact interface of `f(p)`, `p` a 64-bit carrier in `rdi` no declaration types.
 fn handed_parameter_interface(revision: &[u8]) -> r2ssa::SourceFunctionInterface {
+    handed_interface_of(revision, 64)
+}
+
+/// The same with `p` the low `bits` of `rdi`.
+fn handed_interface_of(revision: &[u8], bits: u32) -> r2ssa::SourceFunctionInterface {
     let carrier = r2ssa::SourceTypeGraph::new(
         [r2ssa::SourceType::new(
             0,
             r2ssa::SourceTypeKind::UnsignedInteger,
-            64,
-            64,
+            u64::from(bits),
+            u64::from(bits),
         )],
         [],
     )
     .expect("the carrier's type graph");
+    let kind = match bits {
+        64 => r2ssa::SourceCarrierKind::Full,
+        _ => r2ssa::SourceCarrierKind::LowBits,
+    };
     let whole = Some(r2ssa::SourceLogicalValue::new(
         0,
-        r2ssa::SourceCarrierProjection::new(r2ssa::SourceCarrierKind::Full, 0, 64),
+        r2ssa::SourceCarrierProjection::new(kind, 0, u64::from(bits)),
     ));
     r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
         revision.to_vec(),
@@ -3356,6 +3365,20 @@ fn handed_parameter_interface(revision: &[u8]) -> r2ssa::SourceFunctionInterface
 /// loaded width and on `Dereferenced`, never the interface's integer (D262, D876).
 #[test]
 fn a_width_only_parameter_the_body_loads_through_is_a_pointer() {
+    let pointer = crate::PrintedType::undeclared(&CTypeLike::ptr(CTypeLike::i32()));
+    let row = crate::SlotType::read(pointer, r2source::Basis::Dereferenced);
+    assert_eq!(loaded_through(64), Some(crate::ParameterType::stated(row)));
+}
+
+/// A parameter narrower than a pointer is none, whatever the body loads through its register.
+#[test]
+fn a_narrow_parameter_the_body_loads_through_keeps_its_width() {
+    let row = loaded_through(32).expect("p's row");
+    assert_eq!(row.ty.spelled(), &crate::unproven_parameter(32));
+}
+
+/// The row of `f(p)`, `p` the low `bits` of the register the body loads through.
+fn loaded_through(bits: u32) -> Option<crate::ParameterType> {
     let mut block = R2ILBlock::new(0x401000, 4);
     block.push(R2ILOp::Load {
         dst: Varnode::unique(0x100, 4),
@@ -3370,7 +3393,7 @@ fn a_width_only_parameter_the_body_loads_through_is_a_pointer() {
     block.push(R2ILOp::Return {
         target: Varnode::register(0x30, 8),
     });
-    let interface = handed_parameter_interface(b"width-only-loaded-through");
+    let interface = handed_interface_of(b"width-only-loaded-through", bits);
     assert!(!interface.parameters()[0].basis().states_type());
     let source = r2ssa::SsaArtifact::for_decompile_with_interface(
         &[block],
@@ -3381,12 +3404,7 @@ fn a_width_only_parameter_the_body_loads_through_is_a_pointer() {
     let solved = SolvedFunction::of(&source, &BTreeMap::new(), 64);
     let mut facts = FunctionFacts::default();
     assert!(facts.apply_exact_source_signature(&source, &solved));
-    let pointer = crate::PrintedType::undeclared(&CTypeLike::ptr(CTypeLike::i32()));
-    let row = crate::SlotType::read(pointer, r2source::Basis::Dereferenced);
-    assert_eq!(
-        facts.types.parameter_types.row(0),
-        Some(&crate::ParameterType::stated(row))
-    );
+    facts.types.parameter_types.row(0).cloned()
 }
 
 /// `source`'s parameter 0 row and solved type, its two calls' callees stating `slots`.
