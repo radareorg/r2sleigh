@@ -695,7 +695,8 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(graded.judge_type("c", "f", int32, None, False).verdict, "missing")
         # D883: a pointer whose pointee r2s doubts, against a pointer and against an integer.
         doubted = c_types.parse_type("r2sleigh_unproven_u8*")
-        self.assertEqual(graded.judge_type("c", "f", c_types.parse_type("void*"), doubted, False).verdict, "marked")
+        for source in ("void*", "char**"):
+            self.assertEqual(graded.judge_type("c", "f", c_types.parse_type(source), doubted, False).verdict, "marked")
         self.assertEqual(graded.judge_type("c", "f", c_types.parse_type("uint64_t"), doubted, False).verdict,
                          "silently_wrong")
 

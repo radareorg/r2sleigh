@@ -155,7 +155,7 @@ A fact is marked only by r2s's doubt about that fact, never by a residual elsewh
 | Fact | Marked by |
 |---|---|
 | a type (return, parameter, slot, member) | its spelling: a carrier, hole, unproven or word typedef (`source_verdict.verdict`) |
-| a type spelled `r2sleigh_unproven_u8*` | its spelling, only where the source's type is a pointer to no pointer (below) |
+| a type spelled `r2sleigh_unproven_u8*` | its spelling, only where the source's type is itself a pointer (below) |
 | `signature.return` | also an `unproven-return` or `unspecified-above` residual, or an `UnprovenReturn` gap |
 | `signature.param_count` | an `unadmitted-argument` residual or unassigned read, or a `variadic-tail` read |
 | a member r2s lays at the wrong offset | its member spelled through a carrier or hole typedef |
@@ -169,9 +169,17 @@ marked (`source_verdict.unproven_pointee`):
 
 | Source type | Verdict |
 |---|---|
-| a pointer to anything but a pointer (`void*`, `char*`, `struct s*`, a function pointer, `uint8_t (*)[4]`) | marked |
-| no pointer (`uint64_t`, `void`, a struct) | silently wrong: the pointer is asserted, and it is wrong |
-| a pointer to a pointer, or to an array of pointers (`char**`, `char *(*)[4]`) | silently wrong: the depth disagrees |
+| a pointer of any depth (`void*`, `char*`, `struct s*`, a function pointer, `char**`, `uint8_t (*)[4]`, `char *(*)[4]`) | marked |
+| no pointer (`uint64_t`, `void`, a struct, an array: `char *[4]`) | silently wrong: the pointer is asserted, and it is wrong |
+
+What a pointer points at is the pointee, and a further pointer is part of it, so the doubt covers the depth (ruling
+2026-12-27, widening the first one from depth one). `char *(*)[4]` is a pointer, to an array of pointers, so it is
+marked. `char *[4]` is an array, which is no pointer: as a local's type it is silently wrong. As a parameter C makes it
+`char**`, which is marked, and as a struct member each element, a `char*`, is graded by itself.
+
+The gate can therefore no longer report a missed pointer level. Where r2s prints `r2sleigh_unproven_u8*` for a `char**`,
+the fact is marked like one for a `char*`, and no count tells the two apart. A stated level is still graded:
+`r2sleigh_unproven_u8**` claims a depth, and `uint64_t*` for a `char**` is silently wrong.
 
 It is never correct, not even against `uint8_t*`. The rule reads that one spelling. Another width
 (`r2sleigh_unproven_u64*`), another typedef (`r2sleigh_result_u8*`), a qualifier or a second `*` is graded as before,

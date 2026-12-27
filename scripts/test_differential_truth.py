@@ -1175,10 +1175,11 @@ class Presence(unittest.TestCase):
                                    {0x1000: fn("int32_t fcn_1000(r2sleigh_unproven_u64* arg0)")})
         self.assertEqual((code, report["facts"]["silently_wrong"]), (1, 1))
 
-    def test_a_pointer_whose_pointee_is_unproven_is_marked_where_the_source_has_one_pointer(self) -> None:
-        # D883: `r2sleigh_unproven_u8*` claims a pointer and doubts its pointee.
+    def test_a_pointer_whose_pointee_is_unproven_is_marked_where_the_source_has_a_pointer(self) -> None:
+        # D883: `r2sleigh_unproven_u8*` claims a pointer and doubts what it points at, a further pointer included.
         for source in ("void*", "const uint8_t*", "uint8_t*", "int64_t*", "struct s*", "int32_t (*)(void)",
-                       "int32_t (*)[4]", "int32_t (*)[4][2]"):
+                       "int32_t (*)[4]", "int32_t (*)[4][2]", "char**", "char***", "void**", "struct s**", "char* (*)[4]",
+                       "char* (*)[4][2]"):
             with self.subTest(source=source):
                 self.assertEqual(self.typed(source, "r2sleigh_unproven_u8*"), ("marked", "pointee"))
 
@@ -1190,12 +1191,17 @@ class Presence(unittest.TestCase):
         cells = self.cells("void f(void)", "r2sleigh_unproven_u8* fcn_1000(void)")
         self.assertEqual(cells["void_to_value"], {"total": 1, "silent": 1})
 
-    def test_an_unproven_pointee_marks_no_other_depth(self) -> None:
-        for source in ("char**", "char* (*)[4]", "char* (*)[4][2]"):
+    def test_an_array_of_pointers_is_no_pointer_until_it_decays(self) -> None:
+        for source in ("char*[4]", "char*[4][2]", "uint8_t[4]"):
             with self.subTest(source=source):
-                self.assertEqual(self.typed(source, "r2sleigh_unproven_u8*"), ("silent", "pointee"))
-        self.assertEqual(self.typed("char*", "r2sleigh_unproven_u8**"), ("silent", "pointee"))
-        self.assertEqual(self.typed("char**", "r2sleigh_unproven_u8**"), ("silent", "pointee"))
+                self.assertEqual(self.typed(source, "r2sleigh_unproven_u8*")[0], "silent")
+        decayed = sv.verdict(ct.decay(ct.parse_type("char*[4]")), ct.parse_type("r2sleigh_unproven_u8*"), False)[:2]
+        self.assertEqual(decayed, ("marked", "pointee"))
+
+    def test_a_pointer_to_an_unproven_pointer_claims_a_depth(self) -> None:
+        for source in ("char*", "char**", "char***"):
+            with self.subTest(source=source):
+                self.assertEqual(self.typed(source, "r2sleigh_unproven_u8**"), ("silent", "pointee"))
 
     def test_only_the_ruled_spelling_marks_a_pointee(self) -> None:
         for said in ("r2sleigh_unproven_u16*", "r2sleigh_unproven_u64*", "r2sleigh_unproven_u80*", "r2sleigh_result_u8*",

@@ -80,14 +80,9 @@ def unproven(actual: c_types.CType) -> bool:
 
 
 def unproven_pointee(expected: c_types.CType, actual: c_types.CType) -> bool:
-    """`r2sleigh_unproven_u8*` where the source has one pointer, to no pointer and no array of them: only the pointee,
-    which the spelling doubts, can be wrong. Where the source has none, or two, the pointer claimed is wrong."""
-    if actual != UNPROVEN_POINTEE or expected.kind != c_types.PTR:
-        return False
-    pointee = expected.target
-    while pointee is not None and pointee.kind == c_types.ARRAY:
-        pointee = pointee.target
-    return pointee is not None and pointee.kind != c_types.PTR
+    """`r2sleigh_unproven_u8*` where the source's type is itself a pointer, of any depth: what it points at is what the
+    spelling doubts, a missed level included. An integer, a struct or an array is no pointer, so the claim is wrong."""
+    return actual == UNPROVEN_POINTEE and expected.kind == c_types.PTR
 
 
 def unstated_sign(expected: c_types.CType, actual: c_types.CType) -> bool:
