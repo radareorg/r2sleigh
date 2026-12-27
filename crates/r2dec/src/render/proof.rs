@@ -308,6 +308,9 @@ pub(crate) fn note_unproven_constructs(
             "; {radare2_local_names} {noun} supplied by the source"
         );
     }
+    if clauses.source_local_count_unknown {
+        detail.push_str("; source local count unknown");
+    }
     let text = escape_comment_text(&format!("r2dec proof: {detail}"));
     func.proof = Some(text);
 }
@@ -777,6 +780,8 @@ pub struct ProofClauses {
     unassigned: Vec<(UnassignedCause, Vec<UnassignedRead>)>,
     /// The value-range solve that did not settle, so no range past a literal is known (D798).
     unsolved_ranges: Option<UnsolvedRanges>,
+    /// `report::source_local_count_unknown` of the body (D886).
+    source_local_count_unknown: bool,
 }
 
 /// Where the value-range solve stopped (`r2ssa::RangeRefusal`), by address and SSA name.
@@ -867,6 +872,7 @@ impl ProofClauses {
             refused_object_types,
             unassigned: by_cause,
             unsolved_ranges,
+            source_local_count_unknown: crate::report::source_local_count_unknown(func),
         }
     }
 
@@ -886,6 +892,11 @@ impl ProofClauses {
     /// Where the value-range solve stopped, if it did not settle.
     pub const fn unsolved_ranges(&self) -> Option<&UnsolvedRanges> {
         self.unsolved_ranges.as_ref()
+    }
+
+    /// Whether the source's local count is unknown, as the declarations' origins state (D886).
+    pub const fn source_local_count_unknown(&self) -> bool {
+        self.source_local_count_unknown
     }
 
     /// The data objects whose type was refused, by name, in declaration order.

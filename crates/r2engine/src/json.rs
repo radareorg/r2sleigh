@@ -73,6 +73,9 @@ pub struct VerdictJson {
     /// Where the value-range solve stopped without settling (D798).
     #[serde(skip_serializing_if = "Option::is_none")]
     unsolved_ranges: Option<UnsolvedRangesJson>,
+    /// Whether some local in `variables` is not one the source declares, so their number is not
+    /// the source's (D886).
+    source_local_count_unknown: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -155,6 +158,7 @@ impl VerdictJson {
                     addr: unsolved.at,
                     value: unsolved.value.clone(),
                 }),
+            source_local_count_unknown: clauses.source_local_count_unknown(),
         }
     }
 }
@@ -290,6 +294,9 @@ pub struct RenderedVariableJson {
     pub ty: String,
     /// `param`, `local` or `global`.
     pub kind: &'static str,
+    /// A local's `r2dec::report::LocalOrigin`: `temporary`, `frame-region` or `declared`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<&'static str>,
     /// `arg:<slot>`, `stack:<offset>`, `addr:<address>` or `carrier`.
     pub location: String,
 }
@@ -503,8 +510,12 @@ fn variable_json(variable: &r2dec::report::RenderedVariable) -> RenderedVariable
         ty: variable.ty.clone(),
         kind: match variable.kind {
             VariableKind::Param => "param",
-            VariableKind::Local => "local",
+            VariableKind::Local(_) => "local",
             VariableKind::Global => "global",
+        },
+        origin: match variable.kind {
+            VariableKind::Local(origin) => Some(origin.spelled()),
+            VariableKind::Param | VariableKind::Global => None,
         },
         location: match variable.location {
             VariableLocation::Argument { slot } => format!("arg:{slot}"),

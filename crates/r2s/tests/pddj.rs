@@ -117,6 +117,7 @@ fn checked(binary: &Path, addr: u64, cc: Option<&str>) -> Value {
     let code = answer["code"].as_str().expect("code is text");
     let text = code.lines().collect::<Vec<_>>();
     check_proof(&label, &answer);
+    check_origins(&label, &answer, code);
     check_lines(&label, &answer, &text, &instructions(binary, addr));
     for residual in answer["residuals"].as_array().expect("residuals") {
         check_residual(&label, residual, &text);
@@ -164,6 +165,28 @@ fn check_proof(label: &str, answer: &Value) {
         "{label}: {proof} beside {} residual sites",
         residuals.len()
     );
+}
+
+/// Every local says where it comes from, and the verdict and the code state the source's local count
+/// unknown, once, exactly where some local is not one the source declares (D886).
+fn check_origins(label: &str, answer: &Value, code: &str) {
+    let mut unknown = false;
+    for variable in answer["variables"].as_array().expect("variables") {
+        let location = variable["location"].as_str().unwrap_or_default();
+        let expected = match variable["kind"].as_str().expect("a kind") {
+            "local" if location.starts_with("stack:") => Some("frame-region"),
+            "local" => Some("temporary"),
+            _ => None,
+        };
+        assert_eq!(variable["origin"].as_str(), expected, "{label}: {variable}");
+        unknown |= expected.is_some();
+    }
+    let stated = code.matches("source local count unknown").count();
+    assert_eq!(stated, usize::from(unknown), "{label}: {code}");
+    if answer["refused"].is_null() {
+        let verdict = &answer["verdict"]["source_local_count_unknown"];
+        assert_eq!(verdict.as_bool(), Some(unknown), "{label}");
+    }
 }
 
 /// Every line is a line of the code, and every address it names is an

@@ -28,7 +28,7 @@ r2sleigh_result_u64 _init(void)
 {
     r2sleigh_unproven_u64 rax_1;
 
-    /* r2dec proof: 3 constructs are marked below; 22 source obligations: 8 rendered, 10 elided, 0 refused, 4 residual; 5 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); the parameters are a floor: at least 0 (a register past them reaches an indirect call); the result is unproven (Written): 2 unproven-return carried */
+    /* r2dec proof: 3 constructs are marked below; 22 source obligations: 8 rendered, 10 elided, 0 refused, 4 residual; 5 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); the parameters are a floor: at least 0 (a register past them reaches an indirect call); the result is unproven (Written): 2 unproven-return carried; source local count unknown */
     {
         rax_1 = r2sleigh_load_u64((void*)(uint64_t)0x3fd0U);
         if ((uint8_t)((uint64_t)rax_1 == (uint64_t)0U)) {
@@ -67,7 +67,7 @@ r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, v
 {
     r2sleigh_unproven_u64 tmp_1049_0_2;
 
-    /* r2dec proof: 5 constructs are marked below; 29 source obligations: 0 rendered, 6 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
+    /* r2dec proof: 5 constructs are marked below; 29 source obligations: 0 rendered, 6 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried; source local count unknown */
     {
         tmp_1049_0_2 = r2sleigh_residual_u64(1);
         r2sleigh_residual_void(2); /* r2dec gap: StoreNotSpelled at 0x1040:29 covering 1 op (render::values) */
@@ -90,7 +90,7 @@ r2sleigh_result_u64 deregister_tm_clones(void)
 {
     r2sleigh_unproven_u64 rax_3;
 
-    /* r2dec proof: no individual construct is marked; 8 source obligations: 5 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 8 source obligations: 5 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried; source local count unknown */
     {
         rax_3 = 0x4010;
         {
@@ -112,7 +112,7 @@ r2sleigh_result_u64 register_tm_clones(void)
 {
     r2sleigh_unproven_u64 rax_4;
 
-    /* r2dec proof: no individual construct is marked; 11 source obligations: 8 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the integer result register (assuming closed-world); the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 11 source obligations: 8 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the integer result register (assuming closed-world); the result is unproven (Written): 1 unproven-return carried; source local count unknown */
     {
         rax_4 = 0;
         {
@@ -140,7 +140,7 @@ r2sleigh_result_u64 __do_global_dtors_aux(void)
     r2sleigh_unproven_u64 tmp_10ee_0_1;
     uint64_t rdi_1;
 
-    /* r2dec proof: 4 constructs are marked below; 43 source obligations: 16 rendered, 18 elided, 0 refused, 9 residual; 9 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); 2 data object types refused; 1 callee prototype supplied by the source; the parameters are a floor: at least 0 (a register past them reaches the call to 0x1070); the result is unproven (Written): 0 unproven-return carried, 2 unproven-return residual */
+    /* r2dec proof: 4 constructs are marked below; 43 source obligations: 16 rendered, 18 elided, 0 refused, 9 residual; 9 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); 2 data object types refused; 1 callee prototype supplied by the source; the parameters are a floor: at least 0 (a register past them reaches the call to 0x1070); the result is unproven (Written): 0 unproven-return carried, 2 unproven-return residual; source local count unknown */
     {
         tmp_10e4_0_1 = r2sleigh_load_u8((void*)&__TMC_END__);
         if ((uint8_t)((uint8_t)tmp_10e4_0_1 != (uint8_t)0U)) {
@@ -200,7 +200,7 @@ int32_t counter(void)
     r2sleigh_unproven_u64 tmp_1170_8_1;
     _Alignas(16) uint8_t frame[40];
 
-    /* r2dec proof: no individual construct is marked; 44 source obligations: 27 rendered, 17 elided, 0 refused; 15 statements rendered */
+    /* r2dec proof: no individual construct is marked; 44 source obligations: 27 rendered, 17 elided, 0 refused; 15 statements rendered; source local count unknown */
     {
         r2sleigh_store_u32((void*)(uint64_t)(frame + 28U), (uint32_t)3U);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)10U);
@@ -240,7 +240,7 @@ int32_t main(void)
 
     r2sleigh_unproven_u64 rax_1;
 
-    /* r2dec proof: no individual construct is marked; 16 source obligations: 5 rendered, 11 elided, 0 refused; 2 statements rendered; 1 callee prototype supplied by the source */
+    /* r2dec proof: no individual construct is marked; 16 source obligations: 5 rendered, 11 elided, 0 refused; 2 statements rendered; 1 callee prototype supplied by the source; source local count unknown */
     {
         rax_1 = (uint64_t)(uint32_t)counter();
         return (int32_t)rax_1;

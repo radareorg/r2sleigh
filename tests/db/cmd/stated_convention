@@ -19,7 +19,7 @@ int64_t twice(int64_t a, int64_t b)
 
     uint64_t rax_1;
 
-    /* r2dec proof: no individual construct is marked; 18 source obligations: 10 rendered, 8 elided, 0 refused; 2 statements rendered; 1 callee prototype supplied by the source */
+    /* r2dec proof: no individual construct is marked; 18 source obligations: 10 rendered, 8 elided, 0 refused; 2 statements rendered; 1 callee prototype supplied by the source; source local count unknown */
     {
         rax_1 = (uint64_t)diff(a, b);
         return (int64_t)((uint64_t)rax_1 * (uint64_t)2U);

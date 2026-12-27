@@ -19,7 +19,7 @@ uint32_t counter_next(uint32_t* counter)
 {
     r2sleigh_unproven_u32 tmp_40062c_0_1;
 
-    /* r2dec proof: no individual construct is marked; 7 source obligations: 7 rendered, 0 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 7 source obligations: 7 rendered, 0 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_40062c_0_1 = r2sleigh_atomic_fetch_add_u32_relaxed((void*)(uint64_t)counter, (uint32_t)1U);
         return (uint32_t)tmp_40062c_0_1;
@@ -39,7 +39,7 @@ uint32_t flags_set(uint32_t* flags, uint32_t bits)
 {
     r2sleigh_unproven_u32 tmp_400644_0_1;
 
-    /* r2dec proof: no individual construct is marked; 7 source obligations: 7 rendered, 0 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 7 source obligations: 7 rendered, 0 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_400644_0_1 = r2sleigh_atomic_fetch_or_u32_acquire((void*)(uint64_t)flags, (uint32_t)bits);
         return (uint32_t)tmp_400644_0_1;
@@ -50,7 +50,7 @@ uint32_t flags_clear(uint32_t* flags, uint32_t bits)
 {
     r2sleigh_unproven_u32 tmp_40064c_4_1;
 
-    /* r2dec proof: no individual construct is marked; 8 source obligations: 8 rendered, 0 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 8 source obligations: 8 rendered, 0 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_40064c_4_1 = r2sleigh_atomic_fetch_and_u32_release((void*)(uint64_t)flags, (uint32_t)~(uint32_t)bits);
         return (uint32_t)tmp_40064c_4_1;
@@ -61,7 +61,7 @@ uint8_t slot_swap(uint8_t* slot, uint8_t value)
 {
     r2sleigh_unproven_u8 tmp_40065c_5_1;
 
-    /* r2dec proof: no individual construct is marked; 7 source obligations: 7 rendered, 0 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 7 source obligations: 7 rendered, 0 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_40065c_5_1 = r2sleigh_atomic_exchange_u8_acq_rel((void*)(uint64_t)slot, (uint8_t)value);
         return (uint8_t)tmp_40065c_5_1;
@@ -72,7 +72,7 @@ int32_t reference_release(int32_t* count)
 {
     r2sleigh_unproven_u32 tmp_40068c_0_1;
 
-    /* r2dec proof: no individual construct is marked; 9 source obligations: 9 rendered, 0 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 9 source obligations: 9 rendered, 0 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_40068c_0_1 = r2sleigh_atomic_fetch_add_u32_acq_rel((void*)(uint64_t)count, (uint32_t)0xffffffffU);
         return (int32_t)(uint8_t)((uint32_t)tmp_40068c_0_1 == (uint32_t)1U);
@@ -93,7 +93,7 @@ int32_t lock_try(int32_t* lock)
 {
     r2sleigh_unproven_u32 tmp_40066c_8_1;
 
-    /* r2dec proof: no individual construct is marked; 9 source obligations: 9 rendered, 0 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 9 source obligations: 9 rendered, 0 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_40066c_8_1 = r2sleigh_atomic_compare_exchange_u32_acquire((void*)(uint64_t)lock, (uint32_t)0U, (uint32_t)1U);
         return (int32_t)(uint8_t)((uint32_t)tmp_40066c_8_1 == (uint32_t)0U);
@@ -104,7 +104,7 @@ uint64_t cell_exchange(uint64_t* cell, uint64_t expected, uint64_t desired)
 {
     r2sleigh_unproven_u64 tmp_40067c_10_1;
 
-    /* r2dec proof: no individual construct is marked; 8 source obligations: 8 rendered, 0 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 8 source obligations: 8 rendered, 0 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_40067c_10_1 = r2sleigh_atomic_compare_exchange_u64_acq_rel((void*)(uint64_t)cell, (uint64_t)expected, (uint64_t)desired);
         return (uint64_t)tmp_40067c_10_1;
@@ -131,7 +131,7 @@ uint32_t counter_next(uint32_t* counter)
 {
     r2sleigh_unproven_u32 tmp_401115_0_1;
 
-    /* r2dec proof: no individual construct is marked; 10 source obligations: 7 rendered, 3 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 10 source obligations: 7 rendered, 3 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_401115_0_1 = r2sleigh_atomic_fetch_add_u32_seq_cst((void*)(uint64_t)counter, (uint32_t)1U);
         return (uint32_t)tmp_401115_0_1;
@@ -155,7 +155,7 @@ uint32_t flags_set(uint32_t* flags, uint32_t bits)
     uint32_t tmp_401154_4_1;
     r2sleigh_unproven_u8 zf_2;
 
-    /* r2dec proof: no individual construct is marked; 28 source obligations: 25 rendered, 3 elided, 0 refused; 8 statements rendered */
+    /* r2dec proof: no individual construct is marked; 28 source obligations: 25 rendered, 3 elided, 0 refused; 8 statements rendered; source local count unknown */
     {
         tmp_401140_0_1 = r2sleigh_load_u32((void*)(uint64_t)flags);
         rax_2 = (uint64_t)(uint32_t)tmp_401140_0_1;
@@ -180,7 +180,7 @@ uint32_t flags_clear(uint32_t* flags, uint32_t bits)
     uint32_t tmp_401174_4_1;
     r2sleigh_unproven_u8 zf_2;
 
-    /* r2dec proof: no individual construct is marked; 29 source obligations: 26 rendered, 3 elided, 0 refused; 9 statements rendered */
+    /* r2dec proof: no individual construct is marked; 29 source obligations: 26 rendered, 3 elided, 0 refused; 9 statements rendered; source local count unknown */
     {
         tmp_lane_401160_0_1_1 = (uint32_t)~(uint32_t)bits;
         tmp_401162_0_1 = r2sleigh_load_u32((void*)(uint64_t)flags);
@@ -207,7 +207,7 @@ uint16_t parity_toggle(uint16_t* word, uint16_t mask)
     r2sleigh_unproven_u8 zf_2;
     r2sleigh_unproven_u16 tmp_lane_401194_11_0_1;
 
-    /* r2dec proof: no individual construct is marked; 30 source obligations: 27 rendered, 3 elided, 0 refused; 10 statements rendered */
+    /* r2dec proof: no individual construct is marked; 30 source obligations: 27 rendered, 3 elided, 0 refused; 10 statements rendered; source local count unknown */
     {
         rsi_1 = (uint64_t)(uint16_t)mask;
         tmp_401180_0_1 = r2sleigh_load_u16((void*)(uint64_t)word);
@@ -229,7 +229,7 @@ uint8_t slot_swap(uint8_t* slot, uint8_t value)
 {
     r2sleigh_unproven_u8 tmp_4011a2_1_1;
 
-    /* r2dec proof: no individual construct is marked; 10 source obligations: 7 rendered, 3 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 10 source obligations: 7 rendered, 3 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_4011a2_1_1 = r2sleigh_atomic_exchange_u8_seq_cst((void*)(uint64_t)slot, (uint8_t)value);
         return (uint8_t)tmp_4011a2_1_1;
@@ -240,7 +240,7 @@ int32_t lock_try(int32_t* lock)
 {
     r2sleigh_unproven_u32 tmp_4011b9_4_1;
 
-    /* r2dec proof: no individual construct is marked; 15 source obligations: 12 rendered, 3 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 15 source obligations: 12 rendered, 3 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_4011b9_4_1 = r2sleigh_atomic_compare_exchange_u32_seq_cst((void*)(uint64_t)lock, (uint32_t)0U, (uint32_t)1U);
         return (int32_t)(uint8_t)((uint32_t)((uint32_t)0U - (uint32_t)tmp_4011b9_4_1) == (uint32_t)0U);
@@ -251,7 +251,7 @@ int32_t reference_release(int32_t* count)
 {
     r2sleigh_unproven_u32 tmp_4011e2_0_1;
 
-    /* r2dec proof: no individual construct is marked; 14 source obligations: 11 rendered, 3 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 14 source obligations: 11 rendered, 3 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
         tmp_4011e2_0_1 = r2sleigh_atomic_fetch_sub_u32_seq_cst((void*)(uint64_t)count, (uint32_t)1U);
         return (int32_t)(uint8_t)((uint32_t)tmp_4011e2_0_1 == (uint32_t)1U);

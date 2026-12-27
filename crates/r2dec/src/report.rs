@@ -17,10 +17,44 @@ use crate::symbol::{ExternalKind, SymbolId, SymbolRole};
 pub enum VariableKind {
     /// A parameter of the function.
     Param,
-    /// An object the function declares in its body.
-    Local,
+    /// An object the function declares in its body, and where it comes from.
+    Local(LocalOrigin),
     /// An object outside every frame the function names.
     Global,
+}
+
+/// Where a declaration in the body comes from (doc/adr-dwarf-truth.md, "A local's origin").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LocalOrigin {
+    /// A name the rendering gives a value, or a cursor it steps.
+    Temporary,
+    /// Bytes of the function's frame, which may hold any number of the source's locals.
+    FrameRegion,
+    /// A local the source declares. Only debug information states one, and no role carries it yet.
+    Declared,
+}
+
+impl LocalOrigin {
+    /// The origin a declaration's role proves: `O(1)`. A value promotion took out of its slot is a name
+    /// like any carrier, and a parameter's role is declared by the signature, never by the body.
+    const fn of(role: SymbolRole) -> Self {
+        match role {
+            SymbolRole::StackLocal(_) => Self::FrameRegion,
+            SymbolRole::Carrier
+            | SymbolRole::FrameValue(_)
+            | SymbolRole::RenderCursor
+            | SymbolRole::Parameter(_) => Self::Temporary,
+        }
+    }
+
+    /// The label `pddj` states.
+    pub const fn spelled(self) -> &'static str {
+        match self {
+            Self::Temporary => "temporary",
+            Self::FrameRegion => "frame-region",
+            Self::Declared => "declared",
+        }
+    }
 }
 
 /// Where a declared object lives, as far as the rendering knows it.
@@ -169,20 +203,10 @@ pub(crate) fn variables(func: &CFunction) -> Vec<RenderedVariable> {
         .iter()
         .map(|param| entry(param.name, &param.ty, VariableKind::Param))
         .collect::<Vec<_>>();
-    found.extend(
-        func.locals
-            .iter()
-            .map(|local| entry(local.name, &local.ty, VariableKind::Local)),
-    );
-    let mut declared = Vec::new();
-    for stmt in &func.body {
-        declarations(stmt, &mut declared);
-    }
-    found.extend(
-        declared
-            .into_iter()
-            .map(|(id, ty)| entry(id, ty, VariableKind::Local)),
-    );
+    found.extend(locals(func).into_iter().map(|(id, ty)| {
+        let origin = LocalOrigin::of(symbols.get(id).role);
+        entry(id, ty, VariableKind::Local(origin))
+    }));
     found.extend(
         declared_objects(func).map(|(name, address, ty)| RenderedVariable {
             name: name.to_owned(),
@@ -191,6 +215,24 @@ pub(crate) fn variables(func: &CFunction) -> Vec<RenderedVariable> {
             location: VariableLocation::Address(address),
         }),
     );
+    found
+}
+
+/// Whether the source's local count is unknown: some local is not one the source declares.
+pub(crate) fn source_local_count_unknown(func: &CFunction) -> bool {
+    let symbols = func.symbols.borrow();
+    (locals(func).into_iter())
+        .any(|(id, _)| LocalOrigin::of(symbols.get(id).role) != LocalOrigin::Declared)
+}
+
+/// Every local the function declares, in the order the text writes them: `O(statements)`.
+fn locals(func: &CFunction) -> Vec<(SymbolId, &CType)> {
+    let mut found = (func.locals.iter())
+        .map(|local| (local.name, &local.ty))
+        .collect();
+    for stmt in &func.body {
+        declarations(stmt, &mut found);
+    }
     found
 }
 
@@ -307,4 +349,71 @@ pub(crate) fn links(func: &CFunction, pointer_bits: u32) -> Vec<RenderedLink> {
         });
     }
     found.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A function declaring one local of `role`, in its body or in its list of locals.
+    fn declaring(role: SymbolRole, in_body: bool) -> CFunction {
+        let mut func = CFunction::new("f", CType::Void);
+        let ty = CType::uint(32);
+        let name = (func.symbols.borrow_mut()).declare("held", ty.clone(), role);
+        if in_body {
+            let init = None;
+            func.body.push(CStmt::Decl { ty, name, init });
+        } else {
+            let (stack_offset, align) = (None, None);
+            func.locals.push(crate::ast::CLocal {
+                ty,
+                name,
+                stack_offset,
+                align,
+            });
+        }
+        func
+    }
+
+    /// Each local is labelled by its role, wherever it is declared, and one undeclared local leaves
+    /// the source's count unknown; a parameter and an object are no local (D886).
+    #[test]
+    fn a_locals_origin_is_its_roles_and_one_undeclared_local_leaves_the_count_unknown() {
+        let cases = [
+            (SymbolRole::Carrier, LocalOrigin::Temporary),
+            (SymbolRole::RenderCursor, LocalOrigin::Temporary),
+            (SymbolRole::FrameValue(-8), LocalOrigin::Temporary),
+            (SymbolRole::StackLocal(-8), LocalOrigin::FrameRegion),
+        ];
+        for (role, origin) in cases {
+            for func in [declaring(role, false), declaring(role, true)] {
+                let kinds: Vec<_> = variables(&func).iter().map(|held| held.kind).collect();
+                assert_eq!(kinds, [VariableKind::Local(origin)], "{role:?}");
+                assert!(source_local_count_unknown(&func), "{role:?}");
+            }
+        }
+
+        let mut func = CFunction::new("f", CType::Void);
+        assert!(!source_local_count_unknown(&func));
+        let role = SymbolRole::Parameter(0);
+        let name = (func.symbols.borrow_mut()).declare("arg0", CType::uint(32), role);
+        func.params.push(crate::ast::CParam {
+            ty: CType::uint(32),
+            name,
+        });
+        let kinds: Vec<_> = variables(&func).iter().map(|held| held.kind).collect();
+        assert_eq!(kinds, [VariableKind::Param]);
+        assert!(!source_local_count_unknown(&func));
+    }
+
+    #[test]
+    fn each_origin_has_its_own_label() {
+        let origins = [
+            LocalOrigin::Temporary,
+            LocalOrigin::FrameRegion,
+            LocalOrigin::Declared,
+        ];
+        let labels = origins.map(LocalOrigin::spelled);
+        assert_eq!(labels, ["temporary", "frame-region", "declared"]);
+    }
 }

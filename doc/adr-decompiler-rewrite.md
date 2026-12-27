@@ -410,7 +410,8 @@ states its line, so nothing reads a fact back from the text (D780).
 The line is spelled from one value, `r2dec::ProofClauses`: the constructs marked, the arity
 (parameters listed, a floor's count and `SourceFloorCause`s, the first unclassed formal), the
 result (void, proven or unproven with its `UnprovenCause`, the open second register, the integer
-lane decided unread, the disputed lanes), the refused data object types, and every read left
+lane decided unread, the disputed lanes), the refused data object types, whether the source's local
+count is unknown (D886, [adr-dwarf-truth.md](adr-dwarf-truth.md), "A local's origin"), and every read left
 unassigned. `pddj` serializes the same value as `verdict`; no
 consumer reads the prose back, and `census.py` holds no pattern over it.
 
