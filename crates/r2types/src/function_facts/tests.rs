@@ -3452,6 +3452,75 @@ fn recovered_row(
     facts.types.parameter_types.row(0).cloned()
 }
 
+/// A call that reads the low part of a declared integer reads the declaration, through whatever
+/// name spells either; one that reads a pointer, a float or a narrower integer does not (D884).
+#[test]
+fn a_low_part_agrees_with_a_declared_integer_by_any_name() {
+    let agrees = |bits, declared: &CTypeLike| {
+        super::result_agrees(Some(&crate::unproven_parameter(bits)), declared)
+    };
+    let size = CTypeLike::named("size_t", CTypeLike::u64());
+    assert!(agrees(32, &size) && agrees(32, &CTypeLike::i64()));
+    assert!(!agrees(64, &CTypeLike::u32()));
+    assert!(!agrees(64, &CTypeLike::ptr(CTypeLike::Void)));
+    assert!(!agrees(64, &CTypeLike::Float(64)));
+    assert!(!super::result_agrees(None, &size));
+}
+
+/// A parameter only the solve typed prints no pointee, whichever fact it is read from (D884).
+#[test]
+fn a_certified_parameter_with_no_declaration_prints_unproven() {
+    let source = low_half_parameters_reading_the_first(true);
+    let id = r2ssa::SemanticId::Parameter(0);
+    let entity = CertifiedEntity::Parameter {
+        id,
+        slot: 0,
+        entry_values: BTreeSet::new(),
+        home_reload_values: BTreeSet::new(),
+        carrier_width: 8,
+        ty: Some(CTypeLike::ptr(CTypeLike::i32())),
+    };
+    let render = FunctionRenderFacts {
+        certified_entities: BTreeMap::from([(id, entity)]),
+        ..FunctionRenderFacts::default()
+    };
+    let facts = FunctionFacts::default().with_render(render);
+    let fact = super::parameter_fact(&source, &facts, 0, 64).map(|fact| fact.value);
+    assert_eq!(fact, Some(crate::unproven_pointer()));
+}
+
+/// A declared parameter keeps its type whatever the solve learned of it (D884).
+#[test]
+fn a_solved_type_replaces_no_declared_parameter() {
+    let kept = |basis| {
+        let source = low_half_parameters_reading_the_first(true);
+        let entry = (source.facts().boundaries.parameters.get(&0))
+            .and_then(|parameter| parameter.value())
+            .expect("the entry value");
+        let solved = crate::EvidenceTypes::of_test(entry, CTypeLike::ptr(CTypeLike::i32()));
+        let mut facts = FunctionFacts::new(FunctionTypeFacts {
+            merged_signature: Some(crate::FunctionSignatureSpec {
+                ret_type: Some(CTypeLike::Void),
+                params: vec![crate::FunctionParamSpec {
+                    name: None,
+                    ty: Some(CTypeLike::u64()),
+                }],
+                basis,
+            }),
+            ..FunctionTypeFacts::default()
+        });
+        facts.apply_recovered_evidence_types(&source, &solved, 64);
+        let signature = facts.types.merged_signature.expect("the signature");
+        signature.params[0].ty.clone()
+    };
+    assert_eq!(
+        kept(crate::SignatureBasis::Declared),
+        Some(CTypeLike::u64())
+    );
+    let recovered = kept(crate::SignatureBasis::Inferred);
+    assert_eq!(recovered, Some(crate::unproven_pointer()));
+}
+
 /// An unproven slot is the top of its width: a pointer survives it, alone it spells unproven, and
 /// a meet at bottom spells unproven too, and an unproven carrier bounds nothing (D862, D884).
 #[test]

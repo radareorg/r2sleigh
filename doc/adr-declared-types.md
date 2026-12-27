@@ -22,6 +22,9 @@ or a record of equal standing (a cited library row for the library function itse
   `const char*`, with no cast, so the call does not state what the variable was declared.
   A parameter whose only evidence is such a slot is `r2sleigh_unproven_u64`: a cast may stand there, so the slot does
   not even make it a pointer. It is a pointer where the function, or a callee's own body, accesses memory through it.
+- Open decision: a pointer the code loads through is `r2sleigh_unproven_u8*` even where the source declared `T**`, and
+  D883 marks that spelling only at depth one. So sbase-sed `stol`'s `char **end` is graded silent; the base had it
+  right from `strtol`'s slot, which the rule above withdraws.
 - A record belongs to one base pointer. A merge or a select joins no record.
 - A record tag claims that these offsets were accessed through this pointer, and nothing more.
 
@@ -71,6 +74,9 @@ Every number in this table is an estimate.
 | Correct facts lost | 20,669 | 11,950 | 10,048 |
 | Wrong facts removed | 51,823 | 50,650 | 49,749 |
 | Wrong facts left | 2,292 | 3,465 | 4,365 |
+
+Slice 1, measured with the D883 grader on the same 67 cells: 20,711 correct facts lost, 52,294 wrong facts removed,
+1,845 wrong types left. On all 192 cells: 26,832 lost, 71,155 removed, 2,297 left, and 2 facts newly silent (`stol`).
 
 A binary with debug information keeps its declared types.
 

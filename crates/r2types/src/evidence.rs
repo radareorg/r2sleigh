@@ -61,6 +61,17 @@ pub struct EvidenceTypes {
     doubts: IdMap<r2ssa::ValueId, ClassDoubt>,
 }
 
+#[cfg(test)]
+impl EvidenceTypes {
+    /// A solve that concluded `ty` of `value` and nothing else.
+    pub(crate) fn of_test(value: r2ssa::ValueId, ty: CTypeLike) -> Self {
+        Self {
+            value_types: r2ssa::dense::IdMap::from_iter([(value, ty)]),
+            ..Self::default()
+        }
+    }
+}
+
 /// Why a value's class reads as its unproven carrier: the lattice's top at the carrier's width
 /// (doubt) met nothing below it, or its bounds met at bottom (D862).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

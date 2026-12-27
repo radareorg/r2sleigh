@@ -148,6 +148,10 @@ fn a_void_pointer_yields_to_an_object_pointer() {
     assert_eq!(agree(&void, &char_pointer()), Some(Ordering::Less));
     assert_eq!(agree(&char_pointer(), &void), Some(Ordering::Greater));
     assert_eq!(agree(&void, &void), Some(Ordering::Equal));
+    // The unproven pointer states no pointee either (D884).
+    let unproven = crate::unproven_pointer();
+    assert_eq!(agree(&unproven, &char_pointer()), Some(Ordering::Less));
+    assert_eq!(agree(&char_pointer(), &unproven), Some(Ordering::Greater));
     let deep = |ty: &CTypeLike| CTypeLike::ptr(ty.clone());
     assert_eq!(agree(&deep(&void), &deep(&char_pointer())), None);
     assert_eq!(agree(&void, &deep(&void)), Some(Ordering::Less));
@@ -249,6 +253,13 @@ fn the_meet_of_one_grade_does_not_depend_on_the_seeds_order() {
     let three = [plain.clone(), signed.clone(), unsigned];
     assert_eq!(order_independent(&three).and_then(|seed| seed.ty), None);
     let two = [plain.clone(), signed.clone()];
+    assert_eq!(order_independent(&two), Some(signed.clone()));
+    // A declaration states only its own type: where another seed's type wins, none is declared.
+    let declared = Seed {
+        own: Some(crate::Declaration::of_test(Basis::DebugInfo)),
+        ..plain.clone()
+    };
+    let two = [declared, signed.clone()];
     assert_eq!(order_independent(&two), Some(signed));
     let size = dwarf(CTypeLike::named("size_t", CTypeLike::u64()));
     let long = dwarf(CTypeLike::named("unsigned long", CTypeLike::u64()));

@@ -31,8 +31,7 @@ impl Declaration {
     }
 }
 
-/// A type as r2s prints it. Its fields are private, so a definite sign or a pointee is there only
-/// through [`Self::declared`]:
+/// A type as r2s prints it: private fields, so a sign or a pointee needs [`Self::declared`].
 ///
 #[doc = "```compile_fail,E0423\nlet _ = r2types::PrintedType(r2types::CTypeLike::int(32), None);\n```"]
 #[derive(Debug, Clone, PartialEq, Eq)]
