@@ -2303,14 +2303,24 @@ reason = "class F, definitional: r2s states the formals the interface declares o
 
 [[judged]]
 command = "afv"
-binaries = ["switch-hello-world.elf", "truechin.so", "upxtest"]
+binaries = ["switch-hello-world.elf", "truechin.so"]
 corpus = "elf"
-function = '^(0x00000120|0x00000d78|0x000056d5) '
+function = '^(0x00000120|0x00000d78) '
 lacking = "r2"
-r2s = '^(arg r2sleigh_word_u64 arg0 @ x0|arg r2sleigh_word_u64 arg1 @ x1|arg r2sleigh_word_u64 arg2 @ rdx)$'
+r2s = '^(arg r2sleigh_word_u64 arg0 @ x0|arg r2sleigh_word_u64 arg1 @ x1)$'
 verdict = "r2s-right"
-upstream = "afva lists no argument for a register a cbz, a br or an 8-bit store reads first (truechin.so 0xd80 `cbz x0`, switch-hello-world.elf 0x12c `br x1`, upxtest 0x56e7 `mov byte [rdi], dl`)"
-reason = "class F: truechin.so 0xd78 __atexit_handler_wrapper reads x0 first at 0xd80 `cbz x0, 0xd88`; switch-hello-world.elf 0x120 __nx_exit branches to x1 (`br x1`); upxtest 0x56d5 stores dl. r2s states each formal, radare2 none"
+upstream = "afva lists no argument for a register a cbz or a br reads first (truechin.so 0xd80 `cbz x0`, switch-hello-world.elf 0x12c `br x1`)"
+reason = "class F: truechin.so 0xd78 __atexit_handler_wrapper reads x0 first at 0xd80 `cbz x0, 0xd88`; switch-hello-world.elf 0x120 __nx_exit branches to x1 (`br x1`). r2s states each formal, radare2 none"
+
+[[judged]]
+command = "afv"
+binaries = ["upxtest"]
+corpus = "elf"
+function = '^0x000056d5 '
+lacking = "r2"
+r2s = '^arg r2sleigh_unproven_u64 arg2 @ rdx$'
+verdict = "deliberate"
+reason = "class F: upxtest 0x56d5 reads rcx (0x56fe `lea eax, [rcx+1]`), the fourth integer argument, and the psABI assigns registers by position, so rdx is one. Every path loads dl (0x56ec, 0x56fa) before 0x56e7 stores it, so no instruction reads the entry value; its bytes 1 to 7 reach `call r11` at 0x5701. r2s states it with its type unproven, radare2 lists only registers read"
 
 [[judged]]
 command = "afl"

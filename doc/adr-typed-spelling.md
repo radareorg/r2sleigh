@@ -320,7 +320,8 @@ because round 20's exit blocks on newly silent facts. `CTypeEntry::declared_type
 `declare_local` declares every value's local and `_next` temporary at it. `afv` types a promoted slot from the
 same entries (`CTypeFacts::slot_types`), or as the parameter it holds, and a slot nothing types is the carrier.
 Its projection is read for `afi` and `afv` alone (`FunctionInfo::with_frame`), never for a listing. The body reads the name as its class's `uintN_t`, so no cast is added. A
-128-bit class has no carrier and stays `__uint128_t`. A local a type is stated for keeps its class's own type
+128-bit class has no carrier and stays `__uint128_t`. A pointer the body alone proves, held in an integer
+class, is declared at the carrier too: `uint64_t` would drop the mark and state a wrong type. A local a type is stated for keeps its class's own type
 until S6 declares the stated one.
 
 - **Call results.** `FunctionType::result_basis` states what a callee's result rests on, and a result on
