@@ -127,7 +127,7 @@ fn an_argument_a_cited_row_types_is_typed_on_the_row() {
     let literal = Literal::plt_wrapped("open", &OPEN_READING)
         .running_on(&[PlatformEvidence::Interpreter(Libc::Glibc)]);
     let (text, facts) = sealed(literal, PLT_CALLER);
-    assert!(text.contains("(r2sleigh_unproven_u8* arg0)"), "{text}");
+    assert!(text.contains("(r2sleigh_unproven_u64 arg0)"), "{text}");
     covers_every_value(&facts);
     let fact = types(&facts);
     let certificates = facts.source().certificates();

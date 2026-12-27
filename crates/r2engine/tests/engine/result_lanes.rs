@@ -544,7 +544,7 @@ fn a_tail_to_a_void_callee_names_its_exit() {
     let text = rendered.expect("it renders").response.output.into_text();
     assert!(!text.contains("<< 32"), "{text}");
     assert!(
-        text.contains("rax_1 = (uint64_t)(uint32_t)narrow((uint64_t)arg0);"),
+        text.contains("rax_1 = (uint64_t)(uint32_t)narrow(arg0);"),
         "{text}"
     );
 }

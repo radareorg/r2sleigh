@@ -57,11 +57,19 @@ pub(crate) fn parameter_fact(
     });
     let certified = certified.map(|ty| (ty, Confidence::of(Basis::Solved)));
     let class = slot_class(source, slot);
+    let declaration =
+        (source.machine_context().function_interface()).and_then(crate::Declaration::of_interface);
+    let record = report.type_facts().records.parameters.get(&slot);
+    let printed = |ty: CTypeLike| match declaration {
+        Some(by) => crate::PrintedType::declared(ty, by),
+        None => crate::PrintedType::of_body(&ty, record.map(|record| record.tag.as_str())),
+    };
     signed
         .into_iter()
         .chain(certified)
         .map(|(ty, confidence)| crate::parameter_types::at_slot_class(ty, confidence, class))
         .find_map(|(ty, confidence)| {
+            let ty = printed(ty).into_ty();
             admissible_declaration_type(ty, width_bits, ptr_bits)
                 .map(|ty| Fact::new(ty, confidence))
         })
@@ -2018,8 +2026,8 @@ impl FunctionFacts {
         let Some(graph) = interface.type_graph() else {
             return false;
         };
-        // A width-only slot takes a declared callee slot's pointer (D262), else a certified access's;
-        // the solver's own guesses at pointers are not proof.
+        // A width-only slot is a pointer where a certified access reads through it; the solver's own
+        // guesses at pointers are not proof.
         let slot_basis = |index: usize| interface.parameters()[index].basis();
         let widths = (interface.parameters().iter()).any(|spec| !spec.basis().states_type());
         let certified_pointers =
@@ -2078,7 +2086,6 @@ impl FunctionFacts {
                 .then(|| source.facts().boundaries.parameters.get(&(index as u32)))
                 .flatten()
                 .and_then(|parameter| parameter.value());
-            let declared = entry.and_then(|entry| evidence.declared_bound(entry));
             let handed = entry.and_then(|entry| evidence.handed_dereferenced(entry));
             let certified = (certified_pointers.as_ref()).and_then(|pointers| pointers.get(&index));
             let stated = declaration.filter(|_| basis.states_type());
@@ -2087,35 +2094,19 @@ impl FunctionFacts {
                 None => crate::SlotType::read(crate::PrintedType::undeclared(&ty), basis),
             };
             let doubt = entry.and_then(|entry| evidence.class_doubt(entry));
-            let row = match (declared, certified) {
-                // A declared `void *` says less than the pointee a certified access reads.
-                (Some(crate::DeclaredBound::Pointer(pointer, by)), certified)
-                    if pointer_wide
-                        && !(certified.is_some()
-                            && crate::evidence::is_untyped_pointer(pointer)) =>
-                {
-                    let pointer = crate::PrintedType::undeclared(pointer);
-                    crate::ParameterType::stated(crate::SlotType::read(pointer, *by))
-                }
-                (Some(_), None) if !basis.states_type() => {
-                    let refused = match declared {
-                        Some(crate::DeclaredBound::Integer) => crate::PointerRefusal::IntegerBound,
-                        _ => crate::PointerRefusal::NotPointerWide,
-                    };
-                    r2il::refusal_evidence!("declared-pointer", "parameter {index}: {refused:?}");
-                    crate::ParameterType::refused(own(), refused)
-                }
-                (_, Some(pointer)) if pointer_wide => crate::ParameterType::stated(
+            // A callee's declared slot states its own variable, never this one (D884).
+            let row = match certified {
+                Some(pointer) if pointer_wide => crate::ParameterType::stated(
                     crate::SlotType::read(pointer.clone(), r2source::Basis::Dereferenced),
                 ),
-                (_, Some(pointer)) => {
+                Some(pointer) => {
                     r2il::refusal_evidence!(
                         "exact-source-signature",
                         "parameter {index}: {pointer:?} is no pointer at {ty:?}'s width"
                     );
                     unless_doubted(own(), doubt)
                 }
-                (_, None) => match handed.filter(|_| pointer_wide) {
+                None => match handed.filter(|_| pointer_wide) {
                     Some(widths) => handed_pointer(widths, ptr_bits),
                     None => unless_doubted(own(), doubt),
                 },

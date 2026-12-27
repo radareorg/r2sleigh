@@ -10,10 +10,6 @@ use crate::{CTypeLike, Declaration, PrintedType};
 /// Why a width-only slot handed to a declared pointer keeps its width (D262, D71 A2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerRefusal {
-    /// The value is also handed to a slot a declaration types as no pointer.
-    IntegerBound,
-    /// The carrier is not as wide as a pointer.
-    NotPointerWide,
     /// Callees handed it whole access through it at more than one width, or at one no integer
     /// spells: a pointer whose pointee no access states (D610).
     PointeeWidths,
@@ -27,8 +23,6 @@ impl PointerRefusal {
     /// The cause as the proof line names it.
     pub const fn name(self) -> &'static str {
         match self {
-            Self::IntegerBound => "IntegerBound",
-            Self::NotPointerWide => "NotPointerWide",
             Self::PointeeWidths => "PointeeWidths",
             Self::HandedUnproven => "HandedUnproven",
             Self::ClassConflict => "ClassConflict",
@@ -194,8 +188,6 @@ mod tests {
     #[test]
     fn a_refusal_is_named_as_it_is_spelled() {
         for refusal in [
-            PointerRefusal::IntegerBound,
-            PointerRefusal::NotPointerWide,
             PointerRefusal::PointeeWidths,
             PointerRefusal::HandedUnproven,
             PointerRefusal::ClassConflict,

@@ -136,7 +136,7 @@ r2sleigh_unproven_u32 fcn_10c0(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u8*
     double avg(r2sleigh_unproven_u8*, r2sleigh_unproven_u32);
     r2sleigh_unproven_u32 bit_count(r2sleigh_unproven_u32);
     r2sleigh_unproven_u32 classify(r2sleigh_unproven_u32);
-    r2sleigh_unproven_u64 copy_name(r2sleigh_unproven_u8*, r2sleigh_unproven_u8*, r2sleigh_unproven_u64);
+    r2sleigh_unproven_u64 copy_name(r2sleigh_unproven_u8*, r2sleigh_unproven_u64, r2sleigh_unproven_u64);
     r2sleigh_unproven_u32 fact(r2sleigh_unproven_u32);
     r2sleigh_result_u64 fill(r2sleigh_unproven_u32);
     r2sleigh_unproven_u64 find(r2sleigh_unproven_u8*, r2sleigh_unproven_u32, r2sleigh_unproven_u32);
@@ -217,7 +217,7 @@ r2sleigh_unproven_u32 fcn_10c0(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u8*
             rsi_5 = tmp_11c0_8_1;
         }
         {
-            rax_14 = copy_name((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 16U) + (uint64_t)144U), (r2sleigh_unproven_u8*)rsi_5, 16);
+            rax_14 = copy_name((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 16U) + (uint64_t)144U), rsi_5, 16);
             tmp_lane_11e2_2_0_1 = (uint32_t)((uint64_t)rax_14 + (uint64_t)rbx_3);
             rax_15 = (uint64_t)sext((uint8_t)arg0);
             rax_16 = (uint64_t)rotl((uint32_t)arg0, 3);
@@ -248,7 +248,7 @@ NAME=0x00001280
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001280
 EXPECT=<<EOF
-r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
+r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u64 arg2)
 {
     r2sleigh_unproven_u64 tmp_1289_0_2;
 
@@ -752,7 +752,7 @@ NAME=0x00001510
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001510
 EXPECT=<<EOF
-r2sleigh_unproven_u64 copy_name(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u8* arg1, r2sleigh_unproven_u64 arg2)
+r2sleigh_unproven_u64 copy_name(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u64 arg1, r2sleigh_unproven_u64 arg2)
 {
     void* memcpy(void*, const void*, uint64_t);
     uint64_t strlen(const char*);
@@ -762,9 +762,9 @@ r2sleigh_unproven_u64 copy_name(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u8
 
     /* r2dec proof: no individual construct is marked; 47 source obligations: 23 rendered, 24 elided, 0 refused; 5 statements rendered; 2 callee prototypes supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
     {
-        rax_1 = strlen((const char*)(uint64_t)arg1);
+        rax_1 = strlen((const char*)arg1);
         rbx_2 = (uint8_t)((uint64_t)arg2 <= (uint64_t)rax_1) ? (uint64_t)((uint64_t)arg2 - (uint64_t)1U) : (uint64_t)rax_1;
-        memcpy((void*)(uint64_t)arg0, (const void*)(uint64_t)arg1, rbx_2);
+        memcpy((void*)(uint64_t)arg0, (const void*)arg1, rbx_2);
         r2sleigh_store_u8((void*)((uint64_t)arg0 + (uint64_t)rbx_2 * 1U), (uint8_t)0U);
         return (uint64_t)rbx_2;
     }

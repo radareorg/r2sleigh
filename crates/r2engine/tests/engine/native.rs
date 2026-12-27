@@ -728,8 +728,8 @@ fn a_staged_return_line_names_the_return_instruction() {
     assert!(named_by(emission, "rax_1 = ").contains(&0x1000), "{unit}");
 }
 
-/// Staged declares the import as its prototype states; the parameter handed on states no pointee,
-/// so the argument is cast to the declared slot (D262, D884).
+/// Staged declares the import as its prototype states; the parameter handed on states only its
+/// width, so the argument is cast to the declared slot (D262, D884).
 #[test]
 fn a_staged_call_passes_a_declared_import_its_declared_types() {
     let machine = Machine::on("x86-64", "x86-64", 64, Platform::Linux);
@@ -737,11 +737,8 @@ fn a_staged_call_passes_a_declared_import_its_declared_types() {
     let response = decompile(&target, &Importing, BASE).expect("decompile");
     let text = response.output.text();
     assert!(text.contains("strlen(const char*);"), "{text}");
-    assert!(text.contains("(r2sleigh_unproven_u8* arg0)"), "{text}");
-    assert!(
-        text.contains("strlen((const char*)(uint64_t)arg0)"),
-        "{text}"
-    );
+    assert!(text.contains("(r2sleigh_unproven_u64 arg0)"), "{text}");
+    assert!(text.contains("strlen((const char*)arg0)"), "{text}");
 }
 
 /// `strlen(0x2000); strlen(0x2010)`, with `strlen` an import's stub at 0x1018.
@@ -1013,14 +1010,14 @@ fn a_declared_prototype_gives_an_import_its_arguments() {
         "{}",
         response.output
     );
-    // `strlen` takes RDI as the prototype's `const char*`; that slot states a pointer and no
-    // pointee of the parameter, so it is cast (D262, D884).
+    // `strlen` takes RDI as the prototype's `const char*`; that slot states nothing of
+    // the parameter, so it is cast (D262, D884).
     let text = response.output.text();
     let parameters = common::parameters(text);
     assert_eq!(parameters.len(), 1, "{text}");
-    assert_eq!(parameters[0].0, "r2sleigh_unproven_u8*", "{text}");
+    assert_eq!(parameters[0].0, "r2sleigh_unproven_u64", "{text}");
     let arguments = common::call_arguments(text, "strlen").expect("a call to strlen");
-    let cast = format!("(const char*)(uint64_t){}", parameters[0].1);
+    let cast = format!("(const char*){}", parameters[0].1);
     assert_eq!(arguments, [cast], "{text}");
     // The same marker the plugin's route prints when radare2 supplies one.
     assert!(

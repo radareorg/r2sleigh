@@ -45,7 +45,7 @@ pub use convert::{
 pub use data_object::{
     DataObjectTypeFact, DataObjectTypeProvenance, DataObjectTypeRefusal, ProgramDataObjectTypeFacts,
 };
-pub use evidence::{DeclaredBound, EvidenceTypes};
+pub use evidence::EvidenceTypes;
 pub use facts::{
     CalleeFact, CalleeLinkage, CalleeModelPolicyEvidence, CalleeReturnRelation,
     FieldAccessCertificate, FunctionParamSpec, FunctionSignatureSpec, FunctionType,

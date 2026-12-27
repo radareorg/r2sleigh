@@ -3454,7 +3454,7 @@ fn recovered_row(
 /// a meet at bottom spells unproven too, and an unproven carrier bounds nothing (D862, D884).
 #[test]
 fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
-    use crate::PointerRefusal::{ClassConflict, HandedUnproven, IntegerBound};
+    use crate::PointerRefusal::{ClassConflict, HandedUnproven};
     use r2source::Basis::{CarrierWidth, Declared};
     let pointer = CTypeLike::Pointer(Box::new(CTypeLike::Struct("node".into())));
     let unproven = crate::unproven_parameter(64);
@@ -3466,11 +3466,9 @@ fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
         (pointer.clone(), Declared),
     ]);
     assert_eq!(handed.ty, Some(pointer.clone()));
-    // The callee declares its slot, not `J`: the row claims a pointer and rests on the solve.
+    // The callee declares its slot, not `J`, so `J`'s own row claims no pointer (D884).
+    assert_eq!(spelled(&handed.row), (unproven.clone(), None));
     let printed = crate::unproven_pointer();
-    assert_eq!(handed.row.ty.spelled(), &printed);
-    assert_eq!(handed.row.ty.basis(), r2source::Basis::Solved);
-    assert_eq!(handed.row.refused, None);
     let [unspelled, spelled_already] = handed.recovered;
     assert_eq!(unspelled.as_ref().map(spelled), Some((printed, None)));
     assert_eq!(spelled_already, None, "a spelled pointer is not restated");
@@ -3480,19 +3478,19 @@ fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
         (result.clone(), CarrierWidth),
         (result.clone(), CarrierWidth),
     ]);
-    assert_eq!(handed.ty, Some(result.clone()));
+    assert_eq!(handed.ty, Some(result));
     assert_eq!(
         spelled(&handed.row),
         (unproven.clone(), Some(HandedUnproven))
     );
-    // A pointer and a signed integer have no common type: neither, and no integer. Declared, the
-    // integer slot is the cause; read from callee bodies, the class's conflict is.
-    let handed = handed_to_two_callees([(pointer.clone(), Declared), (long.clone(), Declared)]);
-    assert_eq!(handed.ty, None);
-    assert_eq!(spelled(&handed.row), (unproven.clone(), Some(IntegerBound)));
-    let handed = handed_to_two_callees([(pointer, CarrierWidth), (long, CarrierWidth)]);
-    assert_eq!(handed.ty, None);
-    assert_eq!(spelled(&handed.row), (unproven, Some(ClassConflict)));
+    // A pointer and a signed integer have no common type: neither, and no integer,
+    // whether the slots are declared or read from callee bodies.
+    for by in [Declared, CarrierWidth] {
+        let handed = handed_to_two_callees([(pointer.clone(), by), (long.clone(), by)]);
+        assert_eq!(handed.ty, None);
+        let conflict = (unproven.clone(), Some(ClassConflict));
+        assert_eq!(spelled(&handed.row), conflict, "{by:?}");
+    }
     // An unproven carrier bounds nothing and refuses nothing (D265, D884).
     let word = crate::unproven_parameter(64);
     let handed =
@@ -3616,7 +3614,7 @@ fn a_pointer_handed_to_two_callees() -> (r2ssa::SsaArtifact, SolvedFunction) {
 }
 
 /// A `void *` binds a variable only where the variable itself is declared one (D876): one learned
-/// from a callee yields to `char *`, and a declared parameter leaves its copies free.
+/// from a callee types no row and yields to `char *`, and a declared parameter leaves its copies free.
 #[test]
 fn a_declared_void_pointer_binds_its_own_variable_alone() {
     let (source, solved) = a_pointer_handed_to_two_callees();
@@ -3624,9 +3622,10 @@ fn a_declared_void_pointer_binds_its_own_variable_alone() {
     assert!(facts.apply_exact_source_signature(&source, &solved));
     let learned = facts.types.parameter_types.clone();
     let void = CTypeLike::ptr(CTypeLike::Void);
-    let printed = crate::PrintedType::undeclared(&void);
-    let read = crate::SlotType::read(printed, r2source::Basis::Declared);
-    assert_eq!(learned.row(0).map(|row| &row.ty), Some(&read));
+    let row = learned.row(0).expect("a row");
+    assert!(!row.ty.is_declared());
+    let width = crate::unproven_parameter(64);
+    assert_eq!(row.ty.spelled(), &width, "neither callee types it (D884)");
     let by = crate::Declaration::of_test(r2source::Basis::Declared);
     let mut declared = learned.clone();
     let row = crate::ParameterType::stated(crate::SlotType::declared(void, by));

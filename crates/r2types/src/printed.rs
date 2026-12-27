@@ -52,8 +52,19 @@ impl PrintedType {
 
     /// A pointer to a record this function's own accesses lay out.
     pub(crate) fn own_record(record: &crate::records::InferredRecord) -> Self {
-        let tag = CTypeLike::Struct(record.tag.clone());
+        Self::record_pointer(&record.tag)
+    }
+
+    fn record_pointer(tag: &str) -> Self {
+        let tag = CTypeLike::Struct(tag.to_owned());
         Self(CTypeLike::Pointer(Box::new(tag)), None)
+    }
+
+    /// `ty` of a parameter whose own accesses lay out the record `tag`, where they lay out one.
+    pub(crate) fn of_body(ty: &CTypeLike, tag: Option<&str>) -> Self {
+        (tag.map(Self::record_pointer))
+            .filter(|own| own.ty() == ty)
+            .unwrap_or_else(|| Self::undeclared(ty))
     }
 
     /// The type as C spells it.
@@ -174,6 +185,20 @@ mod tests {
             let declared = PrintedType::declared(ty.clone(), by);
             assert_eq!((declared.ty(), declared.declaration()), (&ty, Some(by)));
         }
+    }
+
+    /// A record's tag prints for the parameter whose own accesses lay it out, and for no other (D884).
+    #[test]
+    fn a_tag_prints_only_for_its_own_base_pointer() {
+        let to = |tag: &str| CTypeLike::ptr(CTypeLike::Struct(tag.to_owned()));
+        let of_body = |ty: &CTypeLike, tag| PrintedType::of_body(ty, tag).into_ty();
+        assert_eq!(of_body(&to("a"), Some("a")), to("a"));
+        assert_eq!(of_body(&to("b"), Some("a")), unproven_pointer());
+        assert_eq!(of_body(&to("a"), None), unproven_pointer());
+        assert_eq!(
+            of_body(&CTypeLike::i32(), Some("a")),
+            unproven_parameter(32)
+        );
     }
 
     /// Only the unproven carrier states a width and no type; a named integer states one (D265).

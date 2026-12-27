@@ -46,8 +46,6 @@ impl SolverNode for EvidenceNode {
 #[derive(Debug, Clone, Default)]
 pub struct EvidenceTypes {
     value_types: r2ssa::dense::IdMap<r2ssa::ValueId, CTypeLike>,
-    /// Each parameter entry value a declared callee slot types: the pointer, or why none (D262).
-    declared: r2ssa::dense::IdMap<r2ssa::ValueId, DeclaredBound>,
     /// Each parameter entry value handed whole to callees whose bodies access through it: the
     /// widths they access at (D610).
     handed: r2ssa::dense::IdMap<r2ssa::ValueId, r2ssa::AccessWidths>,
@@ -161,39 +159,6 @@ impl Based {
             (r2ssa::PlaceBase::Loaded(_), Some((_, Based::Done(based)))) => Ok(field && based),
             (r2ssa::PlaceBase::Loaded(_), Some((below, Based::Unseen))) => Err(below),
             _ => Ok(false),
-        }
-    }
-}
-
-/// The declared pointers met so far at one entry value; a conflict stays one (D262).
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Met {
-    Pointer(CTypeLike, r2source::Basis),
-    /// Two pointees that differ, neither `void *`: `void *` whatever bound comes after.
-    Conflict(r2source::Basis),
-}
-
-impl Met {
-    /// One more declared pointer: `void *` refines to the other pointee, two others conflict, and
-    /// a conflict absorbs every later bound.
-    fn and(self, ty: CTypeLike, basis: r2source::Basis) -> Self {
-        match self {
-            Self::Conflict(held) => Self::Conflict(held.max(basis)),
-            Self::Pointer(held, a) => match (is_untyped_pointer(&held), is_untyped_pointer(&ty)) {
-                _ if held == ty => Self::Pointer(held, a.max(basis)),
-                (true, false) => Self::Pointer(ty, a.max(basis)),
-                (false, true) => Self::Pointer(held, a.max(basis)),
-                _ => Self::Conflict(a.max(basis)),
-            },
-        }
-    }
-
-    fn bound(self) -> DeclaredBound {
-        match self {
-            Self::Pointer(ty, basis) => DeclaredBound::Pointer(ty, basis),
-            Self::Conflict(basis) => {
-                DeclaredBound::Pointer(CTypeLike::Pointer(Box::new(CTypeLike::Void)), basis)
-            }
         }
     }
 }
@@ -390,27 +355,6 @@ fn doubted_width(ty: &CTypeLike) -> Option<u32> {
     }
 }
 
-/// Whether a declared pointer says nothing of its pointee: `void *` or `const void *`.
-pub(crate) fn is_untyped_pointer(ty: &CTypeLike) -> bool {
-    let CTypeLike::Pointer(pointee) = ty.unaliased() else {
-        return false;
-    };
-    match pointee.unaliased() {
-        CTypeLike::Const(inner) => *inner.unaliased() == CTypeLike::Void,
-        pointee => *pointee == CTypeLike::Void,
-    }
-}
-
-/// What the declared callee slots a value's class is handed to state of it (D262, D71 A2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeclaredBound {
-    /// Every type-bearing slot is a pointer: this one, `void *` where two pointees differ, on the
-    /// weakest of their bases.
-    Pointer(CTypeLike, r2source::Basis),
-    /// A type-bearing slot types it as no pointer.
-    Integer,
-}
-
 impl EvidenceTypes {
     pub fn is_empty(&self) -> bool {
         self.value_types.is_empty()
@@ -434,11 +378,6 @@ impl EvidenceTypes {
     /// Each argument and call result a callee's DWARF or cited row types, with its basis.
     pub(crate) fn stated(&self) -> &[(r2ssa::ValueId, CTypeLike, r2source::Basis)] {
         &self.stated
-    }
-
-    /// What declared callee slots state of parameter entry value `value`, where one is handed it.
-    pub fn declared_bound(&self, value: r2ssa::ValueId) -> Option<&DeclaredBound> {
-        self.declared.get(value)
     }
 
     /// Each record class, in the order `loaded_record` indexes.
@@ -513,7 +452,7 @@ struct EvidenceBuilder<'a> {
     /// Each callee slot bound with the basis its callee states it on.
     callee_slots: Vec<(EvidenceNode, CTypeLike, r2source::Basis)>,
     /// Each call result its callee's DWARF or cited row types; one is no bound a parameter's row
-    /// reads, as a slot is (`declared_bounds`).
+    /// reads, as a slot is (`callee_slots`).
     stated_results: Vec<(r2ssa::ValueId, CTypeLike, r2source::Basis)>,
     /// Each node an unproven callee slot or result was handed, with its spelling: doubt, which
     /// bounds nothing (D862).
@@ -1330,9 +1269,8 @@ impl<'a> EvidenceBuilder<'a> {
             .chain(std::mem::take(&mut self.stated_results))
             .collect();
         let classes = self.value_classes();
-        let (declared, handed) = self.declared_bounds();
+        let handed = self.handed();
         let mut types = EvidenceTypes {
-            declared,
             handed,
             classes,
             stated,
@@ -1406,56 +1344,16 @@ impl<'a> EvidenceBuilder<'a> {
         classes
     }
 
-    /// What typed callee slots state of each entry value, a pointer at itself and an integer in its
-    /// class (D262), and its accessing callees' widths (D610). O(slots x walk + arguments).
-    fn declared_bounds(
-        &mut self,
-    ) -> (
-        IdMap<r2ssa::ValueId, DeclaredBound>,
-        IdMap<r2ssa::ValueId, r2ssa::AccessWidths>,
-    ) {
+    /// The widths the callees each entry value is handed whole access it at (D610).
+    /// O(slots x walk + arguments).
+    fn handed(&self) -> IdMap<r2ssa::ValueId, r2ssa::AccessWidths> {
         let source = self.source;
-        let values = source.graph().values.len();
-        let mut entries = r2ssa::dense::IdSet::<r2ssa::ValueId>::new(values);
+        let mut entries = r2ssa::dense::IdSet::<r2ssa::ValueId>::new(source.graph().values.len());
         let parameters = source.facts().boundaries.parameters.values();
         for value in parameters.filter_map(|parameter| parameter.value()) {
             entries.insert(value);
         }
-        let identities = entry_identities(source.graph(), &entries);
-        let mut integers = FxHashSet::<usize>::default();
-        let mut pointers = IdMap::<r2ssa::ValueId, Met>::new(values);
-        for (node, ty, basis) in std::mem::take(&mut self.callee_slots) {
-            if !basis.states_type() {
-                continue;
-            }
-            let CTypeLike::Pointer(_) = ty.unaliased() else {
-                integers.extend(self.solver.class_of(&node));
-                continue;
-            };
-            let EvidenceNode::Value(argument) = node else {
-                continue;
-            };
-            let Some(entry) = identities.get(argument).copied().flatten() else {
-                r2il::refusal_evidence!("declared-pointer", "{argument:?} is no entry value");
-                continue;
-            };
-            let met = match pointers.remove(entry) {
-                None => Met::Pointer(ty, basis),
-                Some(held) => held.and(ty, basis),
-            };
-            pointers.insert(entry, met);
-        }
-        let mut declared = IdMap::new(values);
-        let parameters = source.facts().boundaries.parameters.values();
-        for value in parameters.filter_map(|parameter| parameter.value()) {
-            let root = self.solver.class_of(&EvidenceNode::Value(value));
-            if root.is_some_and(|root| integers.contains(&root)) {
-                declared.insert(value, DeclaredBound::Integer);
-            } else if let Some(met) = pointers.remove(value) {
-                declared.insert(value, met.bound());
-            }
-        }
-        (declared, handed_dereferenced(source, &identities))
+        handed_dereferenced(source, &entry_identities(source.graph(), &entries))
     }
 
     fn spell(
@@ -1624,26 +1522,6 @@ mod tests {
                 .iter()
                 .any(|ty| type_is_conflict(&arena, *ty))
         );
-    }
-
-    /// `A *`, `B *`, then `A *` again is `void *`; `void *` refines to a typed pointee (D262).
-    #[test]
-    fn a_pointee_conflict_absorbs_every_later_bound() {
-        let to = |ty: CTypeLike| CTypeLike::Pointer(Box::new(ty));
-        let (a, b) = (
-            to(CTypeLike::Struct("a".into())),
-            to(CTypeLike::Struct("b".into())),
-        );
-        let declared = r2source::Basis::Declared;
-        let met = Met::Pointer(a.clone(), declared)
-            .and(b, declared)
-            .and(a.clone(), declared);
-        assert_eq!(
-            met.bound(),
-            DeclaredBound::Pointer(to(CTypeLike::Void), declared)
-        );
-        let refined = Met::Pointer(to(CTypeLike::Void), declared).and(a.clone(), declared);
-        assert_eq!(refined, Met::Pointer(a, declared));
     }
 
     #[test]

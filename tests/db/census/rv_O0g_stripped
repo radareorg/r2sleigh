@@ -127,7 +127,7 @@ NAME=0x000010c0
 FILE=tests/fixtures/rv_O0g_stripped
 CMDS=aa; pdd @ 0x000010c0
 EXPECT=<<EOF
-r2sleigh_result_u64 entry0(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
+r2sleigh_result_u64 entry0(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u64 arg2)
 {
     r2sleigh_unproven_u64 tmp_10c9_0_2;
 
@@ -544,7 +544,7 @@ NAME=0x000013e3
 FILE=tests/fixtures/rv_O0g_stripped
 CMDS=aa; pdd @ 0x000013e3
 EXPECT=<<EOF
-r2sleigh_unproven_u64 fcn_13e3(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u8* arg1, r2sleigh_unproven_u64 arg2)
+r2sleigh_unproven_u64 fcn_13e3(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u64 arg1, r2sleigh_unproven_u64 arg2)
 {
     void* memcpy(void*, const void*, uint64_t);
     uint64_t strlen(const char*);
@@ -555,11 +555,11 @@ r2sleigh_unproven_u64 fcn_13e3(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u8*
 
     /* r2dec proof: no individual construct is marked; 39 source obligations: 26 rendered, 13 elided, 0 refused; 6 statements rendered; 2 callee prototypes supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
     {
-        rax_2 = strlen((const char*)(uint64_t)arg1);
+        rax_2 = strlen((const char*)arg1);
         stack_m16_2 = rax_2;
         stack_m16_1 = (uint8_t)((uint64_t)stack_m16_2 < (uint64_t)arg2) ? stack_m16_2 : (uint64_t)((uint64_t)arg2 - (uint64_t)1U);
         {
-            memcpy((void*)(uint64_t)arg0, (const void*)(uint64_t)arg1, stack_m16_1);
+            memcpy((void*)(uint64_t)arg0, (const void*)arg1, stack_m16_1);
             r2sleigh_store_u8((void*)((uint64_t)arg0 + (uint64_t)stack_m16_1 * 1U), (uint8_t)0U);
             return (uint64_t)stack_m16_1;
         }
@@ -717,7 +717,7 @@ r2sleigh_unproven_u32 fcn_1549(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u64
     double fcn_12ef(r2sleigh_unproven_u8*, r2sleigh_unproven_u32);
     r2sleigh_unproven_u32 fcn_1362(r2sleigh_unproven_u32);
     r2sleigh_result_u32 fcn_1391(r2sleigh_unproven_u32);
-    r2sleigh_unproven_u64 fcn_13e3(r2sleigh_unproven_u8*, r2sleigh_unproven_u8*, r2sleigh_unproven_u64);
+    r2sleigh_unproven_u64 fcn_13e3(r2sleigh_unproven_u8*, r2sleigh_unproven_u64, r2sleigh_unproven_u64);
     r2sleigh_unproven_u32 fcn_144c(r2sleigh_unproven_u32);
     r2sleigh_unproven_u32 fcn_146d(r2sleigh_unproven_u32, r2sleigh_unproven_u8);
     r2sleigh_unproven_u32 fcn_1489(r2sleigh_unproven_u32);
@@ -828,7 +828,7 @@ r2sleigh_unproven_u32 fcn_1549(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u64
             rax_27 = tmp_16e3_8_1;
         }
         {
-            rax_28 = fcn_13e3((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)144U), (r2sleigh_unproven_u8*)rax_27, 16);
+            rax_28 = fcn_13e3((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)144U), rax_27, 16);
             tmp_1704_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U)); /* r2dec assumed: frame extent (escaped address) */
             r2sleigh_store_u32((void*)(uint64_t)(frame + 44U), (uint32_t)((uint32_t)rax_28 + (uint32_t)tmp_1704_8_1)); /* r2dec assumed: frame extent (escaped address) */
             tmp_170a_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 28U)); /* r2dec assumed: frame extent (escaped address) */

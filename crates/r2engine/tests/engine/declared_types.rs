@@ -73,7 +73,7 @@ fn a_constant_flag_counts_the_mode_open_reads() {
     assert_eq!(arguments.map(|a| a.len()), Some(2), "{reading}");
     // `open` declares its slot, not the caller's variable (D884).
     assert!(
-        reading.contains("(r2sleigh_unproven_u8* arg0)"),
+        reading.contains("(r2sleigh_unproven_u64 arg0)"),
         "{reading}"
     );
     let creating = on(Libc::Glibc, "open", &OPEN_CREATING);
@@ -150,10 +150,10 @@ const CLOSING: [u8; 0x2e] = plt_then(&[
     0xc3, // 102d ret
 ]);
 
-/// A stripped caller's parameter handed unchanged to `fclose(FILE *)` is a pointer, whose pointee
-/// the call does not state: `void *` converts to `FILE *` with no cast (D71 A2, D884).
+/// A stripped caller's parameter handed unchanged to `fclose(FILE *)` stays its width: the call
+/// states `fclose`'s own variable (D71 A2, D884).
 #[test]
-fn a_parameter_handed_to_a_declared_pointer_is_a_pointer_of_no_stated_pointee() {
+fn a_parameter_handed_to_a_declared_pointer_stays_its_width() {
     let text = on(Libc::Glibc, "fclose", &CLOSING);
     let at = format!("fcn_{PLT_CALLER:x}(");
     let header = text
@@ -162,7 +162,7 @@ fn a_parameter_handed_to_a_declared_pointer_is_a_pointer_of_no_stated_pointee() 
         .unwrap_or_default();
     let parameters = common::parameters(header);
     assert_eq!(parameters.len(), 1, "{text}");
-    assert_eq!(parameters[0].0, "r2sleigh_unproven_u8*", "{text}");
+    assert_eq!(parameters[0].0, "r2sleigh_unproven_u64", "{text}");
 }
 
 /// `f(p) { return memset(p, 0, (size_t)p); }` after `.plt`: one value at a declared pointer and a
@@ -207,7 +207,7 @@ fn header_parameters(text: &str, name: &str) -> Vec<(String, String)> {
 }
 
 /// Default deny (D262): a value a declaration also types as no pointer is unproven (D862); two
-/// declared pointees meet at a pointer of none; a slot only a recovered width bounds stays that width.
+/// declared pointees meet at no type; a slot only a recovered width bounds stays that width.
 #[test]
 fn a_declared_pointer_types_a_parameter_only_where_no_declaration_disputes_it() {
     let memset = on(Libc::Glibc, "memset", &MEMSET_SELF);
@@ -218,14 +218,14 @@ fn a_declared_pointer_types_a_parameter_only_where_no_declaration_disputes_it() 
         "{memset}"
     );
     assert!(
-        memset.contains("parameter 0 is unproven (IntegerBound)"),
+        memset.contains("parameter 0 is unproven (ClassConflict)"),
         "{memset}"
     );
     let fputs = on(Libc::Glibc, "fputs", &FPUTS_SELF);
     let parameters = header_parameters(&fputs, &format!("fcn_{PLT_CALLER:x}"));
     assert_eq!(
         parameters.first().map(|p| p.0.as_str()),
-        Some("r2sleigh_unproven_u8*"),
+        Some("r2sleigh_unproven_u64"),
         "{fputs}"
     );
     let functions = [("f", 0x1000, 14), ("g", 0x1010, 8)];
@@ -306,7 +306,7 @@ fn a_conflict_between_declared_pointees_stays_one() {
     let parameters = header_parameters(&text, &format!("fcn_{PLT_CALLER:x}"));
     assert_eq!(
         parameters.first().map(|p| p.0.as_str()),
-        Some("r2sleigh_unproven_u8*"),
+        Some("r2sleigh_unproven_u64"),
         "{text}"
     );
 }

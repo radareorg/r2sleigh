@@ -12,7 +12,7 @@ or a record of equal standing (a cited library row for the library function itse
 |---|---|
 | A scalar, `N` bits | `r2sleigh_unproven_uN` |
 | A pointer to a record this function's own accesses lay out | `struct fcn_X_argK*` |
-| Any other pointer | `r2sleigh_unproven_u8*` |
+| Any other value the code accesses memory through | `r2sleigh_unproven_u8*` |
 | A value in a float register, or read by float operations alone | `float` or `double`, its machine class |
 | A result no return proves | `r2sleigh_result_uN` ([scratch result](adr-scratch-result.md)) |
 
@@ -20,6 +20,8 @@ or a record of equal standing (a cited library row for the library function itse
 - The sign stays visible where the machine reads the value: as a cast at that use, or in a helper's name.
 - A callee's declared slot never types the caller's variable. C converts `void*` to `FILE*`, and `char*` to
   `const char*`, with no cast, so the call does not state what the variable was declared.
+  A parameter whose only evidence is such a slot is `r2sleigh_unproven_u64`: a cast may stand there, so the slot does
+  not even make it a pointer. It is a pointer where the function, or a callee's own body, accesses memory through it.
 - A record belongs to one base pointer. A merge or a select joins no record.
 - A record tag claims that these offsets were accessed through this pointer, and nothing more.
 
@@ -80,7 +82,7 @@ A binary with debug information keeps its declared types.
   declared or from a declared aggregate's layout. A `Basis` alone does not make one: a callee slot's
   `Basis::Declared` states the callee, not the variable.
 - `PrintedType::undeclared` takes any type the body suggests and drops every claim the table above does not allow.
-- `PrintedType::own_record` takes a record this function laid out.
+- `PrintedType::own_record` and `of_body` take the record this parameter's own accesses laid out.
 
 So a machine operation has no way to a definite sign or a scalar pointee. `crates/r2s/tests/declared_types.rs` checks
 the same rule on every subject r2s prints for the fixtures, stripped and with their DWARF.
@@ -90,7 +92,7 @@ the same rule on every subject r2s prints for the fixtures, stripped and with th
 | Slice | Content | Deletes |
 |---|---|---|
 | 1 (D884) | The printing rule for every subject; the solver still decides pointer class and records | `r2sleigh_word_uN`, `SignFact` (history), `IntegerDecl` (history), the sign fill of results |
-| 2 (D885) | Callee slots leave the caller's evidence; the sign passes go | `signedness.rs`, the signed half of `lattice.rs`, `pointee_with_loaded_signedness` |
+| 2 (D885) | Callee slots leave the solve too; the sign passes go | `signedness.rs`, the signed half of `lattice.rs`, `pointee_with_loaded_signedness` |
 | 3 (D885) | Records keyed by base pointer; no merge or select joins two | the solve's record classes |
 | 4 (D885) | Pointers move to the one owner | the constraint solver |
 

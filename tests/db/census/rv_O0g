@@ -128,7 +128,7 @@ NAME=0x000010c0
 FILE=tests/fixtures/rv_O0g
 CMDS=aa; pdd @ 0x000010c0
 EXPECT=<<EOF
-r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
+r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u64 arg2)
 {
     r2sleigh_unproven_u64 tmp_10c9_0_2;
 
