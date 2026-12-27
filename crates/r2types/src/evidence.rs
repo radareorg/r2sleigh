@@ -1650,6 +1650,9 @@ mod tests {
             structural_type_like(builder.solver.arena(), void_ptr),
             CTypeLike::Pointer(Box::new(CTypeLike::Void))
         );
+        // So does a pointee no declaration states (D884).
+        let unproven = builder.intern_structural(&crate::unproven_pointer());
+        assert_eq!(unproven, Some(expected));
     }
 
     #[test]

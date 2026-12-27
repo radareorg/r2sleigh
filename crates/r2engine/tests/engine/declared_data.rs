@@ -130,6 +130,7 @@ fn a_copied_stderr_is_refused_while_its_tag_is_undeclared() {
     // `pd:sj` carries the same value as `verdict` (D752).
     let verdict = serde_json::to_value(rendering.response.output.verdict()).expect("JSON");
     assert_eq!(verdict["refused_types"], serde_json::json!(["stderr"]));
+    assert_eq!(verdict.get("unproven_types"), None, "every type is stated");
 }
 
 /// A 4 byte read of the 8 byte object is no read of the object: its bytes stay a copy.

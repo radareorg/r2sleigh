@@ -351,6 +351,8 @@ mod tests {
         let (definition, fields, spans, refused) =
             laid(&[(0, 4), (8, 8), (0, 16)]).expect("a record");
         assert_eq!(names(&definition), ["f_0", "_pad_4", "f_8"]);
+        let pad = CTypeLike::Array(Box::new(crate::unproven_parameter(8)), Some(4));
+        assert_eq!(definition.members[1].0.ty(), &pad, "the gap from 4 to 8");
         assert_eq!(fields.keys().copied().collect::<Vec<_>>(), [0, 8]);
         assert_eq!(spans.into_iter().collect::<Vec<_>>(), [(0, 16)]);
         assert!(refused.is_empty());

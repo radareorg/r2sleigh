@@ -1466,6 +1466,10 @@ mod tests {
             let some = Some(unsolved.clone());
             let clauses = ProofClauses::of(&func, &[], no_parameters(), verdict, some);
             assert_eq!(clauses.unsolved_ranges(), Some(&unsolved));
+            assert!(
+                !clauses.source_local_count_unknown(),
+                "no local is declared"
+            );
             let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
             note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, 0);
             let proof = func.proof.expect("a proof line");

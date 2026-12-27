@@ -30,6 +30,10 @@ fn the_staged_pipeline_renders_a_leaf_function_s_values() {
             && text.contains("13 source obligations: 10 rendered, 3 elided, 0 refused;"),
         "{text}"
     );
+    let verdict = serde_json::to_value(rendering.response.output.verdict()).expect("JSON");
+    let unproven =
+        serde_json::json!({"result": false, "parameters": [0], "locals": 1, "members": 0});
+    assert_eq!(verdict["unproven_types"], unproven);
     let closure = rendering
         .response
         .obligation_ledger

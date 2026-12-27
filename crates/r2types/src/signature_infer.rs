@@ -574,6 +574,23 @@ pub(crate) fn build_inferred_signature(
 mod tests {
     use super::*;
 
+    /// A tag or typedef without a name is the word no declaration types; a named one stands.
+    #[test]
+    fn only_a_nameless_aggregate_is_unproven() {
+        let typedef = |name: &str| CTypeLike::named(name, CTypeLike::u64());
+        let kinds: [&dyn Fn(&str) -> CTypeLike; 4] = [
+            &|name| CTypeLike::Struct(name.to_owned()),
+            &|name| CTypeLike::Union(name.to_owned()),
+            &|name| CTypeLike::Enum(name.to_owned()),
+            &typedef,
+        ];
+        for kind in kinds {
+            let word = materialize_signature_type_like(kind(" "), 64);
+            assert_eq!(word, crate::unproven_parameter(64));
+            assert_eq!(materialize_signature_type_like(kind("s"), 64), kind("s"));
+        }
+    }
+
     /// The signature with the function solved alone, no callee prototype supplied.
     fn inferred(prepared: &SsaArtifact) -> InferredSignature {
         let ptr_bits = prepared

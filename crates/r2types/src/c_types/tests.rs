@@ -764,5 +764,17 @@ fn a_formal_row_types_the_formal_on_its_basis() {
     assert_eq!(basis_of(read(&char_pointer())), Some((interface, pointer)));
     let unstated = CTypeBasis::ClassAtWidth(ClassAtWidthCause::Unstated);
     let integer = read(&CTypeLike::i64());
-    assert_eq!(basis_of(integer).map(|(basis, _)| basis), Some(unstated));
+    assert_eq!(
+        basis_of(integer).map(|(basis, _)| basis),
+        Some(unstated.clone())
+    );
+    // A pointer row that rests on the solve is the solve's own seed, never a second one.
+    let solved = crate::SlotType::read(
+        crate::PrintedType::undeclared(&char_pointer()),
+        Basis::Solved,
+    );
+    assert_eq!(
+        basis_of(row(solved)).map(|(basis, _)| basis),
+        Some(unstated)
+    );
 }

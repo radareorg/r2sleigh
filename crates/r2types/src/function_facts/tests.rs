@@ -3742,3 +3742,143 @@ fn a_declared_void_pointer_binds_its_own_variable_alone() {
         }
     }
 }
+
+/// Memory read through a pointer-wide slot makes it a pointer, on the body's own access or, where
+/// every callee's agree on one width, on theirs; a narrower slot is none.
+#[test]
+fn only_a_pointer_wide_slot_is_read_through() {
+    let pointer = crate::PrintedType::undeclared(&CTypeLike::ptr(CTypeLike::Void));
+    let widths = r2ssa::AccessWidths::of;
+    let read = |bits, certified, handed| {
+        let ty = CTypeLike::uint(bits);
+        super::read_through(&ty, certified, handed, 64)
+            .map(|row| (row.ty.spelled().clone(), row.refused))
+    };
+    let stated = Some((crate::unproven_pointer(), None));
+    assert_eq!(read(64, Some(&pointer), None), stated);
+    assert_eq!(read(64, None, Some(widths(4))), stated);
+    let two = widths(4).join(widths(8));
+    let refused = Some(crate::PointerRefusal::PointeeWidths);
+    let word = crate::unproven_parameter(64);
+    assert_eq!(read(64, None, Some(two)), Some((word, refused)));
+    assert_eq!(read(64, None, None), None);
+    assert_eq!(read(32, Some(&pointer), Some(widths(4))), None);
+}
+
+/// A call reads a pair as one integer of both widths only where its callee names both registers,
+/// the integer register alone as its word and the float one as a float.
+#[test]
+fn a_call_reads_a_pair_where_the_callee_names_both_registers() {
+    use r2ssa::SourceCallResult::Pair;
+    let [rax, rdx, rcx] = [0x00, 0x08, 0x18].map(reg8);
+    let xmm0 = register_storage(0x1200, 8);
+    let returned = import_interface(r2ssa::SourceFunctionReturn::Pair {
+        low: rax,
+        high: rdx,
+    });
+    let carried = import_interface(r2ssa::SourceFunctionReturn::Unproven).with_result_carriers(
+        r2source::SourceResultCarriers {
+            integer: rax,
+            float: Some(xmm0),
+            second: Some(rdx),
+            integer_undefined: false,
+            float_second: None,
+            float_unwritten: false,
+        },
+    );
+    let whole = Some(crate::unproven_parameter(128));
+    for callee in [&returned, &carried] {
+        let read = |low, high| super::call_result_type(callee, Pair { low, high });
+        assert_eq!(read(rax, rdx), whole);
+        assert_eq!(read(rax, rcx), None);
+        assert_eq!(read(rcx, rdx), None);
+    }
+    let alone = |callee, storage| {
+        let width = r2source::SourceResultWidth::whole(storage);
+        let result = r2ssa::SourceCallResult::Register { storage, width };
+        super::call_result_type(callee, result)
+    };
+    let word = Some(crate::unproven_parameter(64));
+    assert_eq!(alone(&returned, rax), word);
+    assert_eq!(alone(&returned, rdx), None);
+    assert_eq!(alone(&carried, rax), word);
+    assert_eq!(alone(&carried, xmm0), Some(CTypeLike::Float(64)));
+}
+
+/// A callee's slot or result that states only a width types nothing, whatever it rests on (D884).
+#[test]
+fn a_callee_s_width_only_slot_and_result_state_no_type() {
+    use r2source::Basis::Declared;
+    let stated = |source: &r2ssa::SsaArtifact, ty: &CTypeLike| {
+        let callee = crate::FunctionType {
+            return_type: ty.clone(),
+            params: vec![ty.clone()],
+            result_basis: Declared,
+            bases: vec![Declared],
+            variadic: false,
+        };
+        let sites = source.certificates().callsites.keys().copied();
+        let callees = sites.map(|site| (site, callee.clone())).collect();
+        SolvedFunction::of(source, &callees, 64)
+            .evidence
+            .stated()
+            .len()
+    };
+    let (slots, _) = a_pointer_handed_to_two_callees();
+    let result = r2ssa::SourceCallResult::Register {
+        storage: reg8(0),
+        width: r2source::SourceResultWidth::whole(reg8(0)),
+    };
+    let (results, _) = calls_to_an_unstated_callee(&[Some(result)], UnstatedCallee::signed(false));
+    for source in [&slots, &results] {
+        assert_ne!(stated(source, &CTypeLike::ptr(CTypeLike::Void)), 0);
+        assert_eq!(stated(source, &crate::unproven_parameter(64)), 0);
+    }
+}
+
+/// The recovered path names a doubted class's cause only on the type that class printed.
+#[test]
+fn a_doubted_row_names_its_cause_on_its_own_type_alone() {
+    use r2source::Basis::CarrierWidth;
+    let (source, _) = a_pointer_handed_to_two_callees();
+    let result = crate::unproven_result(64);
+    let callee = crate::FunctionType {
+        return_type: CTypeLike::Void,
+        params: vec![result.clone()],
+        result_basis: CarrierWidth,
+        bases: vec![CarrierWidth],
+        variadic: false,
+    };
+    let sites = source.certificates().callsites.keys().copied();
+    let callees = sites.map(|site| (site, callee.clone())).collect();
+    let solved = SolvedFunction::of(&source, &callees, 64);
+    let refused = |existing| recovered_row(&source, &solved, Some(existing)).map(|row| row.refused);
+    let handed = Some(crate::PointerRefusal::HandedUnproven);
+    assert_eq!(refused(result), Some(handed));
+    assert_eq!(refused(CTypeLike::i64()), None);
+}
+
+/// A declaration of `void` is what types the return, not the boundary's lack of a result.
+#[test]
+fn a_declared_void_rests_on_its_declaration() {
+    let mut block = R2ILBlock::new(0x401000, 1);
+    block.push(R2ILOp::Return {
+        target: Varnode::register(0x30, 8),
+    });
+    let interface = handed_parameter_interface(b"declared-void")
+        .with_types(r2source::Confidence::of(r2source::Basis::Declared));
+    let source = r2ssa::SsaArtifact::for_decompile_with_interface(
+        &[block],
+        Some(&x86_stack_home_arch()),
+        interface,
+    )
+    .expect("prepared");
+    let fact = ReturnTypeFact::decide(&source, &BTreeMap::new(), &crate::EvidenceTypes::default());
+    let ReturnTypeFact::Decided { ty, by } = fact else {
+        panic!("{fact:?}");
+    };
+    assert_eq!(
+        (ty.ty(), by),
+        (&CTypeLike::Void, ReturnTypeEvidence::Declared)
+    );
+}

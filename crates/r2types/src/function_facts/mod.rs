@@ -2081,7 +2081,6 @@ impl FunctionFacts {
             let basis = Some(slot_basis(index))
                 .filter(|basis| basis.states_type())
                 .unwrap_or(interface.types().basis);
-            let pointer_wide = declaration_type_width_bits(&ty, ptr_bits) == Some(ptr_bits);
             let entry = (!basis.states_type())
                 .then(|| source.facts().boundaries.parameters.get(&(index as u32)))
                 .flatten()
@@ -2095,22 +2094,8 @@ impl FunctionFacts {
             };
             let doubt = entry.and_then(|entry| evidence.class_doubt(entry));
             // A callee's declared slot states its own variable, never this one (D884).
-            let row = match certified {
-                Some(pointer) if pointer_wide => crate::ParameterType::stated(
-                    crate::SlotType::read(pointer.clone(), r2source::Basis::Dereferenced),
-                ),
-                Some(pointer) => {
-                    r2il::refusal_evidence!(
-                        "exact-source-signature",
-                        "parameter {index}: {pointer:?} is no pointer at {ty:?}'s width"
-                    );
-                    unless_doubted(own(), doubt)
-                }
-                None => match handed.filter(|_| pointer_wide) {
-                    Some(widths) => handed_pointer(widths, ptr_bits),
-                    None => unless_doubted(own(), doubt),
-                },
-            };
+            let row = read_through(&ty, certified, handed, ptr_bits)
+                .unwrap_or_else(|| unless_doubted(own(), doubt));
             let ty = row.ty.spelled().clone();
             rows.set(index, row);
             let name = names
@@ -2291,6 +2276,33 @@ impl FunctionFacts {
 
     pub fn prepared_interproc_summary(&self) -> Option<&r2ssa::PreparedInterprocSummarySet> {
         self.interproc_summary.as_ref()
+    }
+}
+
+/// The pointer a slot of type `ty` is where the body reads memory through it, itself (`certified`) or
+/// in a callee (`handed`); none where `ty` is not as wide as a pointer.
+fn read_through(
+    ty: &CTypeLike,
+    certified: Option<&crate::PrintedType>,
+    handed: Option<r2ssa::AccessWidths>,
+    ptr_bits: u32,
+) -> Option<crate::ParameterType> {
+    if declaration_type_width_bits(ty, ptr_bits) != Some(ptr_bits) {
+        if let Some(pointer) = certified {
+            r2il::refusal_evidence!(
+                "exact-source-signature",
+                "{pointer:?} is no pointer at {ty:?}'s width"
+            );
+        }
+        return None;
+    }
+    let dereferenced = r2source::Basis::Dereferenced;
+    match certified {
+        Some(pointer) => Some(crate::ParameterType::stated(crate::SlotType::read(
+            pointer.clone(),
+            dereferenced,
+        ))),
+        None => handed.map(|widths| handed_pointer(widths, ptr_bits)),
     }
 }
 

@@ -3374,4 +3374,22 @@ mod cast_collapse {
             }
         }
     }
+
+    /// A note and an observation print as the expression they hold: its precedence, its types.
+    #[test]
+    fn a_note_reads_as_the_expression_it_holds() {
+        let sum = || {
+            let cast = CExpr::cast(u(32), CExpr::IntLit(1));
+            CExpr::binary(BinaryOp::Add, cast, CExpr::IntLit(2))
+        };
+        let mut noted = CExpr::Noted {
+            expr: Box::new(sum()),
+            note: "text".to_owned(),
+        };
+        assert_eq!(noted.precedence(), sum().precedence());
+        let mut seen = Vec::new();
+        noted.visit_types_mut(&mut |ty| seen.push(std::mem::replace(ty, u(64))));
+        assert_eq!(seen, [u(32)]);
+        noted.visit_types_mut(&mut |ty| assert_eq!(*ty, u(64)));
+    }
 }

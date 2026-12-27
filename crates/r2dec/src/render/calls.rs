@@ -217,6 +217,35 @@ pub(super) fn to_declared(argument: CExpr, from: &CType, to: &CType) -> CExpr {
     }
 }
 
+/// The literals among `arguments`: a constant a fixed, prototyped parameter holds passes as
+/// itself (a variadic one is not converted), and proven text as its string or its note.
+pub(super) fn literals_passed(
+    arguments: &mut [CExpr],
+    types: &[CType],
+    texts: Vec<Option<&str>>,
+    fixed: usize,
+    ptr_bits: u32,
+) {
+    let passed = arguments.iter_mut().zip(types).take(fixed);
+    for (argument, ty) in passed.filter(|(_, ty)| !crate::prelude::is_unread_slot(ty)) {
+        *argument = super::terms::at_sink(ty, std::mem::replace(argument, CExpr::IntLit(0)));
+    }
+    for ((argument, ty), text) in arguments.iter_mut().zip(types).zip(texts) {
+        let Some(text) = text else {
+            continue;
+        };
+        if super::globals::string_literal_serves(ty, ptr_bits) {
+            *argument = text_as(text, ty);
+        } else if *ty == r2types::unproven_pointer() {
+            // The callee declares no `char` there: the address passes, its text beside it.
+            *argument = CExpr::Noted {
+                expr: Box::new(std::mem::replace(argument, CExpr::IntLit(0))),
+                note: format!("{text:?}"),
+            };
+        }
+    }
+}
+
 /// The literal `text` passed as `to`: C converts a `char*` to a pointer to `const char` or to
 /// `void` with no cast, and any other type takes one.
 pub(super) fn text_as(text: &str, to: &CType) -> CExpr {
@@ -863,6 +892,47 @@ mod tests {
         assert_eq!(passed, CExpr::IntLit(1));
         let passed = to_declared(CExpr::StringLit(String::new()), &CType::u32(), &hole);
         assert!(matches!(passed, CExpr::Cast { ty, .. } if ty == CType::u64()));
+        let size = CType::named("size_t", CType::u64());
+        let passed = to_declared(CExpr::StringLit(String::new()), &CType::u32(), &size);
+        assert!(matches!(passed, CExpr::Cast { ty, .. } if ty == size));
+    }
+
+    /// Only a pointer r2types reads from the body prints as the one claiming no pointee.
+    #[test]
+    fn an_unspellable_analysed_pointer_claims_no_pointee() {
+        let tagged = CType::Pointer(Box::new(CType::Struct("s".to_owned())));
+        assert_eq!(analysed_pointer(&tagged), Some(r2types::unproven_pointer()));
+        assert_eq!(analysed_pointer(&CType::u64()), None);
+    }
+
+    /// Proven text passes as its literal where the callee declares `char*`, beside the address where
+    /// it declares no pointee, and not at all to an integer.
+    #[test]
+    fn proven_text_passes_as_the_parameter_declares_it() {
+        let char_ = CType::named("char", CType::i8());
+        let types = [
+            CType::Pointer(Box::new(char_)),
+            r2types::unproven_pointer(),
+            CType::u64(),
+        ];
+        let address = || CExpr::IntLit(0x3000);
+        let mut arguments = [address(), address(), address()];
+        literals_passed(&mut arguments, &types, vec![Some("hi"); 3], 3, 64);
+        let [literal, noted, integer] = arguments;
+        assert_eq!(literal, CExpr::StringLit("hi".to_owned()));
+        assert!(matches!(noted, CExpr::Noted { note, .. } if note == "\"hi\""));
+        assert_eq!(integer, address());
+    }
+
+    /// A literal drops its cast at a fixed parameter; a hole keeps the one its typedef needs.
+    #[test]
+    fn a_literal_drops_its_cast_except_at_a_hole() {
+        let hole = r2types::unread_slot(r2source::convention::SlotClass::Integer, 64);
+        let types = [CType::u64(), hole.expect("a hole"), CType::u64()];
+        let cast = || CExpr::cast(CType::u64(), CExpr::IntLit(1));
+        let mut arguments = [cast(), cast(), cast()];
+        literals_passed(&mut arguments, &types, vec![None; 3], 2, 64);
+        assert_eq!(arguments, [CExpr::IntLit(1), cast(), cast()]);
     }
 
     /// A variadic call to `logf(int64_t, ...)` passing `passed` words, `holes` its ignored slots.

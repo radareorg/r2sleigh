@@ -1639,6 +1639,10 @@ fn a_call_to_itself_reads_its_result_at_its_own_class() {
 
 /// SysV x86-64 passing integers in `passed`, its results in rax and xmm0.
 fn sysv_passing_in(passed: &[u64]) -> r2source::Conventions {
+    sysv_model(passed).conventions()
+}
+
+fn sysv_model(passed: &[u64]) -> r2source::convention::testing::Model {
     let (integer, float) = (
         r2source::convention::SlotClass::Integer,
         r2source::convention::SlotClass::Float,
@@ -1658,7 +1662,6 @@ fn sysv_passing_in(passed: &[u64]) -> r2source::Conventions {
                 .chain([xmm0]),
         )
         .preserved([RSP, RIP].map(register))
-        .conventions()
 }
 
 /// A context naming each `(entry, name, row)`: an import whose library row, if any, is `row`.
@@ -2092,4 +2095,67 @@ fn a_refused_tail_call_result_is_the_carrier_typedef_with_a_refused_verdict() {
         text.contains("the result is refused (UnreadTailCall)"),
         "{text}"
     );
+}
+
+/// A pair call's value is held once in a local of both widths, which no declaration types; the half
+/// that is read is its bits. A declaration that is no source local leaves their number unknown.
+#[test]
+fn a_pair_result_is_held_once_in_an_unproven_local() {
+    let pair = Calling {
+        tail: false,
+        stored: Some(Varnode::register(RDX, 8)),
+        result: r2ssa::SourceCallResult::Pair {
+            low: register(RAX),
+            high: register(RDX),
+        },
+        callee: None,
+        own: widths_returning(r2ssa::SourceFunctionReturn::Void),
+        tabled: false,
+    };
+    let (text, clauses) = verdict(pair.artifact());
+    assert!(text.contains("r2sleigh_unproven_u128 pair_1000;"), "{text}");
+    assert_eq!(text.matches("pair_1000 = ").count(), 1, "{text}");
+    assert!(text.contains("pair_1000 >> "), "{text}");
+    assert!(clauses.source_local_count_unknown(), "{text}");
+}
+
+/// Where the convention states the entry stack's alignment, the frame is one array of bytes no
+/// declaration types (D884).
+#[test]
+fn the_frame_is_an_array_of_unproven_bytes() {
+    let aligned = |forms: &mut r2source::convention::BoundaryForms| {
+        forms.entry_stack = Some(r2source::SourceEntryStack {
+            alignment: 16,
+            residue: 8,
+        });
+    };
+    let conventions = sysv_model(&[RDI]).forms(aligned).conventions();
+    // `*(rsp - 0x18) = 1; *rdi = rsp - 0x18`: the word's address leaves the function.
+    let at = Varnode::unique(0x10, 8);
+    let store = |addr: Varnode, val: Varnode| R2ILOp::Store {
+        space: r2il::SpaceId::Ram,
+        addr,
+        val,
+    };
+    let mut block = R2ILBlock::new(0x1000, 0x10);
+    block.push(R2ILOp::IntSub {
+        dst: at.clone(),
+        a: Varnode::register(RSP, 8),
+        b: Varnode::constant(0x18, 8),
+    });
+    block.push(store(at.clone(), Varnode::constant(1, 8)));
+    block.push(store(Varnode::register(RDI, 8), at));
+    block.push(ret());
+    let own = widths_returning(r2ssa::SourceFunctionReturn::Void);
+    let inputs = r2ssa::DecompileInputs {
+        arch: Some(&arch()),
+        function_interface: Some(own),
+        conventions: Some(conventions),
+        ..Default::default()
+    };
+    let artifact = SsaArtifact::for_decompile_with(&[block], inputs)
+        .expect("prepared")
+        .with_name("sym.staged");
+    let (text, _) = render(artifact);
+    assert!(text.contains("r2sleigh_unproven_u8 frame["), "{text}");
 }

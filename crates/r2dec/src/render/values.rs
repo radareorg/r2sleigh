@@ -2093,35 +2093,6 @@ impl<'a> Values<'a> {
         matches!(&plan.callee, calls::Callee::Named { address, .. } if *address == own)
     }
 
-    /// The literals among `arguments`: a constant a fixed, prototyped parameter holds passes as
-    /// itself (a variadic one is not converted), and proven text as its string or its note.
-    fn literals_passed(
-        &self,
-        arguments: &mut [CExpr],
-        types: &[CType],
-        texts: Vec<Option<&str>>,
-        fixed: usize,
-    ) {
-        let passed = arguments.iter_mut().zip(types).take(fixed);
-        for (argument, ty) in passed.filter(|(_, ty)| !crate::prelude::is_unread_slot(ty)) {
-            *argument = terms::at_sink(ty, std::mem::replace(argument, CExpr::IntLit(0)));
-        }
-        for ((argument, ty), text) in arguments.iter_mut().zip(types).zip(texts) {
-            let Some(text) = text else {
-                continue;
-            };
-            if super::globals::string_literal_serves(ty, self.ptr_bits) {
-                *argument = calls::text_as(text, ty);
-            } else if *ty == r2types::unproven_pointer() {
-                // The callee declares no `char` there: the address passes, its text beside it.
-                *argument = CExpr::Noted {
-                    expr: Box::new(std::mem::replace(argument, CExpr::IntLit(0))),
-                    note: format!("{text:?}"),
-                };
-            }
-        }
-    }
-
     /// Each argument the call at `inst` passes, at its class: the expression and its C type.
     fn passed(
         &self,
@@ -2214,7 +2185,7 @@ impl<'a> Values<'a> {
                 *ty = to.clone();
             }
         }
-        self.literals_passed(&mut arguments, &types, texts, plan.fixed);
+        calls::literals_passed(&mut arguments, &types, texts, plan.fixed, self.ptr_bits);
         let (name, kind) = match &plan.callee {
             calls::Callee::Named { name, kind, .. } => (name, *kind),
             calls::Callee::Through(target) => {
