@@ -1204,7 +1204,7 @@ fn a_loaded_value_s_sign_is_no_pointee_conflict() {
 #[test]
 fn a_count_s_bound_is_an_integer() {
     let to = |at| Varnode::constant(at, 8);
-    let flag = Varnode::register(RSI + 0x100, 1);
+    let flag = || Varnode::register(RSI + 0x100, 1);
     let bound = |from: Varnode, at: Varnode| {
         let step = tmp(1, 8);
         let blocks = [
@@ -1227,13 +1227,13 @@ fn a_count_s_bound_is_an_integer() {
                         src: step.clone(),
                     },
                     R2ILOp::IntLess {
-                        dst: flag.clone(),
+                        dst: flag(),
                         a: at,
                         b: reg(RSI),
                     },
                     R2ILOp::CBranch {
                         target: to(0x1004),
-                        cond: flag.clone(),
+                        cond: flag(),
                     },
                 ],
             ),
