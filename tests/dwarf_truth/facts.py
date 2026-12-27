@@ -258,7 +258,8 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
             # Elements of a scalar array stated one by one: each is graded by the element's type.
             judged = [judge_type("struct.member", label, element, m[2], False, pointee_of(dwarf, element_offset, said))
                       for m in overlap]
-            yield next((fact for fact in judged if fact.verdict != "correct"), judged[0])
+            # The worst element is the fact: a marked one hides no silent one after it.
+            yield min(judged, key=lambda fact: ("silently_wrong", "marked", "correct").index(fact.verdict))
         elif overlap and not scalar(ty) and inside:
             # Part of an array or a union stated, inside it: what it says of the whole is not graded.
             yield Fact("struct.member", "missing", label)

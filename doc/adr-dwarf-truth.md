@@ -138,12 +138,40 @@ A fact is marked only by r2s's doubt about that fact, never by a residual elsewh
 | Fact | Marked by |
 |---|---|
 | a type (return, parameter, slot, member) | its spelling: a carrier, hole, unproven or word typedef (`source_verdict.verdict`) |
+| a type spelled `r2sleigh_unproven_u8*` | its spelling, only where the source's type is a pointer to no pointer (below) |
 | `signature.return` | also an `unproven-return` or `unspecified-above` residual, or an `UnprovenReturn` gap |
 | `signature.param_count` | an `unadmitted-argument` residual or unassigned read, or a `variadic-tail` read |
 | a member r2s lays at the wrong offset | its member spelled through a carrier or hole typedef |
 | a spurious `globals.referenced` | every statement that forms the address is a residual's |
 | `control.*` | a gap that ends control (`GapKind::ends_control`: an unresolved indirect branch, a transfer not followed) |
 | `locals.count` | nothing: r2s states no doubt about how many locals it names |
+
+`r2sleigh_unproven_u8*` is how r2s spells a pointer whose pointee no evidence proves (ROADMAP D883). It makes two
+claims: that the type is a pointer, which r2s asserts, and what it points at, which r2s doubts. Only the second is
+marked (`source_verdict.unproven_pointee`):
+
+| Source type | Verdict |
+|---|---|
+| a pointer to anything but a pointer (`void*`, `char*`, `struct s*`, a function pointer, `uint8_t (*)[4]`) | marked |
+| no pointer (`uint64_t`, `void`, a struct) | silently wrong: the pointer is asserted, and it is wrong |
+| a pointer to a pointer, or to an array of pointers (`char**`, `char *(*)[4]`) | silently wrong: the depth disagrees |
+
+It is never correct, not even against `uint8_t*`. The rule reads that one spelling. Another width
+(`r2sleigh_unproven_u64*`), another typedef (`r2sleigh_result_u8*`), a qualifier or a second `*` is graded as before,
+and so is `void*`, whose spelling states no doubt. A misplaced member is not marked by it, and a value where the source
+returns `void` stays silent. A scalar array's elements stated one by one are graded by the worst of them, so a marked
+element hides no silent one after it.
+
+Measured 2026-12-27 by judging again each silent type fact of two 192-cell reports, without running r2s. In #544's
+(external) report 0 facts move: it has no such spelling. In #550's (external) report 936 `signature.param_type` facts
+move from silently wrong to marked, and at most 145 `struct.member` facts, since a member stated element by element
+stays silent where a later element is. 4 parameters stay silent (the source has `uint64_t`). None moves to correct.
+
+The reports cannot give two counts exactly. They hold no layouts, so the 8,143 silent recovered tags of #550's were not
+judged again: 7,673 have another silent member and stay silent, an estimate from their member facts, and the other 470
+may turn marked. None can turn correct, since one marked member prevents it. They do not name marked facts, so the
+element order may turn at most 73 marked `struct.member` facts silent in #550's report and 72 in #544's, which is every
+marked member they hold. It moved no fact of 5 cells (1,336 functions) graded by both harnesses on r2s at 32bfe0bfb.
 
 A pointer to a tag r2s recovered (r2types's record names, `fcn_<entry>_arg<slot>` and `fcn_<entry>_at_<address>`,
 `source_verdict.RECOVERED_TAG`) is graded by layout, not by name (ruling 2026-12-23, `source_verdict.recovered_verdict`,

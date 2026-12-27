@@ -727,6 +727,14 @@ class RecoveredTag(unittest.TestCase):
         self.assertEqual(self.judge("struct fcn_10_arg0*", "uint64_t f_0", pointer=holder), "silent")
         self.assertEqual(self.judge("struct fcn_10_arg0*", "void* f_0", pointer=holder), "marked")
 
+    def test_a_member_whose_pointee_is_unproven_leaves_the_record_marked(self) -> None:
+        # D883: never correct, and silent where DWARF's member is no pointer.
+        text = self.graph.record("text", 16, [("s", 0, ct.parse_type("char*")), ("n", 8, self.U64)])
+        members = ("r2sleigh_unproven_u8* f_0", "uint64_t f_8")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", *members, pointer=text), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", members[0], "int32_t f_8", pointer=text), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint64_t f_0", "r2sleigh_unproven_u8* f_8", pointer=text), "silent")
+
     def test_a_member_past_the_pointee_is_silent(self) -> None:
         self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint64_t f_8", "uint64_t f_10"), "silent")
 
@@ -1162,10 +1170,47 @@ class Presence(unittest.TestCase):
         code, report, _ = run_main({0x1000: "int32_t f(const uint8_t* p)"},
                                    {0x1000: fn("int32_t fcn_1000(r2sleigh_unproven_u64 arg0)")})
         self.assertEqual((code, report["facts"]["silently_wrong"], report["facts"]["marked_wrong"]), (0, 0, 1))
-        # A pointer to it claims a pointer, which the typedef does not mark.
+        # A pointer to it claims a pointee of 8 bytes; only `r2sleigh_unproven_u8*` doubts its pointee (D883).
         code, report, _ = run_main({0x1000: "int32_t f(const uint8_t* p)"},
                                    {0x1000: fn("int32_t fcn_1000(r2sleigh_unproven_u64* arg0)")})
         self.assertEqual((code, report["facts"]["silently_wrong"]), (1, 1))
+
+    def test_a_pointer_whose_pointee_is_unproven_is_marked_where_the_source_has_one_pointer(self) -> None:
+        # D883: `r2sleigh_unproven_u8*` claims a pointer and doubts its pointee.
+        for source in ("void*", "const uint8_t*", "uint8_t*", "int64_t*", "struct s*", "int32_t (*)(void)",
+                       "int32_t (*)[4]", "int32_t (*)[4][2]"):
+            with self.subTest(source=source):
+                self.assertEqual(self.typed(source, "r2sleigh_unproven_u8*"), ("marked", "pointee"))
+
+    def test_a_pointer_whose_pointee_is_unproven_is_silent_where_the_source_has_no_pointer(self) -> None:
+        for source in ("uint64_t", "int64_t", "uint8_t", "_Bool", "struct s"):
+            with self.subTest(source=source):
+                self.assertEqual(self.typed(source, "r2sleigh_unproven_u8*"), ("silent", "integer_as_pointer"))
+        self.assertEqual(self.typed("void", "r2sleigh_unproven_u8*"), ("silent", "void_vs_value"))
+        cells = self.cells("void f(void)", "r2sleigh_unproven_u8* fcn_1000(void)")
+        self.assertEqual(cells["void_to_value"], {"total": 1, "silent": 1})
+
+    def test_an_unproven_pointee_marks_no_other_depth(self) -> None:
+        for source in ("char**", "char* (*)[4]", "char* (*)[4][2]"):
+            with self.subTest(source=source):
+                self.assertEqual(self.typed(source, "r2sleigh_unproven_u8*"), ("silent", "pointee"))
+        self.assertEqual(self.typed("char*", "r2sleigh_unproven_u8**"), ("silent", "pointee"))
+        self.assertEqual(self.typed("char**", "r2sleigh_unproven_u8**"), ("silent", "pointee"))
+
+    def test_only_the_ruled_spelling_marks_a_pointee(self) -> None:
+        for said in ("r2sleigh_unproven_u16*", "r2sleigh_unproven_u64*", "r2sleigh_unproven_u80*", "r2sleigh_result_u8*",
+                     "r2sleigh_unread_u8*", "const r2sleigh_unproven_u8*", "uint8_t*", "void*"):
+            with self.subTest(said=said):
+                self.assertEqual(self.typed("struct s*", said), ("silent", "pointee"))
+
+    def test_an_unproven_pointee_is_counted_as_marked_in_the_report(self) -> None:
+        code, report, _ = run_main({0x1000: "int32_t f(void* p, uint64_t n)"},
+                                   {0x1000: fn("int32_t fcn_1000(r2sleigh_unproven_u8* arg0, uint64_t arg1)")})
+        self.assertEqual((code, report["facts"]), (0, {"correct": 2, "missing": 0, "marked_wrong": 1, "silently_wrong": 0}))
+        self.assertEqual(report["marked_buckets"], {"parameter": {"pointee": 1}})
+
+    def typed(self, source: str, said: str) -> tuple[str, str | None]:
+        return sv.verdict(ct.parse_type(source), ct.parse_type(said), False)[:2]
 
     def test_another_typedef_named_result_is_a_silent_claim(self) -> None:
         code, report, _ = run_main({0x1000: "int32_t f(void)"}, {0x1000: fn("r2sleigh_result_x fcn_1000(void)")})

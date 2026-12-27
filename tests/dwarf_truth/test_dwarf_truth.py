@@ -363,6 +363,15 @@ class MemberTest(unittest.TestCase):
         self.assertEqual(members, {"struct.member: f local p->a": "silently_wrong",
                                    "struct.member: f local p->b": "missing"})
 
+    def test_an_unproven_pointee_marks_a_pointer_member_at_its_offset_alone(self) -> None:
+        # D883: laid over another member, the spelling is a wrong place and stays silent.
+        truths.struct_members = lambda dwarf, offset: [(8, 8, c_types.parse_type("char*"), "s", None)] if offset else None
+        self.assertEqual(self.member_verdicts("struct s {\n    uint8_t _pad_0[8];\n    r2sleigh_unproven_u8* f_8;\n};\n"),
+                         {"struct.member: f local p->s": "marked"})
+        truths.struct_members = lambda dwarf, offset: [(4, 8, c_types.parse_type("char*"), "s", None)] if offset else None
+        self.assertEqual(self.member_verdicts("struct s {\n    r2sleigh_unproven_u8* f_0;\n};\n"),
+                         {"struct.member: f local p->s": "silently_wrong"})
+
 
 class ArrayMemberTest(unittest.TestCase):
     """An array member holds every dimension as cc lays it out; a scalar array's elements are graded by its element."""
@@ -371,13 +380,15 @@ class ArrayMemberTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         source = ("struct T { short x; short y; };\nstruct S { int a[2][3]; int b; short c[4]; struct T t[2]; };\n"
                   "int f(struct S *p) { return p->b + p->a[1][2] + p->c[1] + p->t[1].y; }\n"
-                  "struct __attribute__((packed)) P { char x; int a[2]; };\nint g(struct P *q) { return q->a[1]; }\n")
+                  "struct __attribute__((packed)) P { char x; int a[2]; };\nint g(struct P *q) { return q->a[1]; }\n"
+                  "struct N { char *s[2]; };\nchar *h(struct N *n) { return n->s[1]; }\n")
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "s.c").write_text(source)
             subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
             cls.dwarf = truths.Dwarf.read(Path(directory) / "s.o")
         cls.pointer = next(s for s in cls.dwarf.subprograms() if s.name == "f").parameters[0].type_offset
         cls.packed = next(s for s in cls.dwarf.subprograms() if s.name == "g").parameters[0].type_offset
+        cls.names = next(s for s in cls.dwarf.subprograms() if s.name == "h").parameters[0].type_offset
 
     def facts(self, *fields: str, pointer: int | None = None) -> dict[str, graded.Fact]:
         answer = said(structs=graded.layouts("struct fcn_10_arg0 {\n" + "".join(f"    {f};\n" for f in fields) + "};\n"))
@@ -404,6 +415,15 @@ class ArrayMemberTest(unittest.TestCase):
         got = self.members("int32_t f_0[6]", "uint8_t _pad_18[4]", "uint16_t f_1c[4]")
         self.assertEqual(got, {"f p->a": "correct", "f p->b": "missing", "f p->c": "silently_wrong", "f p->t": "missing"})
         self.assertEqual(self.members("uint32_t f_0[6]")["f p->a"], "silently_wrong")
+
+    def test_a_marked_element_hides_no_silent_one(self) -> None:
+        # D883: `r2sleigh_unproven_u8*` is marked, and an integer in the next element's place is still silent.
+        doubted = "r2sleigh_unproven_u8* f_{}"
+        for fields, how in (((doubted.format(0), doubted.format(8)), "marked"), (("char* f_0", doubted.format(8)), "marked"),
+                            ((doubted.format(0), "uint64_t f_8"), "silently_wrong"),
+                            (("uint64_t f_0", doubted.format(8)), "silently_wrong"), (("char* f_0", "char* f_8"), "correct")):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.facts(*fields, pointer=self.names)["f p->s"].verdict, how)
 
     def test_a_part_of_an_array_of_structs_stays_wrong_where_it_disagrees(self) -> None:
         self.assertEqual(self.members("uint8_t _pad_0[38]", "int32_t f_26")["f p->t"], "silently_wrong")
@@ -517,6 +537,11 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(graded.judge_type("c", "f", int32, c_types.parse_type("r2sleigh_word_u32"), False).verdict,
                          "marked")
         self.assertEqual(graded.judge_type("c", "f", int32, None, False).verdict, "missing")
+        # D883: a pointer whose pointee r2s doubts, against a pointer and against an integer.
+        doubted = c_types.parse_type("r2sleigh_unproven_u8*")
+        self.assertEqual(graded.judge_type("c", "f", c_types.parse_type("void*"), doubted, False).verdict, "marked")
+        self.assertEqual(graded.judge_type("c", "f", c_types.parse_type("uint64_t"), doubted, False).verdict,
+                         "silently_wrong")
 
 
 class PanicTest(unittest.TestCase):

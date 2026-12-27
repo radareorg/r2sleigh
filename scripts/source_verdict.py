@@ -70,11 +70,24 @@ def listing(binary: Path, r2s_bin: str) -> dict[int, str]:
 # D610's unproven parameter typedef states a parameter's carrier, its cause on the proof line.
 UNPROVEN_RESULT = re.compile(r"r2sleigh_result_u\d+|r2sleigh_unread_[uf]\d+|r2sleigh_unproven_u\d+")
 UNSTATED_WORD = re.compile(r"r2sleigh_word_u(\d+)")
+# D883's `r2sleigh_unproven_u8*`, exactly: a pointer the engine claims, to a pointee no evidence proves.
+UNPROVEN_POINTEE = c_types.pointer(c_types.CType(c_types.NAMED, name="r2sleigh_unproven_u8"))
 
 
 def unproven(actual: c_types.CType) -> bool:
     """A type spelled through a carrier or hole typedef: the engine marks it unproven, so it is no silent claim."""
     return actual.kind == c_types.NAMED and UNPROVEN_RESULT.fullmatch(actual.name) is not None
+
+
+def unproven_pointee(expected: c_types.CType, actual: c_types.CType) -> bool:
+    """`r2sleigh_unproven_u8*` where the source has one pointer, to no pointer and no array of them: only the pointee,
+    which the spelling doubts, can be wrong. Where the source has none, or two, the pointer claimed is wrong."""
+    if actual != UNPROVEN_POINTEE or expected.kind != c_types.PTR:
+        return False
+    pointee = expected.target
+    while pointee is not None and pointee.kind == c_types.ARRAY:
+        pointee = pointee.target
+    return pointee is not None and pointee.kind != c_types.PTR
 
 
 def unstated_sign(expected: c_types.CType, actual: c_types.CType) -> bool:
@@ -120,7 +133,8 @@ def verdict(expected: c_types.CType, actual: c_types.CType, marked: bool,
         return ("marked" if marked and how == "silent" else how), bucket, actual
     word = unstated_sign(expected, actual)
     actual = actual if word else claimed(actual)
-    how = "marked" if marked or unproven(actual) or word else "silent"
+    doubted = unproven(actual) or unproven_pointee(expected, actual)
+    how = "marked" if marked or doubted or word else "silent"
     return how, "unstated_sign" if word else c_types.classify(expected, actual), actual
 
 
