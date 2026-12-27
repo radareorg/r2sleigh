@@ -1,20 +1,4 @@
 {
  "note": "Source-gold silent errors that are the grader's fault (D802, ruling 2026-12-17; doc/adr-dwarf-truth.md, \"Source-gold's judged list\"): each names the fact, its function's entry and the instructions of tests/corpus/hashes.c at gcc 13.3 -O0 that show the machine code cannot state what the source declared. An error that is r2s's fault never goes here: it stays a silent error in source_gold_baseline.json.",
- "facts": [
-  {
-   "fact": "murmur3_32 parameter 0: expected 'const uint8_t*', said 'void*'",
-   "entry": "0x15b3",
-   "reason": "p is read at two widths, 4 bytes at 0x1616 (mov eax, DWORD PTR [rax], the inlined memcpy) and 1 byte at 0x16c1, 0x16d5 and 0x16e5 (movzx, the tail), so no one pointee is in the code; void* states only the pointer, which is right"
-  },
-  {
-   "fact": "pearson return: expected 'uint8_t', said 'uint32_t'",
-   "entry": "0x1e95",
-   "reason": "the callee writes 32 bits, 0x1ee6 movzx eax, BYTE PTR [rbp-0x9], the byte zero-filled; uint32_t is that value exactly, and the caller's 8-bit read (0x2248 movzx eax, al) does not bound the width (D721 R3, doc/adr-result-side.md)"
-  },
-  {
-   "fact": "unaligned_words parameter 0: expected 'const uint8_t*', said 'void*'",
-   "entry": "0x1f77",
-   "reason": "p is read at two widths, 4 bytes at 0x1fba (mov eax, DWORD PTR [rax], the inlined memcpy) and 1 byte at 0x1fee (movzx, the tail), so no one pointee is in the code; void* states only the pointer, which is right"
-  }
- ]
+ "facts": []
 }

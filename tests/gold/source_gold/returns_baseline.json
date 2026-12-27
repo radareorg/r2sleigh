@@ -15,36 +15,30 @@
     "sym.register_tm_clones"
   ],
   "facts": {
-    "correct": 1,
+    "correct": 0,
     "missing": 0,
-    "marked_wrong": 22,
-    "silently_wrong": 1
+    "marked_wrong": 24,
+    "silently_wrong": 0
   },
-  "correct": [
-    "total_into parameter 2: 'int32_t'"
-  ],
-  "recovery_rate": 0.0417,
-  "soundness_rate": 0.5,
-  "soundness_without_qualifier": 0.5,
-  "silent": [
-    "total_into parameter 1: expected 'const int32_t*', said 'uint64_t'"
-  ],
-  "silent_buckets": {
-    "parameter": {
-      "pointer_as_integer": 1
-    }
-  },
+  "correct": [],
+  "recovery_rate": 0.0,
+  "soundness_rate": 1.0,
+  "soundness_without_qualifier": 1.0,
+  "silent": [],
+  "judged": [],
+  "silent_buckets": {},
   "marked_buckets": {
     "parameter": {
-      "unstated_sign": 10
+      "other": 8,
+      "pointee": 3,
+      "pointer_as_integer": 1
     },
     "return": {
-      "other": 5,
-      "unstated_sign": 3,
+      "other": 8,
       "void_vs_value": 4
     }
   },
-  "marked_sign": 13,
+  "marked_sign": 0,
   "return_presence": {
     "void_to_void": {
       "total": 0,
@@ -63,7 +57,5 @@
       "silent": 0
     }
   },
-  "why": {
-    "total_into parameter 1: expected 'const int32_t*', said 'uint64_t'": "no certified memory access is attributed to this parameter (it is read through a pointer advanced in a loop), so it keeps its carrier width"
-  }
+  "why": {}
 }
