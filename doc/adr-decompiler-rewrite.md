@@ -407,7 +407,8 @@ states its line, so nothing reads a fact back from the text (D780).
 
 ### The verdict as typed data (D724)
 
-The line is spelled from one value, `r2dec::ProofClauses`: the constructs marked, the arity
+The line is spelled from one value, `r2dec::ProofClauses`: the constructs marked, the
+subjects no declaration types ([declared types](adr-declared-types.md)), the arity
 (parameters listed, a floor's count and `SourceFloorCause`s, the first unclassed formal), the
 result (void, proven or unproven with its `UnprovenCause`, the open second register, the integer
 lane decided unread, the disputed lanes), the refused data object types, whether the source's local

@@ -121,7 +121,7 @@ r2sleigh_unproven_u32 fnv1a32(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 
     r2sleigh_unproven_u8 tmp_401348_0_1;
     r2sleigh_unproven_u32 tmp_lane_401351_3_0_1;
 
-    /* r2dec proof: no individual construct is marked; 40 source obligations: 32 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 8 types are unproven (no declaration states the result, parameters 0 1, 5 locals); 40 source obligations: 32 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return (uint32_t)0x811c9dc5U;

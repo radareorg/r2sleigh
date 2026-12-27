@@ -47,9 +47,7 @@ fn mismatches(rendered: &str) -> Vec<String> {
         .map_or(rendered.len(), |end| at + end)];
     let body = &rendered[at + line.len()..];
     let sites = body.matches("r2sleigh_residual_").count();
-    let marked = (line.split_whitespace().nth(2))
-        .and_then(|n| n.parse::<usize>().ok())
-        .unwrap_or(0);
+    let marked = column(line, "construct").max(column(line, "constructs"));
     let unnamed = column(line, "residual");
     if unnamed > 0 && sites == 0 {
         wrong.push(format!("{unnamed} residual, no site"));

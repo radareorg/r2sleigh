@@ -695,6 +695,9 @@ pub(crate) fn typedefs_within(ty: &CType, out: &mut std::collections::BTreeSet<S
     }
 }
 
+/// Why a rendering spells the unproven typedef (ROADMAP D884).
+const UNDECLARED: &str = " /* no declaration states the type */";
+
 /// The prelude's declaration of `ty`, where it is an unproven result's carrier typedef or a hole's.
 pub(crate) fn result_typedef(ty: &CType) -> Option<String> {
     use r2types::PreludeTypedef::{ResultCarrier, UnprovenParameter, UnreadSlot};
@@ -709,9 +712,12 @@ pub(crate) fn result_typedef(ty: &CType) -> Option<String> {
     match (prelude, ty.as_ref()) {
         // `uint128_t` is no C name; the compiler's own is.
         (UnprovenParameter, CType::Int { bits: 128, .. }) => {
-            Some(format!("typedef __uint128_t {name};\n"))
+            Some(format!("typedef __uint128_t {name};{UNDECLARED}\n"))
         }
-        (ResultCarrier | UnprovenParameter | UnreadSlot, CType::Int { bits, .. }) => {
+        (UnprovenParameter, CType::Int { bits, .. }) => {
+            Some(format!("typedef uint{bits}_t {name};{UNDECLARED}\n"))
+        }
+        (ResultCarrier | UnreadSlot, CType::Int { bits, .. }) => {
             Some(format!("typedef uint{bits}_t {name};\n"))
         }
         (UnreadSlot, CType::Float(32)) => Some(format!("typedef float {name};\n")),
@@ -906,7 +912,7 @@ pub(crate) mod tests {
         }
         assert_eq!(
             declared(&r2types::unproven_parameter(128)),
-            "typedef __uint128_t r2sleigh_unproven_u128;\n"
+            "typedef __uint128_t r2sleigh_unproven_u128; /* no declaration states the type */\n"
         );
         for spelled in [
             "r2sleigh_unread_u32",

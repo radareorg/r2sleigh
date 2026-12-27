@@ -215,6 +215,28 @@ fn note_layouts(detail: &mut String, conflicting: &[String], laid_out: (usize, u
     }
 }
 
+fn counted(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+/// What the text marks: its residuals, and the types no declaration states.
+fn marked(residuals: usize, types: &UnprovenTypes) -> String {
+    let verb = |n: usize| if n == 1 { "is" } else { "are" };
+    let constructs = (residuals > 0).then(|| {
+        let subject = counted(residuals, "construct");
+        format!("{subject} {} marked below", verb(residuals))
+    });
+    let unproven = types.spelled().map(|subjects| {
+        let (types, verb) = (counted(types.count(), "type"), verb(types.count()));
+        format!("{types} {verb} unproven (no declaration states {subjects})")
+    });
+    let clauses: Vec<_> = constructs.into_iter().chain(unproven).collect();
+    match clauses.is_empty() {
+        true => "no individual construct is marked".to_owned(),
+        false => clauses.join(" and "),
+    }
+}
+
 /// State what the rendering did and did not show; always emitted, since silence would claim
 /// everything was proven (doc/adr-decompiler-rewrite.md, "The proof line").
 pub(crate) fn note_unproven_constructs(
@@ -231,11 +253,7 @@ pub(crate) fn note_unproven_constructs(
     let detail = if rendered_nothing {
         "rendering produced no statements".to_string()
     } else {
-        match clauses.marked {
-            0 => "no individual construct is marked".to_string(),
-            1 => "1 construct is marked below".to_string(),
-            n => format!("{n} constructs are marked below"),
-        }
+        marked(clauses.marked, &clauses.unproven_types)
     };
     let mut detail = match ledger.map(|ledger| (ledger, ledger.close())) {
         Some((ledger, closure)) if closure.total > 0 => {
@@ -769,11 +787,63 @@ impl ResultVerdict {
     }
 }
 
+/// The function's own subjects printed at a width or as a pointer because no declaration types them
+/// (ROADMAP D884), by formal index and by count.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnprovenTypes {
+    pub result: bool,
+    pub parameters: Vec<usize>,
+    pub locals: usize,
+    pub members: usize,
+}
+
+impl UnprovenTypes {
+    /// What `func` prints so, once its declarations are final. `O(declarations)`.
+    fn of(func: &CFunction) -> Self {
+        let unproven = r2types::holds_unproven;
+        let members = func.aggregates.iter().flat_map(|tag| &tag.members);
+        Self {
+            result: unproven(&func.ret_type),
+            parameters: (func.params.iter().enumerate())
+                .filter_map(|(index, param)| unproven(&param.ty).then_some(index))
+                .collect(),
+            locals: (func.locals.iter())
+                .filter(|local| unproven(&local.ty))
+                .count(),
+            members: members.filter(|(ty, _)| unproven(ty)).count(),
+        }
+    }
+
+    pub const fn count(&self) -> usize {
+        self.result as usize + self.parameters.len() + self.locals + self.members
+    }
+
+    /// The subjects named, in the order the text prints them; none where every type is stated.
+    fn spelled(&self) -> Option<String> {
+        let some = |n: usize, noun: &str| (n > 0).then(|| counted(n, noun));
+        let indexes: Vec<_> = self.parameters.iter().map(usize::to_string).collect();
+        let parameters = match indexes.len() {
+            0 => None,
+            1 => Some(format!("parameter {}", indexes[0])),
+            _ => Some(format!("parameters {}", indexes.join(" "))),
+        };
+        let subjects = [
+            some(self.members, "member"),
+            self.result.then(|| "the result".to_owned()),
+            parameters,
+            some(self.locals, "local"),
+        ];
+        let subjects: Vec<_> = subjects.into_iter().flatten().collect();
+        (!subjects.is_empty()).then(|| subjects.join(", "))
+    }
+}
+
 /// The interface verdict the proof line and a typed response read, `O(clauses)`; no `Default`, a
 /// unit with no body has none (doc/adr-decompiler-rewrite.md, "The verdict as typed data"; D833).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofClauses {
     marked: usize,
+    unproven_types: UnprovenTypes,
     arity: Arity,
     result: ResultVerdict,
     refused_object_types: Vec<String>,
@@ -867,6 +937,7 @@ impl ProofClauses {
             // Each residual is a construct the rendering says it did not prove, and it traps where
             // it stands: a residual call, or a marked gap.
             marked: crate::prelude::count_residuals(func),
+            unproven_types: UnprovenTypes::of(func),
             arity,
             result,
             refused_object_types,
@@ -879,6 +950,11 @@ impl ProofClauses {
     /// The constructs marked as residuals in the body.
     pub const fn marked(&self) -> usize {
         self.marked
+    }
+
+    /// The function's own subjects no declaration types.
+    pub const fn unproven_types(&self) -> &UnprovenTypes {
+        &self.unproven_types
     }
 
     pub const fn arity(&self) -> &Arity {
@@ -946,6 +1022,25 @@ fn count_body_statements(stmts: &[CStmt]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lead clause counts each mark and names the subjects no declaration types.
+    #[test]
+    fn the_lead_clause_names_what_is_unproven() {
+        let none = UnprovenTypes::default();
+        assert_eq!(marked(0, &none), "no individual construct is marked");
+        assert_eq!(marked(2, &none), "2 constructs are marked below");
+        let types = UnprovenTypes {
+            result: true,
+            parameters: vec![0, 2],
+            locals: 1,
+            members: 0,
+        };
+        assert_eq!(
+            marked(1, &types),
+            "1 construct is marked below and 4 types are unproven \
+             (no declaration states the result, parameters 0 2, 1 local)"
+        );
+    }
     use r2ssa::ValueId;
 
     fn v(id: u32) -> ValueId {

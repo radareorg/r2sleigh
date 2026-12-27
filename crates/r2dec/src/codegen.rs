@@ -1908,9 +1908,9 @@ fn break_points(definition: &str, breaks: &[(usize, u16, u16)]) -> Vec<BreakPoin
     points
 }
 
-/// A comment's text as C lexes it inside `/* */`: on one line, with no `*/` to close it early.
+/// A comment's text on one line, a `*/` in it as `*\/`: a quoted string's own escape for `/`.
 pub(crate) fn escape_comment_text(text: &str) -> String {
-    text.replace("*/", "* /").replace(['\r', '\n'], " ")
+    text.replace("*/", r"*\/").replace(['\r', '\n'], " ")
 }
 
 /// A rendering and the tree it was rendered from.
@@ -1998,6 +1998,14 @@ fn line_ends(text: &str, offsets: impl IntoIterator<Item = usize>) -> (Vec<usize
 
 #[cfg(test)]
 mod tests {
+    /// A comment ends where it is closed, and a quoted path in it reads as the program spells it.
+    #[test]
+    fn a_comment_keeps_its_text_and_closes_once() {
+        let escaped = super::escape_comment_text("\"/usr/*/bin\"\n");
+        assert_eq!(escaped, "\"/usr/*\\/bin\" ");
+        assert_eq!(super::escape_comment_text(&escaped), escaped);
+    }
+
     use super::*;
     use crate::ast::{CLocal, CParam};
 
@@ -2927,7 +2935,7 @@ mod tests {
         let mut codegen = CodeGenerator::new(CodeGenConfig::default());
         let code = codegen.generate_stmt(&CStmt::comment("bad */\nnext"));
 
-        assert!(code.contains("bad * / next"));
+        assert!(code.contains(r"bad *\/ next"));
         assert!(!code.contains("bad */"));
     }
 

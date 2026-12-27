@@ -199,9 +199,9 @@ pub(super) fn analysed_pointer(ty: &CType) -> Option<CType> {
 
 /// An argument of type `from` passed as the declared `to`: the cast C performs at a prototype.
 pub(super) fn to_declared(argument: CExpr, from: &CType, to: &CType) -> CExpr {
-    // The unstated word is its integer: the conversion is to that integer (D265).
+    // A prelude typedef is its integer: the conversion is to that integer (D265).
     let to = match to {
-        CType::Typedef { ty, .. } if r2types::is_width_only(to) => ty.as_ref(),
+        CType::Typedef { ty, .. } if to.prelude().is_some() => ty.as_ref(),
         to => to,
     };
     if from == to {
@@ -331,7 +331,8 @@ fn at_width(
 }
 
 /// `ty` as C spells it: a standard scalar, a pointer to one, `void`, `char` or a tag `names`
-/// admits there, or a function pointer of such types; a typedef is its target, `char` excepted.
+/// admits there, or a function pointer of such types; a typedef is its target, `char` and the
+/// prelude's own excepted, which claim no type.
 pub(super) fn spellable(ty: &CType, names: &dyn Fn(&str, bool) -> bool) -> Option<CType> {
     match ty {
         CType::Void | CType::Bool | CType::Float(32 | 64) => Some(ty.clone()),
@@ -339,9 +340,7 @@ pub(super) fn spellable(ty: &CType, names: &dyn Fn(&str, bool) -> bool) -> Optio
             bits: 8 | 16 | 32 | 64 | 128,
             signedness: r2types::Signedness::Signed | r2types::Signedness::Unsigned,
         } => Some(ty.clone()),
-        CType::Typedef { name, .. } if name == "char" || r2types::is_width_only(ty) => {
-            Some(ty.clone())
-        }
+        CType::Typedef { name, .. } if name == "char" || ty.prelude().is_some() => Some(ty.clone()),
         CType::Typedef { ty, .. } => spellable(ty, names),
         CType::Pointer(pointee) => {
             Some(CType::Pointer(Box::new(pointee_spelling(pointee, names)?)))
@@ -385,7 +384,7 @@ fn pointee_spelling(ty: &CType, names: &dyn Fn(&str, bool) -> bool) -> Option<CT
         CType::Const(inner) => Some(CType::Const(Box::new(pointee_spelling(inner, names)?))),
         CType::Typedef {
             name, ty: inner, ..
-        } if name != "char" && !r2types::is_width_only(ty) => pointee_spelling(inner, names),
+        } if name != "char" && ty.prelude().is_none() => pointee_spelling(inner, names),
         ty => spellable(ty, names),
     }
 }
@@ -851,6 +850,19 @@ mod tests {
             spellable(&pointer(word.clone()), &names),
             Some(pointer(word))
         );
+    }
+
+    /// A callee's hole stays the hole its own header prints, and a value passed there is converted
+    /// to the hole's integer, so only an ignored slot is cast to the hole's typedef.
+    #[test]
+    fn a_hole_is_declared_as_its_header_prints_it() {
+        let class = r2source::convention::SlotClass::Integer;
+        let hole = r2types::unread_slot(class, 64).expect("a hole");
+        assert_eq!(spellable(&hole, &|_, _| false), Some(hole.clone()));
+        let passed = to_declared(CExpr::IntLit(1), &CType::u32(), &hole);
+        assert_eq!(passed, CExpr::IntLit(1));
+        let passed = to_declared(CExpr::StringLit(String::new()), &CType::u32(), &hole);
+        assert!(matches!(passed, CExpr::Cast { ty, .. } if ty == CType::u64()));
     }
 
     /// A variadic call to `logf(int64_t, ...)` passing `passed` words, `holes` its ignored slots.

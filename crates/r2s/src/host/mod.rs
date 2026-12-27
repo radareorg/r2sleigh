@@ -2209,6 +2209,7 @@ mod tests {
         let document = fixture_asked(0x1189, None);
         let verdict = serde_json::json!({
             "marked": 4,
+            "unproven_types": {"result": false, "parameters": [], "locals": 3, "members": 0},
             "arity": {
                 "parameters": 0,
                 "floor": {"at_least": 0, "causes": [{"HandedOn": {"Floor": 0x10f0}}]},

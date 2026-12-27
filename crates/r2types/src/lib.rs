@@ -64,8 +64,8 @@ pub use function_facts::{
 };
 pub use parameter_types::{ParameterType, ParameterTypes, PointerRefusal, SlotType};
 pub use printed::{
-    Declaration, PrintedType, is_width_only, unproven_parameter, unproven_pointer, unproven_result,
-    word_free,
+    Declaration, PrintedType, holds_unproven, is_width_only, unproven_parameter, unproven_pointer,
+    unproven_result, word_free,
 };
 
 pub use model::{Signedness, Type};

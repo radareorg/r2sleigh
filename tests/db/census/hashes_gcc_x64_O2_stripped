@@ -41,7 +41,7 @@ r2sleigh_result_u64 fcn_401000(void)
 {
     r2sleigh_unproven_u64 rax_1;
 
-    /* r2dec proof: 3 constructs are marked below; 22 source obligations: 8 rendered, 10 elided, 0 refused, 4 residual; 5 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); the parameters are a floor: at least 0 (a register past them reaches an indirect call); the result is unproven (Written): 2 unproven-return carried; source local count unknown */
+    /* r2dec proof: 3 constructs are marked below and 1 type is unproven (no declaration states 1 local); 22 source obligations: 8 rendered, 10 elided, 0 refused, 4 residual; 5 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); the parameters are a floor: at least 0 (a register past them reaches an indirect call); the result is unproven (Written): 2 unproven-return carried; source local count unknown */
     {
         rax_1 = r2sleigh_load_u64((void*)(uint64_t)0x403fe0U);
         if ((uint8_t)((uint64_t)rax_1 == (uint64_t)0U)) {
@@ -108,7 +108,7 @@ r2sleigh_unproven_u32 fcn_401050(void)
     r2sleigh_unproven_u64 rax_35;
     r2sleigh_unproven_u64 rax_38;
 
-    /* r2dec proof: no individual construct is marked; 320 source obligations: 233 rendered, 87 elided, 0 refused; 28 statements rendered; 13 callee prototypes supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 14 types are unproven (no declaration states the result, 13 locals); 320 source obligations: 233 rendered, 87 elided, 0 refused; 28 statements rendered; 13 callee prototypes supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
     {
         fcn_401580();
         rax_2 = (uint64_t)fcn_401330(0x402060, 61);
@@ -154,7 +154,7 @@ r2sleigh_result_u64 entry0(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r
 {
     r2sleigh_unproven_u64 tmp_401249_0_2;
 
-    /* r2dec proof: 5 constructs are marked below; 29 source obligations: 0 rendered, 6 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried; source local count unknown */
+    /* r2dec proof: 5 constructs are marked below and 2 types are unproven (no declaration states parameter 2, 1 local); 29 source obligations: 0 rendered, 6 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried; source local count unknown */
     {
         tmp_401249_0_2 = r2sleigh_residual_u64(1);
         r2sleigh_residual_void(2); /* r2dec gap: StoreNotSpelled at 0x401240:29 covering 1 op (render::values) */
@@ -194,7 +194,7 @@ r2sleigh_result_u32 fcn_401280(void)
 {
     r2sleigh_unproven_u64 rax_3;
 
-    /* r2dec proof: no individual construct is marked; 8 source obligations: 5 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried; source local count unknown */
+    /* r2dec proof: 1 type is unproven (no declaration states 1 local); 8 source obligations: 5 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried; source local count unknown */
     {
         rax_3 = 0x404018;
         {
@@ -219,7 +219,7 @@ r2sleigh_result_u64 entry_fini0(void)
     r2sleigh_unproven_u8 tmp_4012f4_0_1;
     r2sleigh_unproven_u64 rax_1;
 
-    /* r2dec proof: 1 construct is marked below; 26 source obligations: 12 rendered, 12 elided, 0 refused, 2 residual; 6 statements rendered; the parameters are a floor: at least 0 (a register past them reaches the call to 0x401280); the result is unproven (Written): 1 unproven-return carried, 1 unproven-return residual; source local count unknown */
+    /* r2dec proof: 1 construct is marked below and 2 types are unproven (no declaration states 2 locals); 26 source obligations: 12 rendered, 12 elided, 0 refused, 2 residual; 6 statements rendered; the parameters are a floor: at least 0 (a register past them reaches the call to 0x401280); the result is unproven (Written): 1 unproven-return carried, 1 unproven-return residual; source local count unknown */
     {
         tmp_4012f4_0_1 = r2sleigh_load_u8((void*)(uint64_t)0x404020U);
         if ((uint8_t)((uint8_t)tmp_4012f4_0_1 != (uint8_t)0U)) {
@@ -245,7 +245,7 @@ r2sleigh_result_u64 entry_init0(void)
 {
     r2sleigh_unproven_u64 rax_4;
 
-    /* r2dec proof: no individual construct is marked; 12 source obligations: 8 rendered, 4 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); the result is unproven (Written): 1 unproven-return carried; source local count unknown */
+    /* r2dec proof: 1 type is unproven (no declaration states 1 local); 12 source obligations: 8 rendered, 4 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); the result is unproven (Written): 1 unproven-return carried; source local count unknown */
     {
         {
             rax_4 = 0;
@@ -273,7 +273,7 @@ r2sleigh_unproven_u32 fcn_401330(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u8 tmp_401348_0_1;
     r2sleigh_unproven_u32 tmp_lane_401351_3_0_1;
 
-    /* r2dec proof: no individual construct is marked; 40 source obligations: 32 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 8 types are unproven (no declaration states the result, parameters 0 1, 5 locals); 40 source obligations: 32 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return (uint32_t)0x811c9dc5U;
@@ -310,7 +310,7 @@ r2sleigh_unproven_u64 fcn_401370(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u8 tmp_401390_0_1;
 
-    /* r2dec proof: no individual construct is marked; 32 source obligations: 28 rendered, 4 elided, 0 refused; 10 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 7 types are unproven (no declaration states the result, parameters 0 1, 4 locals); 32 source obligations: 28 rendered, 4 elided, 0 refused; 10 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             rax_2 = (uint64_t)0xcbf29ce484222325U;
@@ -347,7 +347,7 @@ r2sleigh_unproven_u32 fcn_4013b0(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u8 tmp_4013d3_8_1;
     r2sleigh_unproven_u32 tmp_lane_4013d7_6_0_1;
 
-    /* r2dec proof: no individual construct is marked; 41 source obligations: 33 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 8 types are unproven (no declaration states the result, parameters 0 1, 5 locals); 41 source obligations: 33 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return 0x1505;
@@ -385,7 +385,7 @@ r2sleigh_unproven_u32 fcn_4013f0(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u8 tmp_401406_0_1;
     r2sleigh_unproven_u32 tmp_lane_40140d_6_0_1;
 
-    /* r2dec proof: no individual construct is marked; 40 source obligations: 32 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 8 types are unproven (no declaration states the result, parameters 0 1, 5 locals); 40 source obligations: 32 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return 0;
@@ -427,7 +427,7 @@ r2sleigh_unproven_u32 fcn_401420(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u64 rax_4;
     r2sleigh_unproven_u32 tmp_lane_401478_5_0_1;
 
-    /* r2dec proof: no individual construct is marked; 65 source obligations: 57 rendered, 8 elided, 0 refused; 16 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 12 types are unproven (no declaration states the result, parameters 0 1, 9 locals); 65 source obligations: 57 rendered, 8 elided, 0 refused; 16 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return 1;
@@ -476,7 +476,7 @@ r2sleigh_unproven_u32 fcn_4014a0(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u64 rax_8;
     r2sleigh_unproven_u32 tmp_lane_401517_5_0_1;
 
-    /* r2dec proof: no individual construct is marked; 72 source obligations: 65 rendered, 7 elided, 0 refused; 18 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 14 types are unproven (no declaration states the result, parameters 0 1, 11 locals); 72 source obligations: 65 rendered, 7 elided, 0 refused; 18 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return (uint32_t)0xffffffffU;
@@ -523,7 +523,7 @@ r2sleigh_unproven_u32 fcn_401530(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u32 tmp_lane_401566_2_2_1;
     r2sleigh_unproven_u32 tmp_lane_401568_5_0_1;
 
-    /* r2dec proof: no individual construct is marked; 60 source obligations: 52 rendered, 8 elided, 0 refused; 16 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 10 types are unproven (no declaration states the result, parameters 0 1, 7 locals); 60 source obligations: 52 rendered, 8 elided, 0 refused; 16 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return 0;
@@ -654,7 +654,7 @@ r2sleigh_result_u64 fcn_401580(void)
     r2sleigh_unproven_u128 xmm0_42;
     r2sleigh_unproven_u32 tmp_lane_401618_5_0_1;
 
-    /* r2dec proof: 1 construct is marked below; 168 source obligations: 161 rendered, 5 elided, 0 refused, 2 residual; 100 statements rendered; no call reads the result (assuming closed-world); the result is unproven (Unread): 0 unproven-return carried, 1 unproven-return residual; source local count unknown */
+    /* r2dec proof: 1 construct is marked below and 92 types are unproven (no declaration states 92 locals); 168 source obligations: 161 rendered, 5 elided, 0 refused, 2 residual; 100 statements rendered; no call reads the result (assuming closed-world); the result is unproven (Unread): 0 unproven-return carried, 1 unproven-return residual; source local count unknown */
     {
         xmm3_1 = r2sleigh_load_u128((void*)(uint64_t)0x4022b0U);
         xmm5_1 = r2sleigh_load_u128((void*)(uint64_t)0x4022c0U);
@@ -781,7 +781,7 @@ r2sleigh_unproven_u32 fcn_401630(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u32 tmp_401657_10_1;
     r2sleigh_unproven_u32 tmp_lane_401657_5_1_1;
 
-    /* r2dec proof: no individual construct is marked; 48 source obligations: 40 rendered, 8 elided, 0 refused; 12 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 9 types are unproven (no declaration states the result, parameters 0 1, 6 locals); 48 source obligations: 40 rendered, 8 elided, 0 refused; 12 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return 0;
@@ -834,7 +834,7 @@ r2sleigh_unproven_u32 fcn_401680(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u32 tmp_lane_401708_3_0_1;
     r2sleigh_unproven_u32 tmp_lane_401715_3_0_1;
 
-    /* r2dec proof: no individual construct is marked; 121 source obligations: 116 rendered, 5 elided, 0 refused; 37 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 23 types are unproven (no declaration states the result, parameters 0 1 2, 19 locals); 121 source obligations: 116 rendered, 5 elided, 0 refused; 37 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         rcx_1 = (uint64_t)(uint32_t)arg2;
         rax_2 = (uint64_t)((uint64_t)arg1 >> (uint64_t)(uint32_t)2U);
@@ -937,7 +937,7 @@ r2sleigh_unproven_u32 fcn_401750(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u32 tmp_lane_401884_3_0_1;
     r2sleigh_unproven_u32 tmp_lane_401891_3_0_1;
 
-    /* r2dec proof: no individual construct is marked; 227 source obligations: 220 rendered, 7 elided, 0 refused; 50 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (ClassConflict); source local count unknown */
+    /* r2dec proof: 35 types are unproven (no declaration states the result, parameters 0 1 2, 31 locals); 227 source obligations: 220 rendered, 7 elided, 0 refused; 50 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (ClassConflict); source local count unknown */
     {
         rdx_1 = (uint64_t)(uint32_t)arg2;
         rsi_1 = (uint64_t)((uint64_t)arg1 + (uint64_t)arg0);
@@ -1103,7 +1103,7 @@ r2sleigh_unproven_u64 fcn_4018b0(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u64 rax_36;
     r2sleigh_unproven_u64 rdx_27;
 
-    /* r2dec proof: no individual construct is marked; 323 source obligations: 312 rendered, 11 elided, 0 refused; 110 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 85 types are unproven (no declaration states the result, parameters 0 1 2 3, 80 locals); 323 source obligations: 312 rendered, 11 elided, 0 refused; 110 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         rax_2 = (uint64_t)((uint64_t)arg2 ^ (uint64_t)0x736f6d6570736575U);
         rdx_1 = (uint64_t)((uint64_t)arg2 ^ (uint64_t)0x6c7967656e657261U);
@@ -1266,7 +1266,7 @@ r2sleigh_unproven_u32 fcn_401b10(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u8 tmp_401b29_8_1;
     r2sleigh_unproven_u32 tmp_lane_401b29_2_0_1;
 
-    /* r2dec proof: no individual construct is marked; 42 source obligations: 34 rendered, 8 elided, 0 refused; 12 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 9 types are unproven (no declaration states the result, parameters 0 1, 6 locals); 42 source obligations: 34 rendered, 8 elided, 0 refused; 12 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return 0;
@@ -1311,7 +1311,7 @@ r2sleigh_unproven_u64 fcn_401b50(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u64 r9_3;
     r2sleigh_unproven_u64 rax_4;
 
-    /* r2dec proof: no individual construct is marked; 57 source obligations: 41 rendered, 16 elided, 0 refused; 7 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (PointeeWidths); source local count unknown */
+    /* r2dec proof: 9 types are unproven (no declaration states the result, parameters 0 1, 6 locals); 57 source obligations: 41 rendered, 16 elided, 0 refused; 7 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (PointeeWidths); source local count unknown */
     {
         rax_1 = fcn_401370(arg0, arg1);
         rax_2 = (uint64_t)fcn_4013b0(arg0, arg1);

@@ -149,6 +149,16 @@ pub fn is_width_only(ty: &CTypeLike) -> bool {
     matches!(ty.prelude(), Some(PreludeTypedef::UnprovenParameter))
 }
 
+/// Whether `ty` prints, behind any pointer, array or qualifier, the typedef no declaration types.
+pub fn holds_unproven(ty: &CTypeLike) -> bool {
+    match ty {
+        CTypeLike::Pointer(inner) | CTypeLike::Array(inner, _) | CTypeLike::Const(inner) => {
+            holds_unproven(inner)
+        }
+        ty => is_width_only(ty),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +208,20 @@ mod tests {
             of_body(&CTypeLike::i32(), Some("a")),
             unproven_parameter(32)
         );
+    }
+
+    /// A subject is unproven through any pointer, array or qualifier, and never by a declared type.
+    #[test]
+    fn an_unproven_pointee_or_element_leaves_its_subject_unproven() {
+        let array = CTypeLike::Array(Box::new(unproven_parameter(32)), Some(4));
+        let constant = CTypeLike::Const(Box::new(unproven_parameter(8)));
+        for unproven in [unproven_pointer(), array, CTypeLike::ptr(constant)] {
+            assert!(holds_unproven(&unproven), "{unproven:?}");
+        }
+        let tag = CTypeLike::ptr(CTypeLike::Struct("a".to_owned()));
+        for stated in [tag, unproven_result(64), CTypeLike::uint(64)] {
+            assert!(!holds_unproven(&stated), "{stated:?}");
+        }
     }
 
     /// Only the unproven carrier states a width and no type; a named integer states one (D265).

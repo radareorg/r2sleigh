@@ -2424,11 +2424,11 @@ impl<'a> Values<'a> {
         let mut stmts = Vec::with_capacity(3);
         if read.iter().any(|(named, _)| named.is_some()) {
             let bits = class.width_bits();
-            let ty = terms::c_type(class)?;
+            let ty = r2types::PrintedType::undeclared(&terms::c_type(class)?).into_ty();
             let at = self.graph.instruction_for_inst(inst)?;
             let pair = (self.symbols.borrow_mut()).declare(
                 format!("pair_{at:x}"),
-                ty.clone(),
+                terms::word_free(&ty).clone(),
                 SymbolRole::Carrier,
             );
             let half = MachineType::Integer {

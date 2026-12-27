@@ -433,5 +433,5 @@ fn a_kept_check_leaves_no_result() {
     let text = rendered(program);
     assert_kept(&text);
     assert!(text.contains("void f("), "{text}");
-    assert!(!proof(&text).contains("unproven"), "{text}");
+    assert!(!proof(&text).contains("result is unproven"), "{text}");
 }

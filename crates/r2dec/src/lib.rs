@@ -30,7 +30,7 @@ pub use crate::codegen::{
 pub use crate::ledger::{EffectObligationAudit, EffectObligationDisposition};
 pub use crate::render::proof::{
     Arity, Disputed, Owed, OwedCause, ProofClauses, ResultState, ResultVerdict, UnassignedCause,
-    UnassignedRead, UnsolvedRanges,
+    UnassignedRead, UnprovenTypes, UnsolvedRanges,
 };
 pub use crate::render::rendered_name_of;
 pub use ast::{BinaryOp, CExpr, CFunction, CStmt, CType, UnaryOp};

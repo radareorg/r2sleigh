@@ -24,7 +24,7 @@ r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r
 {
     r2sleigh_unproven_u64 tmp_10014b5_0_2;
 
-    /* r2dec proof: 5 constructs are marked below; 28 source obligations: 0 rendered, 5 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried; source local count unknown */
+    /* r2dec proof: 5 constructs are marked below and 2 types are unproven (no declaration states parameter 2, 1 local); 28 source obligations: 0 rendered, 5 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried; source local count unknown */
     {
         tmp_10014b5_0_2 = r2sleigh_residual_u64(1);
         r2sleigh_residual_void(2); /* r2dec gap: StoreNotSpelled at 0x10014b0:29 covering 1 op (render::values) */
@@ -89,7 +89,7 @@ int32_t main(int32_t argc, char** argv)
     double tmp_1001525_1b_1;
     r2sleigh_unproven_u64 tmp_1001525_13_2;
 
-    /* r2dec proof: 1 construct is marked below; 30 source obligations: 19 rendered, 9 elided, 0 refused, 2 residual; 6 statements rendered; 1 callee prototype supplied by the source; source local count unknown */
+    /* r2dec proof: 1 construct is marked below and 4 types are unproven (no declaration states 4 locals); 30 source obligations: 19 rendered, 9 elided, 0 refused, 2 residual; 6 statements rendered; 1 callee prototype supplied by the source; source local count unknown */
     {
         xmm0_2 = (__uint128_t)r2sleigh_float_to_bits_64(swap_call((double)(int32_t)argc, r2sleigh_float_from_bits_64((uint64_t)0x4000000000000000U)));
         tmp_lane_1001525_2_0_1 = (uint64_t)xmm0_2;

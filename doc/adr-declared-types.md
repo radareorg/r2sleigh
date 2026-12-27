@@ -24,11 +24,13 @@ or a record of equal standing (a cited library row for the library function itse
   not even make it a pointer. It is a pointer where the function, or a callee's own body, accesses memory through it.
 - Open decision: a pointer the code loads through is `r2sleigh_unproven_u8*` even where the source declared `T**`, and
   D883 marks that spelling only at depth one. So sbase-sed `stol`'s `char **end` is graded silent; the base had it
-  right from `strtol`'s slot, which the rule above withdraws.
-- A record belongs to one base pointer. A merge or a select joins no record.
+  right from `strtol`'s slot, which the rule above withdraws. Slice 1 is graded silent this way on 1,009 facts of
+  the 192 cells (987 parameters, 22 members); all but `stol`'s two were silent at the base already.
+- A record belongs to one base pointer. A merge or a select joins no record. Not yet: until slice 3 the solve's
+  record classes still join there, so a parameter can print a member that only another base is read at.
 - A record tag claims that these offsets were accessed through this pointer, and nothing more.
 
-A float is the one type a machine class still prints. C has no spelling for "a value in a float register of
+Open decision: a float is the one type a machine class still prints. C has no spelling for "a value in a float register of
 unknown type", and an integer carrier there would move the value to an integer register at every call. It is a
 class and not a sign. 103 of 21,804 graded parameters in the measurement below print `double` wrongly.
 
@@ -92,6 +94,14 @@ A binary with debug information keeps its declared types.
 
 So a machine operation has no way to a definite sign or a scalar pointee. `crates/r2s/tests/declared_types.rs` checks
 the same rule on every subject r2s prints for the fixtures, stripped and with their DWARF.
+
+## What the text says of an unproven type
+
+- The proof line's first clause names the function's own subjects no declaration types: "5 types are unproven (no
+  declaration states parameters 0 1, 3 locals)". `pddj` carries the same value as `verdict.unproven_types`.
+- `verdict.marked` stays the count of residuals, which trap; an unproven type does not.
+- Each unproven typedef in the prelude carries the reason as its comment.
+- A result spelled `r2sleigh_result_uN` is not in the clause: the line's own result clause names its cause.
 
 ## Slices
 

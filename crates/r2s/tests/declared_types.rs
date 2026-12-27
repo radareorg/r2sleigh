@@ -96,7 +96,59 @@ fn no_machine_operation_prints_a_sign_or_a_pointee() {
     }
 }
 
-/// The same functions with their DWARF print what it declares: a signed and an unsigned scalar, a
+/// A call returning in two registers is held in one local of both, which states no class either.
+#[test]
+fn the_local_holding_a_returned_pair_claims_no_type() {
+    let text = every_function("../coverage/pinned/shapes_gcc_x64_O0");
+    let pairs: Vec<_> = (text.lines())
+        .filter(|line| subject(line) == Some("local") && line.contains(" pair_"))
+        .collect();
+    assert!(!pairs.is_empty(), "no call returns a pair");
+    for line in pairs {
+        assert!(!claims(line), "a pair claims a type: {line}");
+    }
+}
+
+/// The proof line names each formal printed unproven and why, and none a declaration types.
+#[test]
+fn the_proof_line_names_each_unproven_parameter() {
+    for build in BUILDS {
+        for declared in ["", "g"] {
+            let text = every_function(&format!("declared_types_gcc_{build}{declared}"));
+            let (mut formals, mut named) = (Vec::new(), 0);
+            for line in text.lines() {
+                if subject(line) == Some("header") || line.ends_with(')') && !line.starts_with(' ')
+                {
+                    let list = line.split_once('(').expect("a header").1.split(", ");
+                    formals = (list.enumerate())
+                        .filter(|(_, formal)| formal.contains("r2sleigh_unproven_"))
+                        .map(|(index, _)| index.to_string())
+                        .collect();
+                }
+                let Some((_, proof)) = line.split_once("r2dec proof: ") else {
+                    continue;
+                };
+                let lead = proof.split(';').next().unwrap_or_default();
+                let noun = match formals.len() {
+                    0 => {
+                        assert!(!lead.contains("parameter"), "{build}{declared}: {line}");
+                        continue;
+                    }
+                    1 => "parameter",
+                    _ => "parameters",
+                };
+                let expected = format!("{noun} {}", formals.join(" "));
+                assert!(lead.contains(&expected), "{build}{declared}: {line}");
+                assert!(lead.contains("no declaration states"), "{line}");
+                named += 1;
+            }
+            assert!(!declared.is_empty() || named > 100, "{build}: {named}");
+        }
+    }
+}
+
+/// A guard against losing a declaration: the same functions with their DWARF print what it declares,
+/// as before D884: a signed and an unsigned scalar, a
 /// pointee, a qualified pointee, a record's members and a result.
 #[test]
 fn a_declaration_prints_its_sign_and_its_pointee() {

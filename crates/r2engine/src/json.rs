@@ -62,6 +62,9 @@ pub struct RenderedFunctionJson {
 pub struct VerdictJson {
     /// The constructs the body marks as residuals.
     marked: usize,
+    /// The function's own subjects printed unproven because no declaration types them (D884).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unproven_types: Option<UnprovenTypesJson>,
     arity: ArityJson,
     result: ResultJson,
     /// The data objects whose type was refused.
@@ -76,6 +79,15 @@ pub struct VerdictJson {
     /// Whether some local in `variables` is not one the source declares, so their number is not
     /// the source's (D886).
     source_local_count_unknown: bool,
+}
+
+/// `r2dec::UnprovenTypes`: the result, the parameters by index, the locals and members by count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct UnprovenTypesJson {
+    result: bool,
+    parameters: Vec<usize>,
+    locals: usize,
+    members: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -144,6 +156,14 @@ impl VerdictJson {
     pub(crate) fn of(clauses: &r2dec::ProofClauses) -> Self {
         Self {
             marked: clauses.marked(),
+            unproven_types: Some(clauses.unproven_types())
+                .filter(|types| types.count() > 0)
+                .map(|types| UnprovenTypesJson {
+                    result: types.result,
+                    parameters: types.parameters.clone(),
+                    locals: types.locals,
+                    members: types.members,
+                }),
             arity: ArityJson::of(clauses.arity()),
             result: ResultJson::of(clauses.result()),
             refused_types: clauses.refused_object_types().to_vec(),
