@@ -98,8 +98,9 @@ the same rule on every subject r2s prints for the fixtures, stripped and with th
 
 ## What the text says of an unproven type
 
-- The proof line's first clause names the function's own subjects no declaration types: "5 types are unproven (no
-  declaration states parameters 0 1, 3 locals)". `pddj` carries the same value as `verdict.unproven_types`.
+- The proof line's first clause names what no declaration states: "no declaration states the types of parameters 0 1
+  and 3 locals, nor how many locals the source has". The count of locals is D886's ([DWARF truth](adr-dwarf-truth.md),
+  "A local's origin"). `pddj` carries the types as `verdict.unproven_types`.
 - `verdict.marked` stays the count of residuals, which trap; an unproven type does not.
 - Each unproven typedef in the prelude carries the reason as its comment.
 - A result spelled `r2sleigh_result_uN` is not in the clause: the line's own result clause names its cause.

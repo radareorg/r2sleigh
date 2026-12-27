@@ -26,7 +26,7 @@ fn the_staged_pipeline_renders_a_leaf_function_s_values() {
     assert!(!text.contains("r2dec gap"), "{text}");
     // The proof line every rendering opens with, from the obligation ledger the staged pipeline closes.
     assert!(
-        text.contains("proof: 2 types are unproven (no declaration states parameter 0, 1 local);")
+        text.contains("proof: no declaration states the types of parameter 0 and 1 local, nor how many locals the source has;")
             && text.contains("13 source obligations: 10 rendered, 3 elided, 0 refused;"),
         "{text}"
     );

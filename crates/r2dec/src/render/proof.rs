@@ -219,21 +219,24 @@ fn counted(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
-/// What the text marks: its residuals, and the types no declaration states.
-fn marked(residuals: usize, types: &UnprovenTypes) -> String {
-    let verb = |n: usize| if n == 1 { "is" } else { "are" };
+/// What the text leaves open, as one statement: its residuals, then the types and the local count
+/// no declaration states (D884, D886).
+fn marked(residuals: usize, types: &UnprovenTypes, local_count_unknown: bool) -> String {
     let constructs = (residuals > 0).then(|| {
-        let subject = counted(residuals, "construct");
-        format!("{subject} {} marked below", verb(residuals))
+        let verb = if residuals == 1 { "is" } else { "are" };
+        format!("{} {verb} marked below", counted(residuals, "construct"))
     });
-    let unproven = types.spelled().map(|subjects| {
-        let (types, verb) = (counted(types.count(), "type"), verb(types.count()));
-        format!("{types} {verb} unproven (no declaration states {subjects})")
-    });
-    let clauses: Vec<_> = constructs.into_iter().chain(unproven).collect();
-    match clauses.is_empty() {
-        true => "no individual construct is marked".to_owned(),
-        false => clauses.join(" and "),
+    let count = "how many locals the source has";
+    let undeclared = match (types.spelled(), local_count_unknown) {
+        (None, false) => None,
+        (None, true) => Some(format!("no declaration states {count}")),
+        (Some(types), false) => Some(format!("no declaration states the {types}")),
+        (Some(types), true) => Some(format!("no declaration states the {types}, nor {count}")),
+    };
+    match (constructs, undeclared) {
+        (None, None) => "no individual construct is marked".to_owned(),
+        (Some(only), None) | (None, Some(only)) => only,
+        (Some(constructs), Some(undeclared)) => format!("{constructs}, and {undeclared}"),
     }
 }
 
@@ -253,7 +256,11 @@ pub(crate) fn note_unproven_constructs(
     let detail = if rendered_nothing {
         "rendering produced no statements".to_string()
     } else {
-        marked(clauses.marked, &clauses.unproven_types)
+        marked(
+            clauses.marked,
+            &clauses.unproven_types,
+            clauses.source_local_count_unknown,
+        )
     };
     let mut detail = match ledger.map(|ledger| (ledger, ledger.close())) {
         Some((ledger, closure)) if closure.total > 0 => {
@@ -325,9 +332,6 @@ pub(crate) fn note_unproven_constructs(
             &mut detail,
             "; {radare2_local_names} {noun} supplied by the source"
         );
-    }
-    if clauses.source_local_count_unknown {
-        detail.push_str("; source local count unknown");
     }
     let text = escape_comment_text(&format!("r2dec proof: {detail}"));
     func.proof = Some(text);
@@ -818,7 +822,7 @@ impl UnprovenTypes {
         self.result as usize + self.parameters.len() + self.locals + self.members
     }
 
-    /// The subjects named, in the order the text prints them; none where every type is stated.
+    /// `types of parameter 0 and 3 locals`, in the order the text prints them; none where all are stated.
     fn spelled(&self) -> Option<String> {
         let some = |n: usize, noun: &str| (n > 0).then(|| counted(n, noun));
         let indexes: Vec<_> = self.parameters.iter().map(usize::to_string).collect();
@@ -833,8 +837,13 @@ impl UnprovenTypes {
             parameters,
             some(self.locals, "local"),
         ];
-        let subjects: Vec<_> = subjects.into_iter().flatten().collect();
-        (!subjects.is_empty()).then(|| subjects.join(", "))
+        let mut subjects: Vec<_> = subjects.into_iter().flatten().collect();
+        let last = subjects.pop()?;
+        let noun = if self.count() == 1 { "type" } else { "types" };
+        Some(match subjects.is_empty() {
+            true => format!("{noun} of {last}"),
+            false => format!("{noun} of {} and {last}", subjects.join(", ")),
+        })
     }
 }
 
@@ -1023,22 +1032,44 @@ fn count_body_statements(stmts: &[CStmt]) -> usize {
 mod tests {
     use super::*;
 
-    /// The lead clause counts each mark and names the subjects no declaration types.
+    /// The lead clause counts the residuals and names what no declaration states.
     #[test]
     fn the_lead_clause_names_what_is_unproven() {
         let none = UnprovenTypes::default();
-        assert_eq!(marked(0, &none), "no individual construct is marked");
-        assert_eq!(marked(2, &none), "2 constructs are marked below");
-        let types = UnprovenTypes {
-            result: true,
-            parameters: vec![0, 2],
-            locals: 1,
-            members: 0,
+        assert_eq!(marked(0, &none, false), "no individual construct is marked");
+        assert_eq!(marked(2, &none, false), "2 constructs are marked below");
+        let count = "no declaration states how many locals the source has";
+        assert_eq!(marked(0, &none, true), count);
+        let both = format!("1 construct is marked below, and {count}");
+        assert_eq!(marked(1, &none, true), both);
+        let types = |result, parameters, locals, members| UnprovenTypes {
+            result,
+            parameters,
+            locals,
+            members,
         };
+        let stated = |types: UnprovenTypes| marked(0, &types, false);
+        let cases = [
+            (types(true, vec![], 0, 0), "type of the result"),
+            (types(false, vec![1], 0, 0), "type of parameter 1"),
+            (types(false, vec![], 1, 0), "type of 1 local"),
+            (types(false, vec![], 0, 1), "type of 1 member"),
+            (types(false, vec![], 2, 0), "types of 2 locals"),
+            (
+                types(false, vec![0], 1, 0),
+                "types of parameter 0 and 1 local",
+            ),
+        ];
+        for (types, spelled) in cases {
+            assert_eq!(
+                stated(types),
+                format!("no declaration states the {spelled}")
+            );
+        }
         assert_eq!(
-            marked(1, &types),
-            "1 construct is marked below and 4 types are unproven \
-             (no declaration states the result, parameters 0 2, 1 local)"
+            marked(2, &types(true, vec![0, 2], 1, 3), true),
+            "2 constructs are marked below, and no declaration states the types of 3 members, \
+             the result, parameters 0 2 and 1 local, nor how many locals the source has"
         );
     }
     use r2ssa::ValueId;

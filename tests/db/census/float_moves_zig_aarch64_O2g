@@ -24,7 +24,7 @@ CMDS=aa; pdd @ 0x010104b0
 EXPECT=<<EOF
 r2sleigh_result_u64 _start(r2sleigh_unproven_u64 arg0)
 {
-    /* r2dec proof: 2 constructs are marked below and 1 type is unproven (no declaration states parameter 0); 22 source obligations: 0 rendered, 3 elided, 0 refused, 19 residual; 0 statements rendered; 1 callee prototype supplied by the source; the parameters are a floor: at least 1 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
+    /* r2dec proof: 2 constructs are marked below, and no declaration states the type of parameter 0; 22 source obligations: 0 rendered, 3 elided, 0 refused, 19 residual; 0 statements rendered; 1 callee prototype supplied by the source; the parameters are a floor: at least 1 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
     {
         r2sleigh_residual_void(1); /* r2dec gap: CallNotRendered at 0x10104b0:24 covering 1 op (render::values): call to __libc_start_main: an argument has no C spelling */
         r2sleigh_residual_void(2); /* r2dec gap: TransferNotFollowed at 0x10104b0 (render::control) */
@@ -110,7 +110,7 @@ int32_t main(int32_t argc, char** argv)
     struct r2sleigh_bits_256 z0_5;
     r2sleigh_unproven_u64 tmp_lane_1010514_0_0_1;
 
-    /* r2dec proof: 1 construct is marked below and 1 type is unproven (no declaration states 1 local); 15 source obligations: 10 rendered, 3 elided, 0 refused, 2 residual; 3 statements rendered; 1 callee prototype supplied by the source; source local count unknown */
+    /* r2dec proof: 1 construct is marked below, and no declaration states the type of 1 local, nor how many locals the source has; 15 source obligations: 10 rendered, 3 elided, 0 refused, 2 residual; 3 statements rendered; 1 callee prototype supplied by the source */
     {
         z0_5 = r2sleigh_bits_zero_extend_64_256((uint64_t)r2sleigh_float_to_bits_64(swap_call((double)(int32_t)argc, r2sleigh_float_from_bits_64((uint64_t)0x4000000000000000U))));
         tmp_lane_1010514_0_0_1 = r2sleigh_bits_extract_256_64(z0_5, 0U);

@@ -59,7 +59,7 @@ r2sleigh_result_u64 _init(void)
 {
     r2sleigh_unproven_u64 rax_1;
 
-    /* r2dec proof: 3 constructs are marked below and 1 type is unproven (no declaration states 1 local); 22 source obligations: 8 rendered, 10 elided, 0 refused, 4 residual; 5 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); the parameters are a floor: at least 0 (a register past them reaches an indirect call); the result is unproven (Written): 2 unproven-return carried; source local count unknown */
+    /* r2dec proof: 3 constructs are marked below, and no declaration states the type of 1 local, nor how many locals the source has; 22 source obligations: 8 rendered, 10 elided, 0 refused, 4 residual; 5 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); the parameters are a floor: at least 0 (a register past them reaches an indirect call); the result is unproven (Written): 2 unproven-return carried */
     {
         rax_1 = r2sleigh_load_u64((void*)(uint64_t)0x404fe0U);
         if ((uint8_t)((uint64_t)rax_1 == (uint64_t)0U)) {
@@ -122,7 +122,7 @@ r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r
 {
     r2sleigh_unproven_u64 tmp_401099_0_2;
 
-    /* r2dec proof: 5 constructs are marked below and 2 types are unproven (no declaration states parameter 2, 1 local); 29 source obligations: 0 rendered, 6 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried; source local count unknown */
+    /* r2dec proof: 5 constructs are marked below, and no declaration states the types of parameter 2 and 1 local, nor how many locals the source has; 29 source obligations: 0 rendered, 6 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
     {
         tmp_401099_0_2 = r2sleigh_residual_u64(1);
         r2sleigh_residual_void(2); /* r2dec gap: StoreNotSpelled at 0x401090:29 covering 1 op (render::values) */
@@ -162,7 +162,7 @@ r2sleigh_result_u32 deregister_tm_clones(void)
 {
     r2sleigh_unproven_u64 rax_3;
 
-    /* r2dec proof: 1 type is unproven (no declaration states 1 local); 8 source obligations: 5 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried; source local count unknown */
+    /* r2dec proof: no declaration states the type of 1 local, nor how many locals the source has; 8 source obligations: 5 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried */
     {
         rax_3 = 0x405028;
         {
@@ -184,7 +184,7 @@ r2sleigh_result_u64 register_tm_clones(void)
 {
     r2sleigh_unproven_u64 rax_4;
 
-    /* r2dec proof: 1 type is unproven (no declaration states 1 local); 10 source obligations: 7 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the integer result register (assuming closed-world); the result is unproven (Written): 1 unproven-return carried; source local count unknown */
+    /* r2dec proof: no declaration states the type of 1 local, nor how many locals the source has; 10 source obligations: 7 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the integer result register (assuming closed-world); the result is unproven (Written): 1 unproven-return carried */
     {
         rax_4 = 0;
         {
@@ -210,7 +210,7 @@ r2sleigh_result_u64 __do_global_dtors_aux(void)
     r2sleigh_unproven_u8 tmp_401144_0_1;
     r2sleigh_unproven_u64 rax_1;
 
-    /* r2dec proof: 1 construct is marked below and 2 types are unproven (no declaration states 2 locals); 26 source obligations: 12 rendered, 12 elided, 0 refused, 2 residual; 6 statements rendered; 1 data object type refused; the parameters are a floor: at least 0 (a register past them reaches the call to 0x4010d0); the result is unproven (Written): 1 unproven-return carried, 1 unproven-return residual; source local count unknown */
+    /* r2dec proof: 1 construct is marked below, and no declaration states the types of 2 locals, nor how many locals the source has; 26 source obligations: 12 rendered, 12 elided, 0 refused, 2 residual; 6 statements rendered; 1 data object type refused; the parameters are a floor: at least 0 (a register past them reaches the call to 0x4010d0); the result is unproven (Written): 1 unproven-return carried, 1 unproven-return residual */
     {
         tmp_401144_0_1 = r2sleigh_load_u8((void*)&__TMC_END__);
         if ((uint8_t)((uint8_t)tmp_401144_0_1 != (uint8_t)0U)) {
@@ -295,7 +295,7 @@ r2sleigh_unproven_u64 shape_variadic(r2sleigh_unproven_u64 arg0, r2sleigh_unprov
     r2sleigh_unproven_u64 tmp_4013b7_8_1;
     _Alignas(16) r2sleigh_unproven_u8 frame[264];
 
-    /* r2dec proof: 2 constructs are marked below and 41 types are unproven (no declaration states the result, parameters 0 1, 38 locals); 256 source obligations: 151 rendered, 65 elided, 0 refused, 37 assumed (frame extent unproven), 3 residual; 54 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 5 callee prototypes supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 2 constructs are marked below, and no declaration states the types of the result, parameters 0 1 and 38 locals, nor how many locals the source has; 256 source obligations: 151 rendered, 65 elided, 0 refused, 37 assumed (frame extent unproven), 3 residual; 54 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 5 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 40U), (uint64_t)arg0); /* r2dec assumed: frame extent (escaped address) */
         r2sleigh_store_u64((void*)(uint64_t)(frame + 32U), (uint64_t)arg1); /* r2dec assumed: frame extent (escaped address) */
@@ -386,7 +386,7 @@ r2sleigh_unproven_u64 vfold(r2sleigh_unproven_u32 arg0, ...)
     r2sleigh_unproven_u32 tmp_4014e0_8_1;
     _Alignas(16) r2sleigh_unproven_u8 frame[264];
 
-    /* r2dec proof: 17 constructs are marked below and 19 types are unproven (no declaration states the result, parameter 0, 17 locals); 137 source obligations: 52 rendered, 44 elided, 0 refused, 21 assumed (frame extent unproven), 20 residual; 49 statements rendered; 9 held from entry, read as residuals (FS_OFFSET_0, XMM0_0, XMM1_0, XMM2_0, XMM3_0, XMM4_0, XMM5_0, XMM6_0, XMM7_0); 6 variadic tail registers, read as residuals (R8_0, R9_0, RAX_0, RCX_0, RDX_0, RSI_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 17 constructs are marked below, and no declaration states the types of the result, parameter 0 and 17 locals, nor how many locals the source has; 137 source obligations: 52 rendered, 44 elided, 0 refused, 21 assumed (frame extent unproven), 20 residual; 49 statements rendered; 9 held from entry, read as residuals (FS_OFFSET_0, XMM0_0, XMM1_0, XMM2_0, XMM3_0, XMM4_0, XMM5_0, XMM6_0, XMM7_0); 6 variadic tail registers, read as residuals (R8_0, R9_0, RAX_0, RCX_0, RDX_0, RSI_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u32((void*)(uint64_t)(frame + 28U), (uint32_t)arg0); /* r2dec assumed: frame extent (escaped address) */
         r2sleigh_store_u64((void*)((uint64_t)(frame + 80U) + (uint64_t)8U), (uint64_t)r2sleigh_residual_u64(1));
@@ -496,7 +496,7 @@ r2sleigh_unproven_u64 shape_variadic_local(r2sleigh_unproven_u64 arg0, r2sleigh_
     r2sleigh_unproven_u64 rax_34;
     _Alignas(16) r2sleigh_unproven_u8 frame[72];
 
-    /* r2dec proof: 30 types are unproven (no declaration states the result, parameters 0 1, 27 locals); 132 source obligations: 94 rendered, 38 elided, 0 refused; 29 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 27 locals, nor how many locals the source has; 132 source obligations: 94 rendered, 38 elided, 0 refused; 29 statements rendered; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
@@ -541,7 +541,7 @@ CMDS=aa; pdd @ 0x00401633
 EXPECT=<<EOF
 r2sleigh_unproven_u64 shape_step(r2sleigh_unproven_u64 arg0)
 {
-    /* r2dec proof: 2 types are unproven (no declaration states the result, parameter 0); 13 source obligations: 6 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no declaration states the types of the result and parameter 0; 13 source obligations: 6 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
         return (uint64_t)((uint64_t)((uint64_t)arg0 * (uint64_t)0x5851f42d4c957f2dU) + (uint64_t)0x14057b7ef767814fU);
     }
@@ -558,7 +558,7 @@ CMDS=aa; pdd @ 0x00401660
 EXPECT=<<EOF
 r2sleigh_result_u64 shape_stash(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u64 arg1)
 {
-    /* r2dec proof: 2 types are unproven (no declaration states parameters 0 1); 12 source obligations: 4 rendered, 8 elided, 0 refused; 2 statements rendered; no call reads the result (assuming closed-world); the result's second register is open: no call read decides it; the result is unproven (Unread): 1 unproven-return carried */
+    /* r2dec proof: no declaration states the types of parameters 0 1; 12 source obligations: 4 rendered, 8 elided, 0 refused; 2 statements rendered; no call reads the result (assuming closed-world); the result's second register is open: no call read decides it; the result is unproven (Unread): 1 unproven-return carried */
     {
         r2sleigh_store_u64((void*)(uint64_t)arg0, (uint64_t)arg1);
         return r2sleigh_carrier_u64((uint64_t)arg0);
@@ -602,7 +602,7 @@ r2sleigh_unproven_u64 shape_call_chain(r2sleigh_unproven_u64 arg0, r2sleigh_unpr
     r2sleigh_unproven_u64 tmp_40179a_8_1;
     _Alignas(16) r2sleigh_unproven_u8 frame[104];
 
-    /* r2dec proof: 2 constructs are marked below and 24 types are unproven (no declaration states the result, parameters 0 1, 21 locals); 162 source obligations: 104 rendered, 51 elided, 0 refused, 4 assumed (frame extent unproven), 3 residual; 35 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 2 constructs are marked below, and no declaration states the types of the result, parameters 0 1 and 21 locals, nor how many locals the source has; 162 source obligations: 104 rendered, 51 elided, 0 refused, 4 assumed (frame extent unproven), 3 residual; 35 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0); /* r2dec assumed: frame extent (escaped address) */
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1); /* r2dec assumed: frame extent (escaped address) */
@@ -670,7 +670,7 @@ r2sleigh_result_u64 mixed_touch(struct fcn_4017ac_arg0* arg0)
     r2sleigh_unproven_u16 tmp_40180a_8_1;
     r2sleigh_unproven_u8 tmp_401818_0_1;
 
-    /* r2dec proof: 7 types are unproven (no declaration states 7 locals); 53 source obligations: 45 rendered, 8 elided, 0 refused; 12 statements rendered; no call reads the result (assuming closed-world); the result's second register is open: no call read decides it; the result is unproven (Unread): 1 unproven-return carried; 1 structure laid out from a parameter's accesses; source local count unknown */
+    /* r2dec proof: no declaration states the types of 7 locals, nor how many locals the source has; 53 source obligations: 45 rendered, 8 elided, 0 refused; 12 statements rendered; no call reads the result (assuming closed-world); the result's second register is open: no call read decides it; the result is unproven (Unread): 1 unproven-return carried; 1 structure laid out from a parameter's accesses */
     {
         tmp_4017bc_0_1 = r2sleigh_load_u8((void*)&arg0->f_0);
         r2sleigh_store_u8((void*)&arg0->f_0, (uint8_t)((uint64_t)(uint8_t)tmp_4017bc_0_1 + (uint64_t)3U));
@@ -703,7 +703,7 @@ r2sleigh_unproven_u64 mixed_fold(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     r2sleigh_unproven_u32 tmp_401861_8_1;
     _Alignas(16) r2sleigh_unproven_u8 frame[24];
 
-    /* r2dec proof: 7 types are unproven (no declaration states the result, parameters 0 1, 4 locals); 31 source obligations: 20 rendered, 11 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 4 locals, nor how many locals the source has; 31 source obligations: 20 rendered, 11 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 0U), (uint64_t)arg0);
         tmp_401845_8_1 = r2sleigh_load_u8((void*)(uint64_t)(frame + 0U));
@@ -727,7 +727,7 @@ r2sleigh_unproven_u128 mixed_from(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_
     r2sleigh_unproven_u64 tmp_4018ac_8_1;
     _Alignas(16) r2sleigh_unproven_u8 frame[24];
 
-    /* r2dec proof: 5 types are unproven (no declaration states the result, parameters 0 1, 2 locals); 26 source obligations: 15 rendered, 11 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 2 locals, nor how many locals the source has; 26 source obligations: 15 rendered, 11 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u8((void*)(uint64_t)(frame + 0U), (uint8_t)arg0);
         r2sleigh_store_u16((void*)((uint64_t)(frame + 0U) + (uint64_t)2U), (uint16_t)((uint64_t)arg0 >> (uint64_t)(uint32_t)8U));
@@ -771,7 +771,7 @@ r2sleigh_unproven_u64 shape_struct_pointer(r2sleigh_unproven_u64 arg0, r2sleigh_
     _Alignas(16) r2sleigh_unproven_u8 frame[72];
     r2sleigh_unproven_u128 pair_4018e7;
 
-    /* r2dec proof: 2 constructs are marked below and 19 types are unproven (no declaration states the result, parameters 0 1, 16 locals); 98 source obligations: 61 rendered, 30 elided, 0 refused, 4 assumed (frame extent unproven), 3 residual; 25 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 2 constructs are marked below, and no declaration states the types of the result, parameters 0 1 and 16 locals, nor how many locals the source has; 98 source obligations: 61 rendered, 30 elided, 0 refused, 4 assumed (frame extent unproven), 3 residual; 25 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0); /* r2dec assumed: frame extent (escaped address) */
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1); /* r2dec assumed: frame extent (escaped address) */
@@ -825,7 +825,7 @@ r2sleigh_unproven_u64 shape_struct_value(r2sleigh_unproven_u64 arg0, r2sleigh_un
     r2sleigh_unproven_u128 pair_401984;
     _Alignas(16) r2sleigh_unproven_u8 frame[88];
 
-    /* r2dec proof: 11 types are unproven (no declaration states the result, parameters 0 1, 8 locals); 59 source obligations: 37 rendered, 22 elided, 0 refused; 10 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 8 locals, nor how many locals the source has; 59 source obligations: 37 rendered, 22 elided, 0 refused; 10 statements rendered; a call reads the result (assuming ub-free) */
     {
         pair_401984 = mixed_from(arg0, arg1);
         rax_2 = (uint64_t)pair_401984;
@@ -865,7 +865,7 @@ r2sleigh_unproven_u64 shape_struct_array(r2sleigh_unproven_u32 arg0, r2sleigh_un
     r2sleigh_unproven_u32 tmp_401a90_18_1;
     _Alignas(16) r2sleigh_unproven_u8 frame[136];
 
-    /* r2dec proof: 2 constructs are marked below and 14 types are unproven (no declaration states the result, parameters 0 1, 11 locals); 97 source obligations: 83 rendered, 11 elided, 0 refused, 3 residual; 21 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 2 constructs are marked below, and no declaration states the types of the result, parameters 0 1 and 11 locals, nor how many locals the source has; 97 source obligations: 83 rendered, 11 elided, 0 refused, 3 residual; 21 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free) */
     {
         rdi_1 = (uint64_t)(uint32_t)arg0;
         rsi_1 = (uint64_t)(uint32_t)arg1;
@@ -921,7 +921,7 @@ r2sleigh_unproven_u64 shape_stack_buffer(r2sleigh_unproven_u64 arg0, r2sleigh_un
     r2sleigh_unproven_u8 tmp_401b4c_18_1;
     _Alignas(16) r2sleigh_unproven_u8 frame[136];
 
-    /* r2dec proof: 2 constructs are marked below and 12 types are unproven (no declaration states the result, parameters 0 1, 9 locals); 86 source obligations: 72 rendered, 11 elided, 0 refused, 3 residual; 18 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 2 constructs are marked below, and no declaration states the types of the result, parameters 0 1 and 9 locals, nor how many locals the source has; 86 source obligations: 72 rendered, 11 elided, 0 refused, 3 residual; 18 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free) */
     {
         rsi_1 = (uint64_t)(uint8_t)arg1;
         r2sleigh_store_u64((void*)(uint64_t)(frame + 120U), (uint64_t)r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(1) + (uint64_t)40U)));
@@ -966,7 +966,7 @@ r2sleigh_unproven_u64 shape_recurse_direct(r2sleigh_unproven_u32 arg0, r2sleigh_
     r2sleigh_unproven_u64 rax_10;
     r2sleigh_unproven_u64 rax_12;
 
-    /* r2dec proof: 6 types are unproven (no declaration states the result, parameters 0 1, 3 locals); 36 source obligations: 26 rendered, 10 elided, 0 refused; 7 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 3 locals, nor how many locals the source has; 36 source obligations: 26 rendered, 10 elided, 0 refused; 7 statements rendered; a call reads the result (assuming ub-free) */
     {
         rax_2 = (uint64_t)(uint32_t)((uint32_t)arg0 & (uint32_t)15U);
         if ((uint8_t)((uint64_t)rax_2 != (uint64_t)0U)) {
@@ -995,7 +995,7 @@ r2sleigh_unproven_u64 shape_mutual_even(r2sleigh_unproven_u64 arg0, r2sleigh_unp
 
     r2sleigh_unproven_u64 rax_9;
 
-    /* r2dec proof: 4 types are unproven (no declaration states the result, parameters 0 1, 1 local); 31 source obligations: 21 rendered, 10 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 1 local, nor how many locals the source has; 31 source obligations: 21 rendered, 10 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         if ((uint8_t)((uint64_t)arg0 != (uint64_t)0U)) {
             rax_9 = shape_mutual_odd((uint64_t)((uint64_t)arg0 - (uint64_t)1U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)arg1 * (uint64_t)32U) + (uint64_t)arg0) - (uint64_t)arg1));
@@ -1022,7 +1022,7 @@ r2sleigh_unproven_u64 shape_mutual_odd(r2sleigh_unproven_u64 arg0, r2sleigh_unpr
 
     r2sleigh_unproven_u64 rax_9;
 
-    /* r2dec proof: 4 types are unproven (no declaration states the result, parameters 0 1, 1 local); 31 source obligations: 21 rendered, 10 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 1 local, nor how many locals the source has; 31 source obligations: 21 rendered, 10 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         if ((uint8_t)((uint64_t)arg0 != (uint64_t)0U)) {
             rax_9 = shape_mutual_even((uint64_t)((uint64_t)arg0 - (uint64_t)1U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)arg1 * (uint64_t)16U) + (uint64_t)arg1) + (uint64_t)((uint64_t)arg0 * (uint64_t)4U)));
@@ -1052,7 +1052,7 @@ r2sleigh_unproven_u64 shape_recurse_mutual(r2sleigh_unproven_u32 arg0, r2sleigh_
     r2sleigh_unproven_u64 rax_4;
     r2sleigh_unproven_u64 rax_9;
 
-    /* r2dec proof: 6 types are unproven (no declaration states the result, parameters 0 1, 3 locals); 40 source obligations: 25 rendered, 15 elided, 0 refused; 4 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 3 locals, nor how many locals the source has; 40 source obligations: 25 rendered, 15 elided, 0 refused; 4 statements rendered; a call reads the result (assuming ub-free) */
     {
         rdi_1 = (uint64_t)(uint32_t)arg0;
         rax_4 = shape_mutual_even((uint64_t)(uint32_t)((uint32_t)rdi_1 & (uint32_t)15U), arg1);
@@ -1107,7 +1107,7 @@ r2sleigh_unproven_u64 shape_signed_divmod(r2sleigh_unproven_u64 arg0, r2sleigh_u
     r2sleigh_unproven_u64 tmp_401de6_8_2;
     r2sleigh_unproven_u64 rax_28;
 
-    /* r2dec proof: 4 constructs are marked below and 37 types are unproven (no declaration states the result, parameters 0 1, 34 locals); 119 source obligations: 106 rendered, 7 elided, 0 refused, 6 residual; 43 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (ClassConflict); source local count unknown */
+    /* r2dec proof: 4 constructs are marked below, and no declaration states the types of the result, parameters 0 1 and 34 locals, nor how many locals the source has; 119 source obligations: 106 rendered, 7 elided, 0 refused, 6 residual; 43 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (ClassConflict) */
     {
         stack_m48_1 = (uint8_t)((uint64_t)arg1 != (uint64_t)0U) ? arg1 : (uint64_t)-0x7;
         {
@@ -1182,7 +1182,7 @@ CMDS=aa; pdd @ 0x00401e08
 EXPECT=<<EOF
 r2sleigh_unproven_u128 wide_make(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
-    /* r2dec proof: 3 types are unproven (no declaration states the result, parameters 0 1); 18 source obligations: 11 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no declaration states the types of the result and parameters 0 1; 18 source obligations: 11 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
         return (__uint128_t)((__uint128_t)(uint64_t)((uint64_t)((uint64_t)arg0 ^ (uint64_t)arg1) * (uint64_t)0xc2b2ae3d27d4eb4fU) << 64U | (__uint128_t)(uint64_t)((uint64_t)arg1 - (uint64_t)((uint64_t)arg0 * (uint64_t)0x61c8864680b583ebU)));
     }
@@ -1208,7 +1208,7 @@ r2sleigh_unproven_u64 shape_multiword_return(r2sleigh_unproven_u64 arg0, r2sleig
     r2sleigh_unproven_u128 pair_401e7b;
     r2sleigh_unproven_u128 pair_401e96;
 
-    /* r2dec proof: 9 types are unproven (no declaration states the result, parameters 0 1, 6 locals); 36 source obligations: 23 rendered, 13 elided, 0 refused; 7 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 6 locals, nor how many locals the source has; 36 source obligations: 23 rendered, 13 elided, 0 refused; 7 statements rendered; a call reads the result (assuming ub-free) */
     {
         pair_401e7b = wide_make(arg0, arg1);
         rax_2 = (uint64_t)pair_401e7b;
@@ -1234,7 +1234,7 @@ r2sleigh_unproven_u64 indirect_load(r2sleigh_unproven_u8* arg0, r2sleigh_unprove
     r2sleigh_unproven_u64 tmp_401ee2_0_1;
     r2sleigh_unproven_u64 tmp_401ee5_0_1;
 
-    /* r2dec proof: 5 types are unproven (no declaration states the result, parameters 0 1, 2 locals); 17 source obligations: 10 rendered, 7 elided, 0 refused; 3 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 2 locals, nor how many locals the source has; 17 source obligations: 10 rendered, 7 elided, 0 refused; 3 statements rendered; a call reads the result (assuming ub-free) */
     {
         tmp_401ee2_0_1 = r2sleigh_load_u64((void*)((uint64_t)arg0 + (uint64_t)(uint32_t)arg1 * 8U));
         tmp_401ee5_0_1 = r2sleigh_load_u64((void*)tmp_401ee2_0_1);
@@ -1255,7 +1255,7 @@ r2sleigh_result_u64 indirect_store(r2sleigh_unproven_u8* arg0, r2sleigh_unproven
 {
     r2sleigh_unproven_u64 tmp_401f0f_0_1;
 
-    /* r2dec proof: 4 types are unproven (no declaration states parameters 0 1 2, 1 local); 17 source obligations: 9 rendered, 8 elided, 0 refused; 3 statements rendered; no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried; source local count unknown */
+    /* r2dec proof: no declaration states the types of parameters 0 1 2 and 1 local, nor how many locals the source has; 17 source obligations: 9 rendered, 8 elided, 0 refused; 3 statements rendered; no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried */
     {
         tmp_401f0f_0_1 = r2sleigh_load_u64((void*)((uint64_t)arg0 + (uint64_t)(uint32_t)arg1 * 8U));
         r2sleigh_store_u64((void*)tmp_401f0f_0_1, (uint64_t)arg2);
@@ -1306,7 +1306,7 @@ r2sleigh_unproven_u64 shape_pointer_to_pointer(r2sleigh_unproven_u64 arg0, r2sle
     r2sleigh_unproven_u32 tmp_401fe2_8_1;
     _Alignas(16) r2sleigh_unproven_u8 frame[168];
 
-    /* r2dec proof: 2 constructs are marked below and 30 types are unproven (no declaration states the result, parameters 0 1, 27 locals); 207 source obligations: 116 rendered, 69 elided, 0 refused, 19 assumed (frame extent unproven), 3 residual; 56 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 2 constructs are marked below, and no declaration states the types of the result, parameters 0 1 and 27 locals, nor how many locals the source has; 207 source obligations: 116 rendered, 69 elided, 0 refused, 19 assumed (frame extent unproven), 3 residual; 56 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0); /* r2dec assumed: frame extent (escaped address) */
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1); /* r2dec assumed: frame extent (escaped address) */
@@ -1389,7 +1389,7 @@ CMDS=aa; pdd @ 0x00402077
 EXPECT=<<EOF
 r2sleigh_result_u64 op_add(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
-    /* r2dec proof: 2 types are unproven (no declaration states parameters 0 1); 10 source obligations: 3 rendered, 7 elided, 0 refused; 1 statements rendered; the result's second register is open: no call read decides it; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: no declaration states the types of parameters 0 1; 10 source obligations: 3 rendered, 7 elided, 0 refused; 1 statements rendered; the result's second register is open: no call read decides it; the result is unproven (Written): 1 unproven-return carried */
     {
         return r2sleigh_carrier_u64((uint64_t)((uint64_t)arg1 + (uint64_t)arg0));
     }
@@ -1406,7 +1406,7 @@ CMDS=aa; pdd @ 0x00402094
 EXPECT=<<EOF
 r2sleigh_result_u64 op_xor(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
-    /* r2dec proof: 2 types are unproven (no declaration states parameters 0 1); 12 source obligations: 5 rendered, 7 elided, 0 refused; 1 statements rendered; the result's second register is open: no call read decides it; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: no declaration states the types of parameters 0 1; 12 source obligations: 5 rendered, 7 elided, 0 refused; 1 statements rendered; the result's second register is open: no call read decides it; the result is unproven (Written): 1 unproven-return carried */
     {
         return r2sleigh_carrier_u64((uint64_t)((uint64_t)((uint64_t)arg0 ^ (uint64_t)arg1) * (uint64_t)3U));
     }
@@ -1423,7 +1423,7 @@ CMDS=aa; pdd @ 0x004020ba
 EXPECT=<<EOF
 r2sleigh_result_u64 op_mul(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
-    /* r2dec proof: 2 types are unproven (no declaration states parameters 0 1); 11 source obligations: 4 rendered, 7 elided, 0 refused; 1 statements rendered; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: no declaration states the types of parameters 0 1; 11 source obligations: 4 rendered, 7 elided, 0 refused; 1 statements rendered; the result is unproven (Written): 1 unproven-return carried */
     {
         return r2sleigh_carrier_u64((uint64_t)((uint64_t)((uint64_t)arg1 | (uint64_t)1U) * (uint64_t)arg0));
     }
@@ -1453,7 +1453,7 @@ r2sleigh_unproven_u64 shape_function_pointer(r2sleigh_unproven_u64 arg0, r2sleig
     r2sleigh_unproven_u32 tmp_40217a_8_1;
     _Alignas(16) r2sleigh_unproven_u8 frame[104];
 
-    /* r2dec proof: 3 constructs are marked below and 15 types are unproven (no declaration states the result, parameters 0 1, 12 locals); 102 source obligations: 45 rendered, 32 elided, 0 refused, 3 compiler-inserted, 22 residual; 25 statements rendered; 1 never assigned, read as residuals (RAX_13 owed to a call gap); the parameters are a floor: at least 2 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: 3 constructs are marked below, and no declaration states the types of the result, parameters 0 1 and 12 locals, nor how many locals the source has; 102 source obligations: 45 rendered, 32 elided, 0 refused, 3 compiler-inserted, 22 residual; 25 statements rendered; 1 never assigned, read as residuals (RAX_13 owed to a call gap); the parameters are a floor: at least 2 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
@@ -1503,7 +1503,7 @@ CMDS=aa; pdd @ 0x0040219e
 EXPECT=<<EOF
 r2sleigh_unproven_u8 shape_bool_probe(r2sleigh_unproven_u64 arg0)
 {
-    /* r2dec proof: 2 types are unproven (no declaration states the result, parameter 0); 11 source obligations: 4 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no declaration states the types of the result and parameter 0; 11 source obligations: 4 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
         return (uint8_t)((uint64_t)7U < (uint64_t)arg0);
     }
@@ -1527,7 +1527,7 @@ r2sleigh_unproven_u64 shape_bool_caller(r2sleigh_unproven_u64 arg0, r2sleigh_unp
     r2sleigh_unproven_u64 rax_5;
     r2sleigh_unproven_u64 stack_m16_2;
 
-    /* r2dec proof: 7 types are unproven (no declaration states the result, parameters 0 1, 4 locals); 42 source obligations: 29 rendered, 13 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result, parameters 0 1 and 4 locals, nor how many locals the source has; 42 source obligations: 29 rendered, 13 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         rax_2 = (uint64_t)shape_bool_probe(arg0);
         stack_m16_1 = (uint8_t)((uint8_t)rax_2 == (uint8_t)0U) ? 0 : arg1;
@@ -1612,7 +1612,7 @@ r2sleigh_unproven_u32 fcn_402206(void)
     r2sleigh_unproven_u64 rax_56;
     _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
-    /* r2dec proof: 44 types are unproven (no declaration states the result, 43 locals); 378 source obligations: 257 rendered, 121 elided, 0 refused; 59 statements rendered; 14 callee prototypes supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
+    /* r2dec proof: no declaration states the types of the result and 43 locals, nor how many locals the source has; 378 source obligations: 257 rendered, 121 elided, 0 refused; 59 statements rendered; 14 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
     /* symbol `main`; C allows that name no other prototype */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)0x123456789abcdefU);

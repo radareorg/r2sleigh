@@ -255,8 +255,8 @@ local of the source, so their number is not the source's. Each local declaration
 | `declared` | none yet | a local the source declares. Only debug information states one, and r2s reads none |
 
 `pddj` prints the origin on each `local` of `variables`. The number of source locals is unknown where some local is not
-`declared`. `ProofClauses` holds that once, derived from the origins of the declarations: the proof line ends with
-`source local count unknown`, and `pddj` prints `verdict.source_local_count_unknown`.
+`declared`. `ProofClauses` holds that once, derived from the origins of the declarations: the proof line's first clause says
+`no declaration states how many locals the source has`, and `pddj` prints `verdict.source_local_count_unknown`.
 
 The grader marks `locals.count` by that field alone, and only where the count is wrong: an equal count stays correct, and
 a wrong count beside no stated doubt stays silently wrong. A missing field is no doubt. No other fact reads it, so a slot's
