@@ -109,40 +109,49 @@ fn the_local_holding_a_returned_pair_claims_no_type() {
     }
 }
 
+/// The indexes of the formals a header prints unproven.
+fn unproven_formals(header: &str) -> Vec<String> {
+    let list = header.split_once('(').expect("a header").1.split(", ");
+    (list.enumerate())
+        .filter(|(_, formal)| formal.contains("r2sleigh_unproven_"))
+        .map(|(index, _)| index.to_string())
+        .collect()
+}
+
+/// Each function's unproven formals with the proof line's first clause.
+fn leads(text: &str) -> Vec<(Vec<String>, &str)> {
+    let (mut formals, mut leads) = (Vec::new(), Vec::new());
+    for line in text.lines() {
+        if subject(line) == Some("header") || line.ends_with(')') && !line.starts_with(' ') {
+            formals = unproven_formals(line);
+        }
+        if let Some((_, proof)) = line.split_once("r2dec proof: ") {
+            let lead = proof.split(';').next().unwrap_or_default();
+            leads.push((formals.clone(), lead));
+        }
+    }
+    leads
+}
+
 /// The proof line names each formal printed unproven and why, and none a declaration types.
 #[test]
 fn the_proof_line_names_each_unproven_parameter() {
-    for build in BUILDS {
-        for declared in ["", "g"] {
-            let text = every_function(&format!("declared_types_gcc_{build}{declared}"));
-            let (mut formals, mut named) = (Vec::new(), 0);
-            for line in text.lines() {
-                if subject(line) == Some("header") || line.ends_with(')') && !line.starts_with(' ')
-                {
-                    let list = line.split_once('(').expect("a header").1.split(", ");
-                    formals = (list.enumerate())
-                        .filter(|(_, formal)| formal.contains("r2sleigh_unproven_"))
-                        .map(|(index, _)| index.to_string())
-                        .collect();
-                }
-                let Some((_, proof)) = line.split_once("r2dec proof: ") else {
-                    continue;
-                };
-                let lead = proof.split(';').next().unwrap_or_default();
-                let noun = match formals.len() {
-                    0 => {
-                        assert!(!lead.contains("parameter"), "{build}{declared}: {line}");
-                        continue;
-                    }
-                    1 => "parameter",
-                    _ => "parameters",
-                };
-                let expected = format!("{noun} {}", formals.join(" "));
-                assert!(lead.contains(&expected), "{build}{declared}: {line}");
-                assert!(lead.contains("no declaration states"), "{line}");
-                named += 1;
-            }
-            assert!(!declared.is_empty() || named > 100, "{build}: {named}");
+    for (build, declared) in BUILDS
+        .into_iter()
+        .flat_map(|build| [(build, ""), (build, "g")])
+    {
+        let text = every_function(&format!("declared_types_gcc_{build}{declared}"));
+        let (unproven, stated): (Vec<_>, Vec<_>) =
+            (leads(&text).into_iter()).partition(|(formals, _)| !formals.is_empty());
+        for (_, lead) in stated {
+            assert!(!lead.contains("parameter"), "{build}{declared}: {lead}");
+        }
+        assert!(!declared.is_empty() || unproven.len() > 100, "{build}");
+        for (formals, lead) in unproven {
+            let noun = ["parameters", "parameter"][usize::from(formals.len() == 1)];
+            let expected = format!("{noun} {}", formals.join(" "));
+            assert!(lead.contains(&expected), "{build}{declared}: {lead}");
+            assert!(lead.contains("no declaration states"), "{lead}");
         }
     }
 }
