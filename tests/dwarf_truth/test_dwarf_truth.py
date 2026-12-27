@@ -150,6 +150,7 @@ class ShapeTest(unittest.TestCase):
 
 
 TABLE, COMPARES = source.Switch("a.c", 7, 6), source.Switch("a.c", 9, 2)
+THREE = source.Switch("a.c", 11, 3)
 
 
 class SwitchTest(unittest.TestCase):
@@ -179,6 +180,22 @@ class SwitchTest(unittest.TestCase):
             self.assertEqual(self.verdicts((COMPARES,), (), switches, cases), [])
         for switches, cases in ((1, 6), (2, 8)):
             self.assertEqual(self.verdicts((TABLE, COMPARES), (TABLE,), switches, cases), self.both("correct"))
+
+    def test_a_table_beside_compares_admits_only_the_cases_of_whole_switches(self) -> None:
+        def cases(switches: int, count: int, sites=(TABLE, COMPARES, THREE)) -> str:
+            counted, held = self.verdicts(sites, (TABLE,), switches, count)
+            self.assertEqual(counted[1], "correct" if 1 <= switches <= len(sites) else "silently_wrong")
+            return held[1]
+        # idxRemFunc: a table of 5 cases beside 5 compares, printed as one switch of 6.
+        self.assertEqual(cases(1, 7, (TABLE, COMPARES)), "silently_wrong")
+        allowed = {1: {6}, 2: {8, 9}, 3: {11}, 0: {6, 8, 9, 11}, 4: {6, 8, 9, 11}}
+        for switches, counts in allowed.items():
+            for count in range(5, 13):
+                with self.subTest(switches=switches, count=count):
+                    self.assertEqual(cases(switches, count), "correct" if count in counts else "silently_wrong")
+        shape = source.Shape("f", "a.c", 1, 0, 3, 11, (TABLE, COMPARES, THREE))
+        (fact,) = graded.switch_facts("cases", "f", shape, (TABLE,), source.Shape("f", "", 1, 0, 2, 10), False)
+        self.assertEqual((fact.bucket, fact.detail), ("more", ": expected 9, said 10"))
 
     def test_a_switch_past_the_sources_is_wrong_and_owned_by_the_claim(self) -> None:
         self.assertEqual(self.verdicts((COMPARES,), (), 2, 3), self.both("silently_wrong", True))

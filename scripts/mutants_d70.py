@@ -780,7 +780,7 @@ MUTANTS += [
     m("local-count-always-marked", F, "                          doubts.local_count)", "                          True)", (DWARF_TRUTH,)),
     m("local-count-marked-by-control", F, "                          doubts.local_count)", "                          doubts.control)", (DWARF_TRUTH,)),
     m("local-count-doubt-marks-slot-types", F, 'judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), False,', 'judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), doubts.local_count,', (DWARF_TRUTH,)),
-    m("local-count-doubt-marks-loops", F, "fn.shape.loops, actual, doubts.control)", "fn.shape.loops, actual, doubts.control or doubts.local_count)", (DWARF_TRUTH,)),
+    m("local-count-doubt-marks-loops", F, "shape.loops if shape else None,\n                                  doubts.control)", "shape.loops if shape else None,\n                                  doubts.control or doubts.local_count)", (DWARF_TRUTH,)),
 ]
 
 # D887: a braced `do { } while (0)` is no loop, and a switch is graded where the binary jumps through its table.
@@ -810,12 +810,16 @@ MUTANTS += [
     m("table-start-exclusive", R, "bisect.bisect_left(jumps, part.start)", "bisect.bisect_right(jumps, part.start)", (DWARF_TRUTH,)),
     m("switch-unread-is-ungraded", F, "if tables is None or len(tables) == shape.switches:", "if tables is not None and len(tables) == shape.switches:", (DWARF_TRUTH,)),
     m("switch-compares-graded", F, "if tables is None or len(tables) == shape.switches:", "if True:", (DWARF_TRUTH,)),
-    m("switch-table-not-owed", F, 'least = len(tables) if key == "switches" else', 'least = 0 if key == "switches" else', (DWARF_TRUTH,)),
-    m("switch-table-cases-not-owed", F, "else sum(site.cases for site in tables)", "else 0", (DWARF_TRUTH,)),
-    m("switch-excess-fine", F, "min(max(actual, least), most)", "max(actual, least)", (DWARF_TRUTH,)),
+    m("switch-table-not-owed", F, "set(range(len(tables), shape.switches + 1))", "set(range(shape.switches + 1))", (DWARF_TRUTH,)),
+    m("switch-table-cases-not-owed", F, "[{sum(site.cases for site in tables)}]", "[{0, sum(site.cases for site in tables)}]", (DWARF_TRUTH,)),
+    m("switch-cases-any-between", F, "    return sums[beside] if 0 <= beside < len(sums) else set().union(*sums)", "    return set(range(min(sums[0]), shape.cases + 1))", (DWARF_TRUTH,)),
+    m("switch-cases-any-choice", F, "sums[beside] if 0 <= beside < len(sums) else set()", "set()", (DWARF_TRUTH,)),
+    m("switch-cases-table-twice", F, "for site in shape.sites if site not in tables)", "for site in shape.sites)", (DWARF_TRUTH,)),
+    m("switch-excess-fine", F, "    elif tables:\n", "    elif tables and (actual or 0) <= most:\n", (DWARF_TRUTH,)),
     m("switch-excess-unclaimed", F, "    elif actual is not None and actual > most:\n", "    elif False:\n", (DWARF_TRUTH,)),
-    m("switch-excess-owned-by-the-truth", F, "yield dataclasses.replace(fact, claimed=True)", "yield fact", (DWARF_TRUTH,)),
-    m("switch-mixed-ungraded", F, "    if tables:\n        yield fact\n    elif", "    if", (DWARF_TRUTH,)),
+    m("switch-excess-owned-by-the-truth", F, "yield dataclasses.replace(judge_count(cls, label, most, actual, marked), claimed=True)", "yield judge_count(cls, label, most, actual, marked)", (DWARF_TRUTH,)),
+    m("switch-mixed-ungraded", F, "    elif tables:\n", "    elif tables and False:\n", (DWARF_TRUTH,)),
+    m("switch-nearest-is-the-least", F, "(abs(count - (actual or 0)), count)", "count", (DWARF_TRUTH,)),
 ]
 
 # D881: a function's code is every range its DWARF states, a split function's cold part included.

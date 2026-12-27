@@ -212,20 +212,35 @@ def judge_count(cls: str, label: str, expected: int, actual: int | None, marked:
     return Fact(cls, "marked" if marked else "silently_wrong", label, bucket, f": expected {expected}, said {actual}")
 
 
+def admitted_counts(key: str, shape: source.Shape, tables: tuple[source.Switch, ...], printed: int) -> set[int]:
+    """The counts the source allows where r2s prints the table switches and any of the compare ones: for cases, the
+    sums over as many switches as it printed. O(compares^2 * cases)."""
+    if key == "switches":
+        return set(range(len(tables), shape.switches + 1))
+    # sums[n]: the cases of the tables and of some n compare switches.
+    sums: list[set[int]] = [{sum(site.cases for site in tables)}]
+    for site in (site for site in shape.sites if site not in tables):
+        longer = [{total + site.cases for total in held} for held in sums]
+        sums = [held | grown for held, grown in zip([*sums, set()], [set(), *longer])]
+    beside = printed - len(tables)
+    # A switch count no choice allows is wrong as its own fact; the cases are then judged over every choice.
+    return sums[beside] if 0 <= beside < len(sums) else set().union(*sums)
+
+
 def switch_facts(key: str, name: str, shape: source.Shape, tables: tuple[source.Switch, ...] | None,
-                 actual: int | None, marked: bool):
+                 stated: source.Shape | None, marked: bool):
     """The function's switches or cases. A switch the compiler turned into compares is not graded: r2s may print it
     or not, and only a count past the source's is wrong of it (doc/adr-dwarf-truth.md, "Switches")."""
     cls, label, most = f"control.{key}", f"{name} {key}", getattr(shape, key)
+    actual = getattr(stated, key) if stated else None
     if tables is None or len(tables) == shape.switches:
         yield judge_count(cls, label, most, actual, marked)
-        return
-    least = len(tables) if key == "switches" else sum(site.cases for site in tables)
-    fact = judge_count(cls, label, most if actual is None else min(max(actual, least), most), actual, marked)
-    if tables:
-        yield fact
+    elif tables:
+        allowed = admitted_counts(key, shape, tables, stated.switches) if stated else {most}
+        nearest = min(allowed, key=lambda count: (abs(count - (actual or 0)), count))
+        yield judge_count(cls, label, nearest, actual, marked)
     elif actual is not None and actual > most:
-        yield dataclasses.replace(fact, claimed=True)
+        yield dataclasses.replace(judge_count(cls, label, most, actual, marked), claimed=True)
 
 
 def pointee_of(dwarf, type_offset: int | None, said: Said | None) -> source_verdict.Pointee | None:
@@ -364,8 +379,8 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
     if source_shaped and fn.shape is not None:
         shape = said.shape if said else None
         for key in source.SHAPE:
-            actual = getattr(shape, key) if shape else None
             if key == "loops":
-                yield judge_count(f"control.{key}", f"{name} {key}", fn.shape.loops, actual, doubts.control)
+                yield judge_count(f"control.{key}", f"{name} {key}", fn.shape.loops, shape.loops if shape else None,
+                                  doubts.control)
             else:
-                yield from switch_facts(key, name, fn.shape, fn.tables, actual, doubts.control)
+                yield from switch_facts(key, name, fn.shape, fn.tables, shape, doubts.control)
