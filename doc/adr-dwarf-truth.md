@@ -197,7 +197,10 @@ judged again: 7,673 have another silent member and stay silent, an estimate from
 may turn marked. None can turn correct, since one marked member prevents it. They do not name marked facts, so the
 element order may turn at most 73 marked `struct.member` facts silent in #550's report and 72 in #544's, which is every
 marked member they hold. It moved no fact of the 192 cells graded at 32bfe0bfb's engine, which spells no
-`r2sleigh_unproven_u8*` in any silent fact.
+`r2sleigh_unproven_u8*` in any silent fact. These counts are of the rule at depth one.
+
+The wider rule moves none of them either. The spelling is in 0 of the 33,588 answers 32bfe0bfb's r2s gives over the 192
+cells, and both harnesses grade those answers alike, fact by fact. `baseline.json` records the fingerprint alone.
 
 A pointer to a tag r2s recovered (r2types's record names, `fcn_<entry>_arg<slot>` and `fcn_<entry>_at_<address>`,
 `source_verdict.RECOVERED_TAG`) is graded by layout, not by name (ruling 2026-12-23, `source_verdict.recovered_verdict`,
