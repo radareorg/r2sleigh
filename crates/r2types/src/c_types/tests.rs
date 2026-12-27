@@ -277,6 +277,20 @@ fn an_entry_states_its_type_or_the_cause_of_its_fallback() {
     assert_eq!(unstated.class_type(), Some(CTypeLike::u64()), "read whole");
     let wide = decide(integer(128), Vec::new(), 64);
     assert_eq!(wide.declared_type(), Some(CTypeLike::uint(128)));
+    // The solve's pointer in an integer class is declared at the carrier, which keeps the mark.
+    let to = CTypeLike::ptr(CTypeLike::uint(8));
+    let held = decide(
+        integer(64),
+        vec![seed(to, Origin::Body(Basis::Dereferenced))],
+        64,
+    );
+    assert_eq!(held.declared_type(), carrier, "{held:?}");
+    let word = decide(
+        integer(64),
+        vec![seed(CTypeLike::u64(), Origin::CitedRow)],
+        64,
+    );
+    assert_eq!(word.declared_type(), Some(CTypeLike::u64()));
     let both = vec![
         seed(CTypeLike::i64(), Origin::Body(Basis::Decoded)),
         seed(CTypeLike::u64(), Origin::Body(Basis::Decoded)),
@@ -609,28 +623,27 @@ fn a_slot_is_typed_only_where_every_write_declares_one_type() {
     };
     let solved = crate::function_facts::SolvedFunction::of(&source, &BTreeMap::new(), 64);
     let rows = crate::ParameterTypes::default();
-    let seeds = super::CTypeSeeds::of(&source, &solved, &rows);
+    let mut seeds = super::CTypeSeeds::of(&source, &solved, &rows);
     let projection = r2ssa::MachineProjection::from_artifact(&source).expect("projected");
-    let types = CTypeFacts::of(
-        &source,
-        &seeds,
-        &super::FormalClasses::default(),
-        &projection,
-    );
-    let declared = |offset| {
+    let formals = super::FormalClasses::default();
+    let facts = |seeds: &super::CTypeSeeds| CTypeFacts::of(&source, seeds, &formals, &projection);
+    let declared = |types: &CTypeFacts, offset| {
         (writes(offset).into_iter())
             .map(|value| types.entry(value).and_then(CTypeEntry::declared_type))
             .collect::<Vec<_>>()
     };
     let unproven = crate::unproven_parameter(64);
+    let neither = [Some(unproven.clone()), Some(unproven.clone())];
+    // The address entry.sp-8 first holds is a pointer in an integer class, so it keeps its mark.
+    assert_eq!(declared(&facts(&seeds), -8), neither);
+    seeds.pointers = IdMap::default();
+    seeds.signs[writes(-8)[0]] = super::Signs::Unsigned;
+    let types = facts(&seeds);
     assert_eq!(
-        declared(-8),
+        declared(&types, -8),
         [Some(CTypeLike::u64()), Some(unproven.clone())]
     );
-    assert_eq!(
-        declared(-16),
-        [Some(unproven.clone()), Some(unproven.clone())]
-    );
+    assert_eq!(declared(&types, -16), neither);
     assert_eq!(
         types.slot_types(&source),
         BTreeMap::from([(-16, unproven)]),

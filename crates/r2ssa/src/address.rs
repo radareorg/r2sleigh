@@ -1593,6 +1593,56 @@ mod tests {
         );
     }
 
+    /// `base - index * 8` and `base + index * 8` displace the base by opposite coefficients.
+    #[test]
+    fn a_pointer_difference_scales_its_index_down() {
+        let (dst, base, index) = (
+            Varnode::unique(0x20, 8),
+            Varnode::register(0, 8),
+            Varnode::unique(0x18, 8),
+        );
+        let sum = |down| match down {
+            true => R2ILOp::PtrSub {
+                dst: dst.clone(),
+                base: base.clone(),
+                index: index.clone(),
+                element_size: 8,
+            },
+            false => R2ILOp::PtrAdd {
+                dst: dst.clone(),
+                base: base.clone(),
+                index: index.clone(),
+                element_size: 8,
+            },
+        };
+        for (down, coefficient) in [(true, -8), (false, 8)] {
+            let mut block = R2ILBlock::new(0x1000, 4);
+            block.push(R2ILOp::IntZExt {
+                dst: index.clone(),
+                src: Varnode::register(8, 4),
+            });
+            block.push(sum(down));
+            block.push(R2ILOp::Load {
+                dst: Varnode::unique(0x28, 1),
+                space: SpaceId::Ram,
+                addr: dst.clone(),
+                ordering: r2il::AccessOrdering::Plain,
+            });
+            let artifact = SsaArtifact::for_decompile_with_interface(
+                &[block],
+                Some(&aarch64_two_arg_arch()),
+                exact_parameter_interface(b"pointer-difference", 2),
+            )
+            .expect("artifact");
+            let address = artifact
+                .addresses()
+                .parameter_expression(value_named(&artifact, "tmp:1000:20"))
+                .expect("x0 plus an index");
+            let terms = (address.terms.iter()).map(|term| term.coefficient);
+            assert_eq!(terms.collect::<Vec<_>>(), [coefficient]);
+        }
+    }
+
     #[test]
     fn adding_two_full_width_parameter_bases_is_not_certified() {
         let arch = aarch64_two_arg_arch();

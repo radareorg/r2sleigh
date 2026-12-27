@@ -55,12 +55,15 @@ impl Evidence {
     /// contradicts another and proves none.
     pub(crate) const WEAK_SIGNED: Self = Self(4096);
     pub(crate) const WEAK_UNSIGNED: Self = Self(8192);
+    /// A product reads it sign-extended, in low bytes that are the same for either sign.
+    pub(crate) const FACTOR: Self = Self(16384);
     const CLASSES: Self = (Self::INTEGER.join(Self::POINTER))
         .join(Self::FLOAT)
         .join(Self::RECORD);
     /// What an operation states of the lane it reads, and nothing of a wider carrier.
     const LANE: Self = (Self::SIGNED.join(Self::UNSIGNED))
         .join(Self::WEAK_SIGNED.join(Self::WEAK_UNSIGNED))
+        .join(Self::FACTOR)
         .join(Self::INTEGER);
 
     pub(crate) const fn join(self, other: Self) -> Self {
@@ -89,6 +92,16 @@ impl Evidence {
         match self.only(Self::SIGNED.join(Self::UNSIGNED)) {
             Self::NONE => Self::NONE,
             stated => stated.join(self.weak()),
+        }
+    }
+
+    /// The signs the solve types a value by. A field of no type prints unsigned with no mark, so a
+    /// weak unsigned sign contradicts no signed use there, and a factor's sign stands alone.
+    pub(crate) const fn solved_signs(self) -> Self {
+        match self.only(Self::SIGNED.join(Self::UNSIGNED)) {
+            Self::NONE if self.has(Self::FACTOR) => Self::SIGNED,
+            Self::SIGNED => Self::SIGNED,
+            _ => self.signs(),
         }
     }
 
@@ -124,8 +137,10 @@ impl Evidence {
 
     /// What is stated of a value through [`Link::Weak`]: its class, and its signs weakly.
     const fn weakened(self) -> Self {
-        let signs = self.0 | self.0 >> 10;
-        Self(self.0 & !(3 | 3 << 10) | (signs & 3) << 12)
+        let own = Self::SIGNED.join(Self::UNSIGNED);
+        let slot = Self::SLOT_SIGNED.join(Self::SLOT_UNSIGNED);
+        let signs = self.only(own).join(Self(self.only(slot).0 >> 10));
+        (self.without(own.join(slot).join(Self::FACTOR))).join(Self(signs.0 << 12))
     }
 
     pub(crate) const fn class(self) -> ParameterClass {
@@ -139,7 +154,8 @@ impl Evidence {
     }
 
     /// What a callee slot typed `ty` states of its argument, `declared` where a declaration types
-    /// it. A type that states none, a hole's among them, is evidence of no class (D835).
+    /// it: only a declared sign is the argument's, since a body reads its own copy as it likes.
+    /// A type that states none, a hole's among them, is evidence of no class (D835).
     pub(crate) fn of_slot(ty: &CTypeLike, declared: bool) -> Self {
         if crate::parameter_types::doubted_width(ty).is_some() {
             return Self::DOUBT;
@@ -166,9 +182,9 @@ impl Evidence {
             CTypeLike::Float(_) => Self::FLOAT.join(scalar),
             CTypeLike::Int { signedness, .. } => {
                 let sign = match signedness {
-                    Signedness::Signed => Self::SLOT_SIGNED,
-                    Signedness::Unsigned => Self::SLOT_UNSIGNED,
-                    Signedness::Unknown => Self::NONE,
+                    Signedness::Signed if declared => Self::SLOT_SIGNED,
+                    Signedness::Unsigned if declared => Self::SLOT_UNSIGNED,
+                    _ => Self::NONE,
                 };
                 Self::INTEGER.join(scalar).join(sign)
             }
@@ -414,10 +430,8 @@ struct Formal {
 fn links(source: &r2ssa::SsaArtifact) -> Vec<(ValueId, ValueId, Link)> {
     let graph = source.graph();
     let moves = graph.insts.iter().flat_map(|inst| {
-        let merges = graph.moves(inst.id).len() > 1;
-        let first = merges.then(|| source.first_moved(inst.id)).flatten();
-        let link = move |value| match !merges
-            || first == Some(graph.copied_from(value))
+        let first = source.first_moved(inst.id);
+        let link = move |value| match first == Some(graph.copied_from(value))
             || graph.steps(inst.id, value)
         {
             true => Link::Moved,
@@ -669,7 +683,6 @@ impl<'a> Stated<'a> {
                 let bytes = self.source.graph().var(value).size;
                 let held = self.frames.entry(index).or_default();
                 let mut read = cell.read_as(bytes);
-                read.kinds = read.kinds.rebuilt();
                 read.lanes = read.lanes.map(Evidence::rebuilt);
                 *held = held.join(read, &mut self.arena);
             }

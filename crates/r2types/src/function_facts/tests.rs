@@ -3693,22 +3693,35 @@ fn an_unsigned_compare_proves_an_integer_only_below_a_pointer() {
 /// class the row has.
 #[test]
 fn a_recovered_row_takes_its_slots_name_and_sign() {
-    let recovered = |ty: CTypeLike| {
-        let slot = (ty, r2source::Basis::CarrierWidth);
+    let recovered = |ty: CTypeLike, basis| {
+        let slot = (ty, basis);
         handed_to_two_callees([slot.clone(), slot]).typed
     };
     let int64 = CTypeLike::Int {
         bits: 64,
         signedness: crate::Signedness::Signed,
     };
-    assert_eq!(recovered(int64.clone()), int64);
+    let declared = r2source::Basis::Declared;
+    assert_eq!(recovered(int64.clone(), declared), int64);
+    // A callee's body reads its own copy as it likes, which states no sign of what it was handed.
+    let widths = r2source::Basis::CarrierWidth;
+    assert_eq!(recovered(int64.clone(), widths), crate::unstated_word(64));
     // A slot's sign types no parameter another slot types a pointer.
     let pointer = CTypeLike::Pointer(Box::new(CTypeLike::Struct("node".into())));
-    let widths = r2source::Basis::CarrierWidth;
     let both = handed_to_two_callees([(pointer, widths), (int64, widths)]);
     assert_eq!(both.typed, crate::unproven_parameter(64));
     let named = CTypeLike::Enum("mode".into());
-    assert_eq!(recovered(named.clone()), named);
+    assert_eq!(recovered(named.clone(), widths), named);
+    // The solve's name is refused where its sign is another than the parameter's own uses state.
+    let size = CTypeLike::typedef("size_t");
+    let unsigned = Some(crate::Signedness::Unsigned);
+    assert!(states_no_other_sign(&size, unsigned));
+    assert!(!states_no_other_sign(
+        &size,
+        Some(crate::Signedness::Signed)
+    ));
+    assert!(!states_no_other_sign(&size, None));
+    assert!(states_no_other_sign(&named, None));
 }
 
 /// Pointers to code of two prototypes have no common pointee, and two of one prototype have it.

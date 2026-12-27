@@ -77,11 +77,21 @@ impl CTypeEntry {
         class_type(&self.class)
     }
 
+    /// Whether the body alone proves a pointer in a value of an integer class.
+    fn holds_a_pointer(&self) -> bool {
+        let pointer = |ty: &CTypeLike| matches!(ty.unaliased(), CTypeLike::Pointer(_));
+        matches!(self.basis, CTypeBasis::Body(_))
+            && matches!(self.class, MachineType::Integer { .. })
+            && self.spelled.as_ref().is_some_and(pointer)
+    }
+
     /// The type a local is declared at: the carrier where nothing states one, else its class's own
     /// until S6 declares the stated type (doc/adr-typed-spelling.md, "Unstated locals").
     pub fn declared_type(&self) -> Option<CTypeLike> {
         match self.basis {
             CTypeBasis::ClassAtWidth(_) => self.spelled.clone(),
+            // Declared at the integer that holds it, a pointer keeps its mark.
+            _ if self.holds_a_pointer() => unstated_type(&self.class),
             _ => self.class_type(),
         }
     }

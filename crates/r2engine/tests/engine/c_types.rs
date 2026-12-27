@@ -209,10 +209,10 @@ fn a_slot_holding_a_declared_parameter_is_listed_at_its_declaration() {
     assert_eq!(slot_types(declared), [(-8, "const char*".to_owned())]);
 }
 
-/// A slot whose one write is read back as an address is listed at the type `pdd` declares it at;
-/// one a second write declares otherwise is listed unproven at its own width (D876).
+/// A slot whose one write is read back as an address keeps the mark `pdd` declares it with, since the
+/// integer that holds the pointer is not its type; so does one written twice (D876).
 #[test]
-fn a_slot_is_listed_at_the_type_its_writes_agree_on_else_unproven_at_its_width() {
+fn a_slot_that_holds_an_address_is_listed_unproven_at_its_width() {
     const WRITTEN: &[u8] = &[
         0x48, 0x8b, 0x07, // mov rax, [rdi]
         0x48, 0x89, 0x44, 0x24, 0xf8, // mov [rsp-8], rax
@@ -233,9 +233,10 @@ fn a_slot_is_listed_at_the_type_its_writes_agree_on_else_unproven_at_its_width()
         0x48, 0x89, 0x4f, 0x18, // mov [rdi+0x18], rcx
         0xc3, // ret
     ];
-    assert_eq!(slot_types(body(WRITTEN)), [(-8, "uint64_t".to_owned())]);
     let unproven = "r2sleigh_unproven_u64".to_owned();
-    assert_eq!(slot_types(body(WRITTEN_AGAIN)), [(-8, unproven)]);
+    for code in [WRITTEN, WRITTEN_AGAIN] {
+        assert_eq!(slot_types(body(code)), [(-8, unproven.clone())]);
+    }
 }
 
 /// Widening a loaded byte states no sign of what the pointer points at, since a program may cast

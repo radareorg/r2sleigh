@@ -90,6 +90,7 @@ fn a_slot_states_its_type_s_class() {
         ty: Box::new(ty),
         prelude: None,
     };
+    let signs = E::SLOT_SIGNED.join(E::SLOT_UNSIGNED);
     for (ty, kinds, scalar) in [
         (to(CTypeLike::Void), E::POINTER, false),
         (to(CTypeLike::Unknown), E::POINTER, false),
@@ -123,7 +124,12 @@ fn a_slot_states_its_type_s_class() {
         (crate::unproven_parameter(64), E::DOUBT, false),
         (crate::unproven_result(64), E::DOUBT, false),
     ] {
-        assert_eq!(Evidence::of_slot(&ty, false), kinds, "{ty:?}");
+        // A callee's body reads its own copy as it likes, so only a declared sign is the argument's.
+        assert_eq!(
+            Evidence::of_slot(&ty, false),
+            kinds.without(signs),
+            "{ty:?}"
+        );
         let declared = match scalar {
             true => kinds.join(E::DECLARED_SCALAR),
             false => kinds,
@@ -310,6 +316,9 @@ fn a_link_carries_what_its_ends_share() {
         .with(4, E::FLOAT)
         .with(8, E::DOUBT);
     assert_eq!(merged.lanes, weak);
+    let signed = E::SIGNED.join(E::FACTOR).join(E::INTEGER);
+    let signed = Cell::stated(signed).through(Link::Weak);
+    assert_eq!(signed.kinds, E::WEAK_SIGNED.join(E::INTEGER));
     assert_eq!(cell.through(Link::Displaced), Cell::stated(E::POINTER));
     let read = cell.read_as(4);
     assert_eq!((read.kinds, read.pointer), (kinds, cell.pointer));
@@ -373,7 +382,7 @@ fn a_sign_through_a_merge_contradicts_and_proves_nothing() {
         (E::UNSIGNED, E::SLOT_UNSIGNED, E::WEAK_UNSIGNED),
     ];
     for (own, slot, weak) in signs {
-        for stated in [own, slot, weak, own.join(slot)] {
+        for stated in [own, slot, weak, own.join(slot), own.join(weak)] {
             let merged = stated.join(E::INTEGER).join(E::POINTER).weakened();
             assert_eq!(merged, weak.join(E::INTEGER).join(E::POINTER));
             assert_eq!((merged.signs(), merged.slot_sign()), (E::NONE, None));
@@ -504,10 +513,23 @@ fn loaded(ops: Vec<R2ILOp>, at: u64) -> Evidence {
     solved.evidence.uses().at(value)
 }
 
-/// The solve types a value no sign where an unsigned compare no branch reads contradicts the signed
-/// shift of it.
+/// `value`, 4 bytes at global 2, used by `uses`: the type the solve gives it, and its own sign.
+fn read_signed(uses: Vec<R2ILOp>) -> (Option<CTypeLike>, SignFact) {
+    let read = load(tmp(3, 4), global(2));
+    let (source, solved) = solved([vec![read], uses].concat());
+    let address = Some(global(2).offset);
+    let value = (source.certificates().memory_accesses.values())
+        .find(|access| source.graph().var(access.address).constant_bits() == address)
+        .and_then(|access| access.value)
+        .expect("the load");
+    let ty = solved.evidence.value_type(value).cloned();
+    (ty, solved.evidence.uses().at(value).sign())
+}
+
+/// An unsigned compare no branch reads may be a folded range check of a signed value, so the solve
+/// keeps the sign a shift states, and a parameter's row, which has a mark, refuses both.
 #[test]
-fn a_weak_sign_reaches_the_solve_as_a_contradiction() {
+fn a_weak_unsigned_sign_leaves_the_solve_the_signed_one() {
     let shift = R2ILOp::IntSRight {
         dst: tmp(1, 4),
         a: tmp(3, 4),
@@ -518,24 +540,111 @@ fn a_weak_sign_reaches_the_solve_as_a_contradiction() {
         a: tmp(3, 4),
         b: Varnode::constant(9, 4),
     };
-    let read = load(tmp(3, 4), global(2));
-    let shifted = vec![read, shift, store(global(0), tmp(1, 4))];
-    let mut both = shifted.clone();
-    both.extend([compare, store(global(1), tmp(2, 1))]);
-    let ty = |ops| {
+    let shifted = vec![shift, store(global(0), tmp(1, 4))];
+    let both = [shifted.clone(), vec![compare, store(global(1), tmp(2, 1))]].concat();
+    let proven = SignFact::Signed(r2source::Basis::Decoded);
+    assert_eq!(read_signed(shifted), (Some(CTypeLike::int(32)), proven));
+    assert_eq!(
+        read_signed(both),
+        (Some(CTypeLike::int(32)), SignFact::Conflict)
+    );
+}
+
+/// `imul r32, r32` sign-extends factors whose low product is the same for either sign: the solve
+/// keeps that sign for a field, and no parameter's row states it. A product read whole proves it.
+#[test]
+fn a_factor_s_extension_proves_no_sign() {
+    let product = |kept: Vec<R2ILOp>| {
+        let (dst, src) = (tmp(4, 8), tmp(3, 4));
+        let multiply = R2ILOp::IntMult {
+            dst: tmp(5, 8),
+            a: tmp(4, 8),
+            b: Varnode::constant(7, 8),
+        };
+        read_signed([vec![R2ILOp::IntSExt { dst, src }, multiply], kept].concat())
+    };
+    let int = Some(CTypeLike::int(32));
+    let (dst, src) = (tmp(6, 4), tmp(5, 8));
+    let half = R2ILOp::Subpiece {
+        dst,
+        src,
+        offset: 0,
+    };
+    let low = vec![half, store(global(0), tmp(6, 4))];
+    assert_eq!(product(low), (int.clone(), SignFact::Unstated));
+    let whole = vec![store(global(0), tmp(5, 8))];
+    let proven = SignFact::Signed(r2source::Basis::Decoded);
+    assert_eq!(product(whole), (int, proven));
+}
+
+/// The signs the solve reads: a proven signed one over a weak unsigned one, a factor's alone, and
+/// both where two are proven.
+#[test]
+fn the_solve_reads_a_signed_use_over_a_range_check() {
+    use Evidence as E;
+    let both = E::SIGNED.join(E::UNSIGNED);
+    for (kinds, solved) in [
+        (E::NONE, E::NONE),
+        (E::WEAK_SIGNED.join(E::WEAK_UNSIGNED), E::NONE),
+        (E::FACTOR, E::SIGNED),
+        (E::FACTOR.join(E::UNSIGNED), E::UNSIGNED),
+        (E::SIGNED.join(E::WEAK_UNSIGNED), E::SIGNED),
+        (E::UNSIGNED.join(E::WEAK_SIGNED), both),
+        (both, both),
+    ] {
+        assert_eq!(kinds.solved_signs(), solved, "{kinds:?}");
+    }
+}
+
+/// A select of two integers gives neither arm the other's sign, or its own reader's; one of two
+/// pointers gives both one type.
+#[test]
+fn a_select_of_integers_equates_no_arm() {
+    let select = |width| R2ILOp::Select {
+        dst: tmp(5, width),
+        cond: tmp(4, 1),
+        if_true: tmp(1, width),
+        if_false: tmp(2, width),
+    };
+    let ty = |width, uses: Vec<R2ILOp>| {
+        let mut ops = vec![
+            load(tmp(1, width), global(0)),
+            load(tmp(2, width), global(1)),
+            load(tmp(4, 1), global(2)),
+            select(width),
+        ];
+        ops.extend(uses);
         let (source, solved) = solved(ops);
         let graph = source.graph();
-        let read = (graph.insts.iter()).find_map(|inst| match graph.op(inst.id)? {
-            r2ssa::SSAOp::IntSRight { a, .. } => Some(*a),
+        let arms = (graph.insts.iter()).find_map(|inst| match graph.op(inst.id)? {
+            r2ssa::SSAOp::Select(select) => Some([select.if_true, select.if_false]),
             _ => None,
         });
-        solved
-            .evidence
-            .value_type(read.expect("the shift"))
-            .cloned()
+        (arms.expect("the select")).map(|arm| solved.evidence.value_type(arm).cloned())
     };
-    assert_eq!(ty(shifted), Some(CTypeLike::int(32)));
-    assert_ne!(ty(both), Some(CTypeLike::int(32)));
+    let shift = |src| R2ILOp::IntSRight {
+        dst: tmp(6, 4),
+        a: src,
+        b: Varnode::constant(3, 4),
+    };
+    let kept = store(global(3), tmp(6, 4));
+    let read = ty(4, vec![shift(tmp(5, 4)), kept.clone()]);
+    assert!(!read.contains(&Some(CTypeLike::int(32))), "{read:?}");
+    let arm = ty(
+        4,
+        vec![shift(tmp(1, 4)), kept.clone(), store(global(4), tmp(5, 4))],
+    );
+    // An arm left apart is still an integer, which no pointer elsewhere in its class can name.
+    let unstated = CTypeLike::Int {
+        bits: 32,
+        signedness: Signedness::Unknown,
+    };
+    assert_eq!(arm, [Some(CTypeLike::int(32)), Some(unstated)]);
+    let through = ty(8, vec![load(tmp(6, 4), tmp(5, 8)), kept]);
+    assert!(
+        matches!(&through, [Some(CTypeLike::Pointer(a)), Some(CTypeLike::Pointer(b))] if a == b),
+        "{through:?}"
+    );
 }
 
 const AT_POINTEE: Evidence = Evidence::POINTER.join(Evidence::POINTEE_STATED);
@@ -694,6 +803,18 @@ fn a_certified_pointee_is_what_every_use_reads() {
     assert_eq!(read(float), to(CTypeLike::Float(64)));
     assert_eq!(read(quotient), to(crate::unstated_word(64)));
     assert_ne!(read(both), to(CTypeLike::Float(64)));
+}
+
+/// An access states its address a pointer, to the pointee its width names where C has one.
+#[test]
+fn an_access_carries_the_pointee_it_states() {
+    let (source, _) = solved(vec![]);
+    let mut stated = Stated::of(&source, &BTreeMap::new(), &[], 64);
+    let to = crate::evidence::pointee_type_for_width(4);
+    let read = stated.accessed(to.as_ref());
+    assert_eq!((read.kinds, read.pointer.is_some()), (AT_POINTEE, true));
+    let open = stated.accessed(None);
+    assert_eq!((open.kinds, open.pointer), (Evidence::POINTER, None));
 }
 
 /// How many reloads of a formal's stack home `ops` leaves.

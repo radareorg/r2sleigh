@@ -934,6 +934,57 @@ mod tests {
         assert_eq!(artifact.first_moved(select), None);
     }
 
+    /// A product read in the bytes its factors were extended from is the same for either sign; one
+    /// read whole, a factor read by anything else and an extension nothing reads are not that.
+    #[test]
+    fn a_factor_is_an_extension_only_low_products_read() {
+        use r2il::{R2ILOp, Varnode};
+        let unique = |at: u64, size| Varnode::unique(at * 0x10, size);
+        let store = |at: u64, val| R2ILOp::Store {
+            space: r2il::SpaceId::Ram,
+            addr: Varnode::constant(0x9000 + at, 8),
+            val,
+            ordering: r2il::AccessOrdering::Plain,
+        };
+        let times = R2ILOp::IntMult {
+            dst: unique(2, 8),
+            a: unique(1, 8),
+            b: Varnode::register(8, 8),
+        };
+        let low = R2ILOp::Subpiece {
+            dst: unique(3, 4),
+            src: unique(2, 8),
+            offset: 0,
+        };
+        let high = R2ILOp::Subpiece {
+            dst: unique(4, 4),
+            src: unique(2, 8),
+            offset: 4,
+        };
+        let kept = vec![times.clone(), low, store(0, unique(3, 4))];
+        let with = |more: Vec<R2ILOp>| [kept.clone(), more].concat();
+        for (uses, factor) in [
+            (kept.clone(), true),
+            (with(vec![high, store(8, unique(4, 4))]), false),
+            (with(vec![store(8, unique(1, 8))]), false),
+            (vec![times, store(0, unique(2, 8))], false),
+            (vec![], false),
+        ] {
+            let mut block = r2il::R2ILBlock::new(0x1000, 4);
+            block.push(R2ILOp::IntSExt {
+                dst: unique(1, 8),
+                src: Varnode::register(0, 4),
+            });
+            uses.iter().cloned().for_each(|op| block.push(op));
+            let artifact = crate::SsaArtifact::raw(&[block], None).expect("raw SSA builds");
+            let graph = artifact.graph();
+            let extension = (graph.insts.iter())
+                .find(|inst| matches!(graph.op(inst.id), Some(crate::SSAOp::IntSExt { .. })))
+                .expect("the extension");
+            assert_eq!(artifact.extends_a_factor(extension.id), factor, "{uses:?}");
+        }
+    }
+
     /// A loop's header first holds the value every way in brings, then its step; a join of two
     /// values holds neither.
     #[test]

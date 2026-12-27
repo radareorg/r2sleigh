@@ -1719,6 +1719,43 @@ impl SsaArtifact {
         (self.graph().read_moves(inst, &self.unobserved_merges)).map(|(_, value)| value)
     }
 
+    /// Whether products alone read the sign extension `inst`, each only in the bytes it extends: those
+    /// are the same for either sign (`imul r32, r32`). O(uses, and the uses of each product).
+    pub fn extends_a_factor(&self, inst: crate::graph::InstId) -> bool {
+        let graph = self.graph();
+        let Some(crate::SSAOp::IntSExt { dst, src }) = graph.op(inst) else {
+            return false;
+        };
+        let low = crate::bytes::ByteMask::whole(graph.var(*src).size);
+        let users = |value| {
+            graph.use_sites(value).iter().filter_map(|site| {
+                let user = graph.inst(site.inst)?;
+                let unread = self.unobserved_merges.unobserved_uses().contains(site)
+                    || (user.output).is_some_and(|made| self.unobserved_values().contains(made));
+                (!unread).then_some((site.input_idx, user))
+            })
+        };
+        let reads_low = |(index, user): (usize, &crate::graph::GraphInst)| {
+            let made =
+                (user.output).map(|made| crate::bytes::ByteMask::whole(graph.var(made).size));
+            let whole = made.unwrap_or(crate::bytes::ByteMask::All);
+            crate::bytes::observed_input_bytes(graph, user, whole)
+                .find(|(at, ..)| *at == index)
+                .is_some_and(|(_, _, read)| read.without(low).is_empty())
+        };
+        let mut products = users(*dst).peekable();
+        products.peek().is_some()
+            && !self.live_out().contains(*dst)
+            && products.all(|(_, user)| {
+                let crate::graph::InstPayload::Op(crate::SSAOp::IntMult { dst, .. }) =
+                    &user.payload
+                else {
+                    return false;
+                };
+                !self.live_out().contains(*dst) && users(*dst).all(reads_low)
+            })
+    }
+
     /// The one value `inst`'s output is wherever it is first read: what every way into a loop's
     /// header brings, and none where paths or a select merge two values. O(arms).
     pub fn first_moved(&self, inst: crate::graph::InstId) -> Option<crate::graph::ValueId> {

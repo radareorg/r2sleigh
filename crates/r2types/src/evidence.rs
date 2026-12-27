@@ -20,7 +20,7 @@ use crate::convert::{CTypeLike, to_c_type_like};
 use crate::facts::FunctionType;
 use crate::model::{Signedness, Type, TypeArena, TypeId};
 
-use crate::class_evidence::{ClassEvidence, Evidence, Stated};
+use crate::class_evidence::{ClassEvidence, Evidence, ParameterClass, Stated};
 use crate::solver::IncrementalSolver;
 use r2ssa::dense::{Condensation, Csr, DenseId, IdMap, Node};
 
@@ -421,7 +421,8 @@ pub(crate) fn solve_evidence_types(
     let (arguments, handed) = handed_dereferenced(source, &identities);
     let mut uses = Stated::of(source, callsite_signatures, &arguments, ptr_bits);
     let mut builder = EvidenceBuilder::new(source, ptr_bits);
-    builder.gather_ssa_identities();
+    let stated = uses.evidence().collect();
+    builder.gather_ssa_identities(&stated);
     builder.gather_scalar_signedness(uses.evidence());
     builder.gather_callee_prototypes(callsite_signatures);
     builder.gather_memory_widths();
@@ -578,7 +579,9 @@ impl<'a> EvidenceBuilder<'a> {
     ///
     /// A copy is its source whether or not it is read. A merge no observation reads is left out: a
     /// register reused for an index on one path and a pointer on the other would type the index one.
-    fn gather_ssa_identities(&mut self) {
+    /// So is a select of integers (by `stated`), each bound as one of no sign: an arm's sign is not
+    /// the other's, and none is a pointer. A select of an integer and a pointer stands.
+    fn gather_ssa_identities(&mut self, stated: &IdMap<r2ssa::ValueId, Evidence>) {
         let source = self.source;
         for inst in &source.graph().insts {
             let Some(output) = inst.output else {
@@ -590,9 +593,32 @@ impl<'a> EvidenceBuilder<'a> {
                 self.equate(output, *src);
                 continue;
             }
+            let chosen = matches!(source.graph().op(inst.id), Some(r2ssa::SSAOp::Select(_)));
+            let met = || {
+                let values = source.read_moves(inst.id).chain([output]);
+                values.map(|value| stated.get(value).copied().unwrap_or_default())
+            };
+            let any = |class| met().any(|held| held.class() == class);
+            if chosen && any(ParameterClass::Integer) && !any(ParameterClass::Pointer) {
+                for value in source.read_moves(inst.id).chain([output]) {
+                    self.bound_integer(value, Signedness::Unknown);
+                }
+                continue;
+            }
             for input in source.read_moves(inst.id) {
                 self.equate(output, input);
             }
+        }
+    }
+
+    /// `value` is an integer at its own width, where C has one.
+    fn bound_integer(&mut self, value: r2ssa::ValueId, signedness: Signedness) {
+        let bits = (self.value_size(value)).and_then(|size| size.checked_mul(8));
+        let Some(bits) = bits.filter(|bits| CTypeLike::is_integer_width(*bits)) else {
+            return;
+        };
+        if let Some(spelled) = self.intern_spelled(&CTypeLike::Int { bits, signedness }) {
+            self.bound(EvidenceNode::Value(value), spelled);
         }
     }
 
@@ -602,22 +628,13 @@ impl<'a> EvidenceBuilder<'a> {
         &mut self,
         stated: impl Iterator<Item = (r2ssa::ValueId, Evidence)>,
     ) {
-        for (value, evidence) in stated {
-            let Some(bits) = self.value_size(value).and_then(|size| size.checked_mul(8)) else {
-                continue;
-            };
-            if !CTypeLike::is_integer_width(bits) || !evidence.has(Evidence::INTEGER) {
-                continue;
-            }
+        for (value, evidence) in stated.filter(|(_, held)| held.has(Evidence::INTEGER)) {
             for (kind, signedness) in [
                 (Evidence::SIGNED, Signedness::Signed),
                 (Evidence::UNSIGNED, Signedness::Unsigned),
             ] {
-                let ty = CTypeLike::Int { bits, signedness };
-                if evidence.signs().has(kind)
-                    && let Some(spelled) = self.intern_spelled(&ty)
-                {
-                    self.bound(EvidenceNode::Value(value), spelled);
+                if evidence.solved_signs().has(kind) {
+                    self.bound_integer(value, signedness);
                 }
             }
         }

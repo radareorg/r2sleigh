@@ -1378,10 +1378,7 @@ impl SolvedFunction {
             .and_then(|entry| self.evidence.value_type(entry))
             .filter(|ty| !matches!(ty, CTypeLike::Int { .. }))
             .filter(|ty| class(ty) == evidence.uses.class())
-            .filter(|ty| {
-                let of = crate::class_evidence::Evidence::of_slot(ty, false).slot_sign();
-                of.is_none_or(|of| own == Some(of))
-            });
+            .filter(|ty| states_no_other_sign(ty, own));
         match named.cloned().or(handed) {
             Some(ty) => {
                 let row = crate::ParameterType::stated(slot(&ty));
@@ -1390,6 +1387,12 @@ impl SolvedFunction {
             None => (row.ty.spelled(), row),
         }
     }
+}
+
+/// Whether `ty` states no sign, or the one the parameter's `own` uses do.
+fn states_no_other_sign(ty: &CTypeLike, own: Option<crate::Signedness>) -> bool {
+    (crate::class_evidence::Evidence::of_slot(ty, true).slot_sign())
+        .is_none_or(|of| own == Some(of))
 }
 
 #[cfg_attr(

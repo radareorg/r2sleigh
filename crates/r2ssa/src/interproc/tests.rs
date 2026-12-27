@@ -2435,6 +2435,63 @@ fn a_constant_address_read_at(index: R2ILOp) {
     );
 }
 
+/// A value scaled up, or extended from below an address, is an index; a whole one, one scaled by
+/// one and one shifted by nothing may be an address.
+#[test]
+fn an_index_is_scaled_up_or_extended() {
+    let (dst, a) = (tmp(1, 8), reg(8, 8));
+    let times = |by| R2ILOp::IntMult {
+        dst: dst.clone(),
+        a: a.clone(),
+        b: c(by, 8),
+    };
+    let shifted = |by| R2ILOp::IntLeft {
+        dst: dst.clone(),
+        a: a.clone(),
+        b: c(by, 8),
+    };
+    let widened = R2ILOp::IntZExt {
+        dst: dst.clone(),
+        src: reg(8, 4),
+    };
+    let sum = R2ILOp::IntAdd {
+        dst: dst.clone(),
+        a: a.clone(),
+        b: c(8, 8),
+    };
+    for (op, index) in [
+        (times(4), true),
+        (times(1), false),
+        (shifted(2), true),
+        (shifted(1), true),
+        (shifted(0), false),
+        (widened, true),
+        (sum, false),
+    ] {
+        let kept = R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: reg(16, 8),
+            val: dst.clone(),
+            ordering: r2il::AccessOrdering::Plain,
+        };
+        let prepared = exact_untyped_artifact(
+            &[block(0x1000, vec![op.clone(), kept])],
+            &x86_64_sysv_arg_arch(),
+            b"index",
+            r2source::ConventionId::SysVAmd64,
+            &[8, 16],
+            40,
+            48,
+        );
+        let graph = prepared.graph();
+        let made = (graph.insts.iter())
+            .find(|inst| matches!(inst.payload, InstPayload::Op(_)) && inst.output.is_some())
+            .and_then(|inst| inst.output)
+            .expect("the value");
+        assert_eq!(is_an_index(&prepared, made), index, "{op:?}");
+    }
+}
+
 /// `void put(int *a, unsigned long i) { a[0] = 0; a[i] = 1; }`: two
 /// accesses through one argument are two terms of its reach, and the reach is
 /// the furthest of them. Keeping one term per argument let the constant `a[0]`

@@ -8,10 +8,9 @@ use crate::class_evidence::Evidence;
 /// What the operations whose machine semantics tell a signed value, an unsigned one, an integer, or
 /// a float from any other state of their operands. Width alone states nothing.
 ///
-/// Each operation comes with whether it is a zero extension the architecture
-/// performs on a write of a register's lower half (r2ssa's
-/// `Written::is_conventional_extension`): that one says nothing about the
-/// value's signedness. `facts` gives a value's width in bytes and whether it
+/// Each operation comes with whether it is an extension that proves no sign: a zero one the
+/// architecture performs on a write of a register's lower half (`Written::is_conventional_extension`),
+/// or a sign one only a product's low bytes read (`SsaArtifact::extends_a_factor`). `facts` gives a value's width in bytes and whether it
 /// is a literal; `pointer_bytes` is a data pointer's width. Linear in the operations and the links.
 pub(crate) fn operation_evidence<'a, V: DenseId + 'a>(
     operations: impl IntoIterator<Item = (&'a SSAOp<V>, bool)>,
@@ -38,6 +37,9 @@ pub(crate) fn operation_evidence<'a, V: DenseId + 'a>(
     for (op, conventional) in operations {
         match op {
             SSAOp::IntZExt { src, .. } if !conventional => seed(*src, UNSIGNED),
+            SSAOp::IntSExt { src, .. } if conventional => {
+                seed(*src, Evidence::FACTOR.join(Evidence::INTEGER))
+            }
             SSAOp::IntSExt { src, .. } => seed(*src, SIGNED),
             // A compare's sign is proof where a branch reads it (D265), its class wherever it is read.
             SSAOp::IntLess { dst, a, b } | SSAOp::IntLessEqual { dst, a, b } => {
@@ -191,9 +193,11 @@ pub(crate) fn operation_evidence_of(
     let operations = graph.insts.iter().filter_map(|inst| match &inst.payload {
         r2ssa::InstPayload::Op(op) => Some((
             op,
-            graph
-                .op_for_inst(inst.id)
-                .is_some_and(|op| written.is_conventional_extension(op)),
+            match op {
+                SSAOp::IntSExt { .. } => source.extends_a_factor(inst.id),
+                _ => (graph.op_for_inst(inst.id))
+                    .is_some_and(|op| written.is_conventional_extension(op)),
+            },
         )),
         r2ssa::InstPayload::Phi { .. } => None,
     });
