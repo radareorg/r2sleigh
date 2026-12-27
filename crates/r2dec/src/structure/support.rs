@@ -121,7 +121,8 @@ fn arguments() -> Vec<CExpr> {
             | CExpr::AddrOf(_)
             | CExpr::Deref(_)
             | CExpr::Comma(_)
-            | CExpr::Paren(_) => {}
+            | CExpr::Paren(_)
+            | CExpr::Noted { .. } => {}
         }
     }
     forms
@@ -191,6 +192,10 @@ fn composites(x: &CExpr) -> Vec<CExpr> {
         CExpr::Deref(boxed()),
         CExpr::Comma(vec![x.clone(), x.clone()]),
         CExpr::Paren(boxed()),
+        CExpr::Noted {
+            expr: boxed(),
+            note: "n".to_owned(),
+        },
     ]
 }
 
@@ -443,6 +448,7 @@ fn depth(expr: &CExpr) -> usize {
         | CExpr::AddrOf(expr)
         | CExpr::Deref(expr)
         | CExpr::Paren(expr)
+        | CExpr::Noted { expr, .. }
         | CExpr::Unary { operand: expr, .. }
         | CExpr::Member { base: expr, .. }
         | CExpr::PtrMember { base: expr, .. } => vec![expr],

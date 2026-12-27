@@ -22,7 +22,7 @@ NAME=0x01001520
 FILE=tests/fixtures/float_compares_zig_x86_64_O2g
 CMDS=aa; pdd @ 0x01001520
 EXPECT=<<EOF
-r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
+r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
 {
     r2sleigh_unproven_u64 tmp_1001525_0_2;
 
@@ -84,15 +84,15 @@ double floor_at(double x, double lo)
     r2sleigh_unproven_u64 tmp_lane_1001584_1_0_1;
     r2sleigh_unproven_u64 xmmtmp1_qa_2;
     r2sleigh_unproven_u64 tmp_lane_100158d_0_2_1;
-    __uint128_t xmm0_1;
+    r2sleigh_unproven_u128 xmm0_1;
     r2sleigh_unproven_u64 tmp_lane_100158d_1_0_1;
     r2sleigh_unproven_u64 tmp_lane_100158d_1_2_1;
-    __uint128_t xmm0_2;
+    r2sleigh_unproven_u128 xmm0_2;
     r2sleigh_unproven_u64 tmp_lane_1001591_1_1_1;
-    __uint128_t xmm2_4;
+    r2sleigh_unproven_u128 xmm2_4;
     r2sleigh_unproven_u64 tmp_lane_1001591_3_0_1;
     r2sleigh_unproven_u64 tmp_lane_1001591_3_1_1;
-    __uint128_t xmm2_5;
+    r2sleigh_unproven_u128 xmm2_5;
 
     /* r2dec proof: 3 constructs are marked below; 25 source obligations: 16 rendered, 6 elided, 0 refused, 3 residual; 13 statements rendered; 2 held from entry, read as residuals (XMM0_0, XMM1_0); source local count unknown */
     {
@@ -148,7 +148,7 @@ int32_t main(int32_t argc, char** argv)
     double tmp_lane_10015bb_0_1_1;
     r2sleigh_unproven_u64 rax_1;
     r2sleigh_unproven_u64 rax_2;
-    __uint128_t xmm0_6;
+    r2sleigh_unproven_u128 xmm0_6;
     r2sleigh_unproven_u64 tmp_lane_10015fd_2_0_1;
     r2sleigh_unproven_u8 tmp_10015fd_12_1;
     double tmp_10015fd_1b_1;

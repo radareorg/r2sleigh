@@ -73,11 +73,11 @@ const ONE_WIDTH_HANDED_ON: &[u8] = &[
 fn a_parameter_handed_whole_to_a_byte_reader_points_at_a_byte() {
     let functions = [("g", BASE, 4), ("f", BASE + 0x10, 6), ("k", BASE + 0x20, 6)];
     let text = rendered(Literal::of_code(ONE_WIDTH, &functions), BASE + 0x10);
-    assert!(text.contains(" f(r2sleigh_word_u8* arg0)"), "{text}");
+    assert!(text.contains(" f(r2sleigh_unproven_u8* arg0)"), "{text}");
     assert!(!text.contains("is unproven (PointeeWidths)"), "{text}");
     // The caller declares it as its header does.
     let caller = rendered(Literal::of_code(ONE_WIDTH, &functions), BASE + 0x20);
-    assert!(caller.contains(" f(r2sleigh_word_u8*)"), "{caller}");
+    assert!(caller.contains(" f(r2sleigh_unproven_u8*)"), "{caller}");
 }
 
 /// Two widths state no pointee: the parameter is unproven, its cause on the proof line, and no

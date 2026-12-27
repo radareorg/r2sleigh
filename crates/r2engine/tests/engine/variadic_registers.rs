@@ -182,13 +182,13 @@ fn bounds_the_tail(vfold: &[u8], target: Target) {
     let callee = rendered(&mut open, BASE);
     // The count's sign is the build's: an unsigned compare of it states one (D265).
     assert!(
-        (callee.contains("vfold(r2sleigh_word_u32 arg0, ...)")
+        (callee.contains("vfold(r2sleigh_unproven_u32 arg0, ...)")
             || callee.contains("vfold(uint32_t arg0, ...)")),
         "{callee}"
     );
     let two = rendered(&mut open, BASE + TWO as u64);
     assert!(
-        two.contains("two(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)"),
+        two.contains("two(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)"),
         "{two}"
     );
     assert!(two.contains("vfold(2, arg0, arg1)"), "{two}");
@@ -209,7 +209,7 @@ fn leaves_the_tail_unproven(vfold: &[u8], target: Target) {
     let callee = rendered(&mut open, BASE);
     // The count's sign is the build's: an unsigned compare of it states one (D265).
     assert!(
-        (callee.contains("vfold(r2sleigh_word_u32 arg0, ...)")
+        (callee.contains("vfold(r2sleigh_unproven_u32 arg0, ...)")
             || callee.contains("vfold(uint32_t arg0, ...)")),
         "{callee}"
     );

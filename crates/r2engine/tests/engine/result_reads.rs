@@ -50,7 +50,7 @@ fn a_caller_reading_the_integer_register_decides_the_result() {
         )
     };
     let text = rendered(program());
-    assert!(text.starts_with("r2sleigh_word_u32 f("), "{text}");
+    assert!(text.starts_with("r2sleigh_unproven_u32 f("), "{text}");
     assert!(text.contains("7"), "{text}");
     assert!(!text.contains("r2sleigh_residual"), "{text}");
 }
@@ -418,11 +418,11 @@ fn a_value_in_two_registers_is_one_result_where_callers_read_the_second() {
     let both = [("f", BASE, 7), ("caller", BASE + 0x10, 9)];
     let f = rendered(program(&both));
     let caller = analysed_at(program(&both), BASE + 0x10);
-    assert!(f.starts_with("__uint128_t f("), "{f}");
+    assert!(f.starts_with("r2sleigh_unproven_u128 f("), "{f}");
     assert!(f.contains("<< 64U"), "the high half above the low: {f}");
     assert!(!f.contains("r2sleigh_residual"), "{f}");
     assert!(
-        caller.contains("__uint128_t f(r2sleigh_word_u64, r2sleigh_word_u64);"),
+        caller.contains("r2sleigh_unproven_u128 f(r2sleigh_unproven_u64, r2sleigh_unproven_u64);"),
         "{caller}"
     );
     assert!(
@@ -494,7 +494,7 @@ const SECOND_READ_PAST_A_JUMP: &[u8] = &[
 fn a_second_register_read_past_the_call_s_block_is_half_of_the_result() {
     let functions = [("f", BASE, 7), ("caller", BASE + 0x10, 0x0b)];
     let f = rendered(Literal::of_code(SECOND_READ_PAST_A_JUMP, &functions));
-    assert!(f.starts_with("__uint128_t f("), "{f}");
+    assert!(f.starts_with("r2sleigh_unproven_u128 f("), "{f}");
     assert!(
         f.contains("a call reads the result (assuming ub-free)"),
         "{f}"
@@ -525,7 +525,7 @@ const PAIR_THROUGH_A_MERGE: &[u8] = &[
 fn a_high_half_merged_from_two_paths_is_half_of_the_result() {
     let functions = [("f", BASE, 0x15), ("caller", BASE + 0x20, 9)];
     let f = rendered(Literal::of_code(PAIR_THROUGH_A_MERGE, &functions));
-    assert!(f.starts_with("__uint128_t f("), "{f}");
+    assert!(f.starts_with("r2sleigh_unproven_u128 f("), "{f}");
     assert!(!f.contains("r2sleigh_residual"), "{f}");
 }
 
@@ -548,7 +548,7 @@ fn an_aarch64_value_in_x1_x0_is_one_result_where_callers_read_x1() {
     let functions = [("f", BASE, 0x0c), ("caller", BASE + 0x10, 0x0c)];
     let program = || Literal::of_code(A64_PAIR, &functions).in_aarch64();
     let f = rendered(program());
-    assert!(f.starts_with("__uint128_t f("), "{f}");
+    assert!(f.starts_with("r2sleigh_unproven_u128 f("), "{f}");
     assert!(!f.contains("r2sleigh_residual"), "{f}");
     let caller = analysed_at(program(), BASE + 0x10);
     assert!(caller.contains(">> 64U"), "{caller}");
@@ -582,8 +582,8 @@ fn a_pair_a_callee_returns_on_is_its_callers_pair() {
         ("g", BASE + 0x20, 8),
     ];
     let f = rendered(Literal::of_code(CLOBBERED_SECOND, &functions));
-    assert!(f.starts_with("__uint128_t f("), "{f}");
-    assert!(f.contains("__uint128_t g(void);"), "{f}");
+    assert!(f.starts_with("r2sleigh_unproven_u128 f("), "{f}");
+    assert!(f.contains("r2sleigh_unproven_u128 g(void);"), "{f}");
     assert!(!f.contains("second register is open"), "{f}");
 }
 
@@ -607,7 +607,7 @@ fn a_byte_written_over_the_callers_register_is_no_half_of_the_result() {
     let functions = [("f", BASE, 0x0a), ("caller", BASE + 0x10, 9)];
     let f = rendered(Literal::of_code(BYTE_OVER_THE_CALLERS, &functions));
     assert!(
-        f.starts_with("r2sleigh_result_u64 f(r2sleigh_word_u64 arg0)"),
+        f.starts_with("r2sleigh_result_u64 f(r2sleigh_unproven_u64 arg0)"),
         "{f}"
     );
     assert!(!f.contains("second register is open"), "{f}");
@@ -632,7 +632,7 @@ const FOLDED_PAIR: &[u8] = &[
 fn a_call_the_walk_folds_is_a_call_whose_reads_count() {
     let functions = [("f", BASE, 7), ("caller", BASE + 0x10, 0x0d)];
     let f = rendered(Literal::of_code(FOLDED_PAIR, &functions));
-    assert!(f.starts_with("__uint128_t f("), "{f}");
+    assert!(f.starts_with("r2sleigh_unproven_u128 f("), "{f}");
     let caller = analysed_at(Literal::of_code(FOLDED_PAIR, &functions), BASE + 0x10);
     assert!(caller.contains(">> 64U"), "{caller}");
     assert!(!caller.contains("r2sleigh_residual"), "{caller}");
@@ -734,9 +734,9 @@ fn a_call_in_a_switch_arm_reads_the_result_as_any_call_does() {
     );
     let text = rendered(program);
     // Code at 0x1061 no body holds may call `f` too: the width is `f`'s own (R3, D721).
-    assert!(text.starts_with("r2sleigh_word_u32 f("), "{text}");
+    assert!(text.starts_with("r2sleigh_unproven_u32 f("), "{text}");
     assert!(text.contains("a call reads the result"), "{text}");
-    assert!(!text.contains("unproven"), "{text}");
+    assert!(!text.contains("the result is unproven"), "{text}");
     assert!(!text.contains("r2sleigh_residual"), "{text}");
 }
 
@@ -1173,8 +1173,8 @@ fn header_of_f(program: Literal) -> String {
 fn a_result_read_narrower_than_its_body_writes_is_the_bodys_width() {
     let functions = [("f", BASE, 0x04), ("caller", BASE + 0x10, 0x08)];
     let text = rendered(Literal::of_code(READ_AS_BYTE_ONCE, &functions));
-    assert!(text.starts_with("r2sleigh_word_u32 f("), "{text}");
-    assert!(!text.contains("unproven"), "{text}");
+    assert!(text.starts_with("r2sleigh_unproven_u32 f("), "{text}");
+    assert!(!text.contains("the result is unproven"), "{text}");
 }
 
 /// Two ways in read AL and EAX of a body that writes EAX: the body's width, not the widest read's (R3).
@@ -1186,7 +1186,7 @@ fn readers_of_two_widths_take_the_bodys_width() {
         ("other", BASE + 0x20, 0x08),
     ];
     let header = header_of_f(Literal::of_code(READ_AS_BYTE, &functions));
-    assert!(header.starts_with("r2sleigh_word_u32 f("), "{header}");
+    assert!(header.starts_with("r2sleigh_unproven_u32 f("), "{header}");
 }
 
 /// rv -O0 `fcn_1521`'s shape: `f`'s result is what an indirect call left (`call rdi`); its caller
@@ -1236,8 +1236,8 @@ const READ_AS_BYTE_AND_TAKEN: &[u8] = &[
 fn a_result_whose_ways_in_are_not_all_known_is_the_bodys_width() {
     let functions = [("f", BASE, 0x04), ("caller", BASE + 0x10, 0x12)];
     let text = rendered(Literal::of_code(READ_AS_BYTE_AND_TAKEN, &functions));
-    assert!(text.starts_with("r2sleigh_word_u32 f("), "{text}");
-    assert!(!text.contains("unproven"), "{text}");
+    assert!(text.starts_with("r2sleigh_unproven_u32 f("), "{text}");
+    assert!(!text.contains("the result is unproven"), "{text}");
 }
 
 /// `f` is `lea rax, [rdi + 8]; ret`, and its one caller stores all of RAX.
@@ -1258,6 +1258,6 @@ const READ_AS_WORD: &[u8] = &[
 fn a_pointer_wide_result_no_evidence_types_is_a_word() {
     let functions = [("f", BASE, 0x05), ("caller", BASE + 0x10, 0x09)];
     let text = rendered(Literal::of_code(READ_AS_WORD, &functions));
-    assert!(text.starts_with("r2sleigh_word_u64 f("), "{text}");
-    assert!(!text.contains("unproven"), "{text}");
+    assert!(text.starts_with("r2sleigh_unproven_u64 f("), "{text}");
+    assert!(!text.contains("the result is unproven"), "{text}");
 }

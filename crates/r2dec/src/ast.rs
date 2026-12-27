@@ -135,6 +135,8 @@ pub enum CExpr {
     Comma(Vec<CExpr>),
     /// Parenthesized expression.
     Paren(Box<CExpr>),
+    /// An expression and what is proven of it that its type does not say, printed as a comment.
+    Noted { expr: Box<CExpr>, note: String },
 }
 
 /// Unary operators.
@@ -495,7 +497,7 @@ impl CExpr {
     /// Get operator precedence (higher = binds tighter).
     pub fn precedence(&self) -> u8 {
         match self {
-            Self::Observed { expr, .. } => expr.precedence(),
+            Self::Observed { expr, .. } | Self::Noted { expr, .. } => expr.precedence(),
             Self::Comma(_) => 1,
             Self::Binary {
                 op:
@@ -624,6 +626,10 @@ impl CExpr {
             Self::Deref(inner) => Self::Deref(Box::new(f(*inner))),
             Self::Comma(items) => Self::Comma(items.into_iter().map(f).collect()),
             Self::Paren(inner) => Self::Paren(Box::new(f(*inner))),
+            Self::Noted { expr, note } => Self::Noted {
+                expr: Box::new(f(*expr)),
+                note,
+            },
             leaf => leaf,
         }
     }
@@ -641,6 +647,7 @@ impl CExpr {
             | Self::AddrOf(expr)
             | Self::Deref(expr)
             | Self::Paren(expr)
+            | Self::Noted { expr, .. }
             | Self::Member { base: expr, .. }
             | Self::PtrMember { base: expr, .. } => vec![expr],
             Self::Binary { left, right, .. }
@@ -672,7 +679,8 @@ impl CExpr {
             | Self::Sizeof(operand)
             | Self::AddrOf(operand)
             | Self::Deref(operand)
-            | Self::Paren(operand) => operand.visit(f),
+            | Self::Paren(operand)
+            | Self::Noted { expr: operand, .. } => operand.visit(f),
             Self::Binary { left, right, .. } => {
                 left.visit(f);
                 right.visit(f);
@@ -731,6 +739,7 @@ impl CExpr {
             | Self::AddrOf(operand)
             | Self::Deref(operand)
             | Self::Paren(operand)
+            | Self::Noted { expr: operand, .. }
             | Self::Member { base: operand, .. }
             | Self::PtrMember { base: operand, .. } => operand.visit_mut(f),
             Self::Binary { left, right, .. }
@@ -797,7 +806,8 @@ impl CExpr {
             Self::Sizeof(operand)
             | Self::AddrOf(operand)
             | Self::Deref(operand)
-            | Self::Paren(operand) => operand.visit_types_mut(f),
+            | Self::Paren(operand)
+            | Self::Noted { expr: operand, .. } => operand.visit_types_mut(f),
             Self::Observed { expr, .. } => expr.visit_types_mut(f),
             Self::Binary { left, right, .. } => {
                 left.visit_types_mut(f);
@@ -2414,7 +2424,8 @@ fn inspect_expr_observations<E>(
         | CExpr::Sizeof(operand)
         | CExpr::AddrOf(operand)
         | CExpr::Deref(operand)
-        | CExpr::Paren(operand) => inspect_expr_observations(operand, inspect)?,
+        | CExpr::Paren(operand)
+        | CExpr::Noted { expr: operand, .. } => inspect_expr_observations(operand, inspect)?,
         CExpr::Binary { left, right, .. } => {
             inspect_expr_observations(left, inspect)?;
             inspect_expr_observations(right, inspect)?;
@@ -2499,7 +2510,8 @@ fn strip_expr_observations(expr: &mut CExpr) {
         | CExpr::Sizeof(operand)
         | CExpr::AddrOf(operand)
         | CExpr::Deref(operand)
-        | CExpr::Paren(operand) => strip_expr_observations(operand),
+        | CExpr::Paren(operand)
+        | CExpr::Noted { expr: operand, .. } => strip_expr_observations(operand),
         CExpr::Binary { left, right, .. } => {
             strip_expr_observations(left);
             strip_expr_observations(right);

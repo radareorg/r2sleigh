@@ -42,5 +42,5 @@ fn an_arm64_pe_is_no_aapcs64_and_its_long_result_is_never_eight_bytes() {
         text.contains("no calling convention for aarch64 64"),
         "{text}"
     );
-    assert!(!text.contains("r2sleigh_word_u64"), "{text}");
+    assert!(!text.contains("r2sleigh_unproven_u64"), "{text}");
 }

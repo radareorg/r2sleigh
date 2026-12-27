@@ -480,7 +480,10 @@ fn exact_source_return_type_preserves_signed_i32_with_matching_certificate() {
     assert_eq!(
         facts.return_type(),
         Some(&ReturnTypeFact::Decided {
-            ty: signature.ret_type.expect("declared"),
+            ty: crate::PrintedType::declared(
+                signature.ret_type.expect("declared"),
+                crate::Declaration::of_test(r2source::Basis::Declared),
+            ),
             by: ReturnTypeEvidence::ExactSource,
         })
     );
@@ -2319,7 +2322,10 @@ fn a_recovered_graph_is_a_written_carrier_and_a_read_one_the_exact_type() {
     assert_eq!(
         decide(&signed_i32_return_source(true, true)),
         ReturnTypeFact::Decided {
-            ty: int32,
+            ty: crate::PrintedType::declared(
+                int32,
+                crate::Declaration::of_test(r2source::Basis::Declared),
+            ),
             by: ReturnTypeEvidence::ExactSource,
         }
     );
@@ -2440,7 +2446,9 @@ fn a_naturally_padded_aggregate_is_defined() {
     let definition = definitions.get("pair").expect("the natural layout");
     assert!(!definition.is_union);
     assert_eq!(definition.members.len(), 2);
-    assert_eq!(definition.members[1], (CTypeLike::int(32), "i".to_owned()));
+    let (ty, name) = &definition.members[1];
+    assert_eq!((ty.ty(), name.as_str()), (&CTypeLike::int(32), "i"));
+    assert!(ty.declaration().is_some());
 }
 
 /// A packed pair (`i` at byte 1, 5 bytes) is not what C lays those members out as: refused.
@@ -2496,25 +2504,6 @@ fn a_float_result_is_the_low_lane_of_the_float_register() {
     assert!(!super::float_lane(xmm0, register(0x1208, 8)));
     assert!(!super::float_lane(xmm0, register(0x1200, 2)));
     assert!(!super::float_lane(None, register(0x1200, 8)));
-}
-
-/// Recovered signedness refines a scalar of the same width and other sign, a typedef's included.
-#[test]
-fn recovered_signedness_outranks_a_typedef_of_the_other_sign() {
-    let signed = CTypeLike::Int {
-        bits: 32,
-        signedness: crate::Signedness::Signed,
-    };
-    let outranks = |existing: &CTypeLike| {
-        super::prepared::recovered_scalar_signedness_outranks(existing, &signed, 64)
-    };
-    assert!(outranks(&CTypeLike::named("mine_t", CTypeLike::uint(32))));
-    assert!(outranks(&CTypeLike::uint(32)));
-    assert!(!outranks(&CTypeLike::typedef("int32_t")));
-    assert!(!outranks(&CTypeLike::named(
-        "node",
-        CTypeLike::Struct("node".into())
-    )));
 }
 
 /// x86-64 `f(a, b)` at 0x402000, each a `uint32_t` in the low half of rdi and rsi, whose body
@@ -2595,7 +2584,7 @@ fn a_callee_signature_spells_an_unread_parameter_at_its_interface_carrier() {
     )
     .expect("a request");
     let analysis = crate::build_source_owned_type_analysis(request).expect("an analysis");
-    let word = crate::unstated_word(32);
+    let word = crate::unproven_parameter(32);
     let expected = crate::FunctionType {
         return_type: CTypeLike::Void,
         params: vec![word.clone(), word],
@@ -2708,7 +2697,7 @@ fn unstated_callee_signature(variadic: bool) -> SourceOwnedCalleeSignature {
     let callee_body = low_half_parameters_reading_the_first(true);
     let unknown = crate::FunctionType {
         return_type: CTypeLike::Unknown,
-        params: vec![crate::unstated_word(32), crate::unstated_word(32)],
+        params: vec![crate::unproven_parameter(32), crate::unproven_parameter(32)],
         result_basis: r2source::Basis::CarrierWidth,
         bases: vec![r2source::Basis::CarrierWidth; 2],
         variadic,
@@ -2785,10 +2774,7 @@ fn declared_result_of_an_unstated_callee(
 /// mints no site interface or reads a wider carrier: one declaration per callee (D350, D201).
 #[test]
 fn every_call_declares_an_unstated_result_as_its_header_does() {
-    let word = |bits| CTypeLike::Int {
-        bits,
-        signedness: crate::Signedness::Unsigned,
-    };
+    let word = crate::unproven_parameter;
     assert_eq!(
         declared_result_of_an_unstated_callee(None, true),
         Some(word(32))
@@ -2854,7 +2840,7 @@ fn calls_stating_two_declarations_of_one_callee_leave_it_none() {
     };
     assert_eq!(
         declared_results_of_an_unstated_callee(&[Some(pair)], false),
-        vec![Some(CTypeLike::uint(128))]
+        vec![Some(crate::unproven_parameter(128))]
     );
 }
 
@@ -3101,7 +3087,8 @@ fn a_carrier_result_declares_the_integer_carrier_s_word() {
             second: None,
         })
         .expect("its declaration");
-    assert_eq!(declaration.signature.return_type, CTypeLike::uint(64));
+    let word = crate::unproven_parameter(64);
+    assert_eq!(declaration.signature.return_type, word);
     assert!(declaration.signature.variadic);
 }
 
@@ -3130,7 +3117,8 @@ fn a_call_reads_a_declared_result_at_the_lane_it_takes() {
         64,
     )
     .expect("a pair declaration");
-    assert_eq!(pair.read_type(whole(rax), None), Some(CTypeLike::uint(64)));
+    let half = Some(crate::unproven_parameter(64));
+    assert_eq!(pair.read_type(whole(rax), None), half);
     let register = import_interface(r2ssa::SourceFunctionReturn::Register { storage: rax });
     let register =
         SourceOwnedCalleeSignature::declared(0x5000, register, import_signature(int64.clone()), 64)
@@ -3391,8 +3379,8 @@ fn a_width_only_parameter_the_body_loads_through_is_a_pointer() {
     let solved = SolvedFunction::of(&source, &BTreeMap::new(), 64);
     let mut facts = FunctionFacts::default();
     assert!(facts.apply_exact_source_signature(&source, &solved));
-    let pointer = CTypeLike::Pointer(Box::new(crate::unstated_word(32)));
-    let row = crate::SlotType::Pointer(pointer, r2source::Basis::Dereferenced);
+    let pointer = crate::PrintedType::undeclared(&CTypeLike::ptr(CTypeLike::i32()));
+    let row = crate::SlotType::read(pointer, r2source::Basis::Dereferenced);
     assert_eq!(
         facts.types.parameter_types.row(0),
         Some(&crate::ParameterType::stated(row))
@@ -3463,7 +3451,7 @@ fn recovered_row(
 }
 
 /// An unproven slot is the top of its width: a pointer survives it, alone it spells unproven, and
-/// a meet at bottom spells unproven too, never the unstated word (D862, D265).
+/// a meet at bottom spells unproven too, and an unproven carrier bounds nothing (D862, D884).
 #[test]
 fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
     use crate::PointerRefusal::{ClassConflict, HandedUnproven, IntegerBound};
@@ -3471,49 +3459,32 @@ fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
     let pointer = CTypeLike::Pointer(Box::new(CTypeLike::Struct("node".into())));
     let unproven = crate::unproven_parameter(64);
     let long = CTypeLike::int(64);
-    let spelled = |row: &crate::ParameterType| (row.ty.spelled(), row.refused);
+    let spelled = |row: &crate::ParameterType| (row.ty.spelled().clone(), row.refused);
     // mujs `Math_abs` hands `J` to `js_tonumber`'s unproven slot and `js_pushnumber`'s pointer.
     let handed = handed_to_two_callees([
-        (unproven.clone(), CarrierWidth),
+        (crate::unproven_result(64), CarrierWidth),
         (pointer.clone(), Declared),
     ]);
     assert_eq!(handed.ty, Some(pointer.clone()));
-    assert_eq!(
-        handed.row.ty,
-        crate::SlotType::Pointer(pointer.clone(), Declared)
-    );
+    // The callee declares its slot, not `J`: the row claims a pointer and rests on the solve.
+    let printed = crate::unproven_pointer();
+    assert_eq!(handed.row.ty.spelled(), &printed);
+    assert_eq!(handed.row.ty.basis(), r2source::Basis::Solved);
     assert_eq!(handed.row.refused, None);
     let [unspelled, spelled_already] = handed.recovered;
-    assert_eq!(
-        unspelled.as_ref().map(spelled),
-        Some((pointer.clone(), None))
-    );
+    assert_eq!(unspelled.as_ref().map(spelled), Some((printed, None)));
     assert_eq!(spelled_already, None, "a spelled pointer is not restated");
-    // Doubt alone: the carrier unproven, the cause named on every path, never the unstated word.
-    let handed = handed_to_two_callees([
-        (unproven.clone(), CarrierWidth),
-        (unproven.clone(), CarrierWidth),
-    ]);
-    assert_eq!(handed.ty, Some(unproven.clone()));
-    assert_eq!(
-        spelled(&handed.row),
-        (unproven.clone(), Some(HandedUnproven))
-    );
-    for row in handed.recovered {
-        assert_eq!(
-            row.as_ref().map(spelled),
-            Some((unproven.clone(), Some(HandedUnproven)))
-        );
-    }
-    // Two doubts of one spelling keep it; two spellings agree on none, so read the parameter's.
+    // Doubt alone: the carrier unproven, its cause named.
     let result = crate::unproven_result(64);
     let handed = handed_to_two_callees([
         (result.clone(), CarrierWidth),
         (result.clone(), CarrierWidth),
     ]);
     assert_eq!(handed.ty, Some(result.clone()));
-    let handed = handed_to_two_callees([(result, CarrierWidth), (unproven.clone(), CarrierWidth)]);
-    assert_eq!(handed.ty, Some(unproven.clone()));
+    assert_eq!(
+        spelled(&handed.row),
+        (unproven.clone(), Some(HandedUnproven))
+    );
     // A pointer and a signed integer have no common type: neither, and no integer. Declared, the
     // integer slot is the cause; read from callee bodies, the class's conflict is.
     let handed = handed_to_two_callees([(pointer.clone(), Declared), (long.clone(), Declared)]);
@@ -3522,8 +3493,8 @@ fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
     let handed = handed_to_two_callees([(pointer, CarrierWidth), (long, CarrierWidth)]);
     assert_eq!(handed.ty, None);
     assert_eq!(spelled(&handed.row), (unproven, Some(ClassConflict)));
-    // The unstated word still bounds nothing and refuses nothing (D265).
-    let word = crate::unstated_word(64);
+    // An unproven carrier bounds nothing and refuses nothing (D265, D884).
+    let word = crate::unproven_parameter(64);
     let handed =
         handed_to_two_callees([(word.clone(), CarrierWidth), (word.clone(), CarrierWidth)]);
     assert_eq!(handed.ty, None);
@@ -3653,13 +3624,12 @@ fn a_declared_void_pointer_binds_its_own_variable_alone() {
     assert!(facts.apply_exact_source_signature(&source, &solved));
     let learned = facts.types.parameter_types.clone();
     let void = CTypeLike::ptr(CTypeLike::Void);
-    let by = r2source::Basis::Declared;
-    assert_eq!(
-        learned.row(0).map(|row| &row.ty),
-        Some(&crate::SlotType::Pointer(void.clone(), by))
-    );
+    let printed = crate::PrintedType::undeclared(&void);
+    let read = crate::SlotType::read(printed, r2source::Basis::Declared);
+    assert_eq!(learned.row(0).map(|row| &row.ty), Some(&read));
+    let by = crate::Declaration::of_test(r2source::Basis::Declared);
     let mut declared = learned.clone();
-    let row = crate::ParameterType::stated(crate::SlotType::Declared(void, by));
+    let row = crate::ParameterType::stated(crate::SlotType::declared(void, by));
     declared.set(0, row);
     let projection = r2ssa::MachineProjection::from_artifact(&source).expect("projected");
     let parameter = (source.facts().boundaries.parameters[&0].value()).expect("placed");

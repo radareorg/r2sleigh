@@ -3,18 +3,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use r2ssa::{ObjectKind, SSAOp, SSAVar, SsaArtifact};
 
+use crate::PrintedType;
 use crate::convert::CTypeLike;
 
 use crate::analysis::{InferredSignature, InferredSignatureParam};
 use crate::model::Signedness;
 use crate::prepare::recover_signature_params_from_prepared_ssa;
-use crate::signedness::ScalarSignednessEvidence;
-use r2ssa::dense::IdMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SignatureParamCandidate {
     pub name: String,
-    pub ty: CTypeLike,
+    pub ty: PrintedType,
     pub arg_index: usize,
     pub size_bytes: u32,
 }
@@ -47,21 +46,19 @@ pub(crate) fn infer_signature_from_prepared_ssa(
     let recovered_params = recover_signature_params_from_prepared_ssa(prepared, ptr_bits);
     let certified_parameter_widths = certified_parameter_memory_widths(prepared);
 
-    let mut canonical_params = recovered_params
+    let canonical_params = recovered_params
         .iter()
         .map(|param| {
             let certified_ty = certified_parameter_pointer_type(
                 param.initial_ty.clone(),
                 certified_parameter_widths.get(&param.arg_index),
             );
-            let aggregate = (solved.records.get(&param.arg_index))
-                .map(|record| CTypeLike::Pointer(Box::new(CTypeLike::Struct(record.tag.clone()))));
+            let aggregate = (solved.records.get(&param.arg_index)).map(PrintedType::own_record);
             let ty = aggregate.unwrap_or_else(|| {
-                param
+                let solved = param
                     .value
-                    .and_then(|value| evidence_types.value_type(value))
-                    .cloned()
-                    .unwrap_or(certified_ty)
+                    .and_then(|value| evidence_types.value_type(value));
+                signature_type(solved.unwrap_or(&certified_ty), ptr_bits)
             });
             SignatureParamCandidate {
                 name: param.name.clone(),
@@ -71,7 +68,6 @@ pub(crate) fn infer_signature_from_prepared_ssa(
             }
         })
         .collect::<Vec<_>>();
-    refine_parameter_signedness(&recovered_params, &solved.signedness, &mut canonical_params);
 
     build_inferred_signature(
         &function_name,
@@ -117,103 +113,20 @@ fn certified_memory_parameter(
         })
 }
 
-/// Each parameter a certified access addresses, as a pointer to the record its accesses lay
-/// out, else to the one width they read, its sign unstated (D265) unless a float (D353), or `void`.
+/// Each parameter a certified access addresses: a pointer to the record its accesses lay out, else
+/// one that claims no pointee (D884).
 pub(crate) fn certified_parameter_pointers(
     prepared: &SsaArtifact,
     records: &BTreeMap<usize, crate::records::InferredRecord>,
-) -> BTreeMap<usize, CTypeLike> {
-    let floats = pointee_floats(prepared);
-    certified_parameter_memory_widths(prepared)
-        .into_iter()
-        .map(|(index, widths)| {
-            if let Some(record) = records.get(&index) {
-                let tag = CTypeLike::Struct(record.tag.clone());
-                return (index, CTypeLike::Pointer(Box::new(tag)));
-            }
-            let pointer = match certified_parameter_pointer_type(CTypeLike::Void, Some(&widths)) {
-                CTypeLike::Pointer(inner) => match *inner {
-                    // A pointee every access carries as a float of its width is that float (D353).
-                    CTypeLike::Int {
-                        bits: bits @ (32 | 64),
-                        ..
-                    } if floats.get(&(index, bits)) == Some(&true) => {
-                        CTypeLike::Pointer(Box::new(CTypeLike::Float(bits)))
-                    }
-                    CTypeLike::Int { bits, .. } => {
-                        CTypeLike::Pointer(Box::new(crate::unstated_word(bits)))
-                    }
-                    inner => CTypeLike::Pointer(Box::new(inner)),
-                },
-                other => other,
-            };
-            (index, pointer)
-        })
-        .collect()
-}
-
-/// Whether every certified access at `(parameter, bits)` carries a float: each load used only by
-/// float operations (through copies and merges), each store of one's result (D353). O(uses).
-fn pointee_floats(prepared: &SsaArtifact) -> BTreeMap<(usize, u32), bool> {
-    let graph = prepared.graph();
-    // One visited set for every load, cleared of what each walk touched: O(uses reached).
-    let mut seen = r2ssa::dense::IdSet::new(graph.values.len());
-    let written_as_float = |value: r2ssa::ValueId| {
-        (graph.def_inst(value).and_then(|inst| graph.op(inst)))
-            .and_then(SSAOp::float_op)
-            .is_some_and(r2il::FloatOp::writes_float)
+) -> BTreeMap<usize, PrintedType> {
+    let pointer = |index: usize| match records.get(&index) {
+        Some(record) => PrintedType::own_record(record),
+        None => PrintedType::undeclared(&CTypeLike::ptr(CTypeLike::Void)),
     };
-    let mut floats = BTreeMap::<(usize, u32), bool>::new();
-    for access in prepared.certificates().memory_accesses.values() {
-        let Some(index) = certified_memory_parameter(prepared, access) else {
-            continue;
-        };
-        let float = access.value.is_some_and(|value| match access.is_write {
-            true => written_as_float(value),
-            false => read_as_float(graph, value, &mut seen),
-        });
-        let cell = floats
-            .entry((index, access.width.saturating_mul(8)))
-            .or_insert(true);
-        *cell &= float;
-    }
-    floats
-}
-
-/// Whether an operation reads its operands as IEEE 754 bits (r2il's `FloatOp`).
-fn reads_float(op: &SSAOp<r2ssa::ValueId>) -> bool {
-    op.float_op().is_some_and(r2il::FloatOp::reads_float)
-}
-
-/// Whether every use of `value`, through copies and merges, reads it as a float and one is
-/// reached; `seen` is left as it was found.
-fn read_as_float(
-    graph: &r2ssa::SsaGraph,
-    value: r2ssa::ValueId,
-    seen: &mut r2ssa::dense::IdSet<r2ssa::ValueId>,
-) -> bool {
-    let (mut pending, mut touched, mut any, mut other) = (vec![value], Vec::new(), false, false);
-    while let Some(value) = pending.pop().filter(|_| !other) {
-        if !seen.insert(value) {
-            continue;
-        }
-        touched.push(value);
-        for site in graph.use_sites(value) {
-            match graph
-                .inst(site.inst)
-                .map(|inst| (&inst.payload, inst.output))
-            {
-                Some((r2ssa::InstPayload::Op(SSAOp::Copy { dst, .. }), _)) => pending.push(*dst),
-                Some((r2ssa::InstPayload::Phi { .. }, output)) => pending.extend(output),
-                Some((r2ssa::InstPayload::Op(op), _)) if reads_float(op) => any = true,
-                _ => other = true,
-            }
-        }
-    }
-    for value in touched {
-        seen.remove(value);
-    }
-    any && !other
+    let accesses = prepared.certificates().memory_accesses.values();
+    (accesses.filter_map(|access| certified_memory_parameter(prepared, access)))
+        .map(|index| (index, pointer(index)))
+        .collect()
 }
 
 fn certified_parameter_pointer_type(
@@ -241,38 +154,6 @@ fn certified_parameter_pointer_type(
         bits,
         signedness: Signedness::Unknown,
     }))
-}
-
-/// The sign the body's operations state of each scalar parameter whose type states none; how a load
-/// through a pointer is used states none of the pointee, which a program may cast (D265).
-fn refine_parameter_signedness(
-    recovered_params: &[RecoveredSignatureParam],
-    inferred: &IdMap<r2ssa::ValueId, BTreeSet<ScalarSignednessEvidence>>,
-    params: &mut [SignatureParamCandidate],
-) {
-    for param in params {
-        let CTypeLike::Int { signedness, .. } = &mut param.ty else {
-            continue;
-        };
-        if *signedness != Signedness::Unknown {
-            continue;
-        }
-        let observed = recovered_params
-            .iter()
-            .find(|recovered| recovered.arg_index == param.arg_index)
-            .and_then(|recovered| recovered.value)
-            .and_then(|value| inferred.get(value));
-        let stated = observed.and_then(|observed| {
-            crate::SignFact::of(
-                observed.contains(&ScalarSignednessEvidence::Signed),
-                observed.contains(&ScalarSignednessEvidence::Unsigned),
-            )
-            .signedness()
-        });
-        if let Some(stated) = stated {
-            *signedness = stated;
-        }
-    }
 }
 
 /// The same-width aliases parameter signedness flows through beside the
@@ -460,24 +341,24 @@ pub(crate) fn materialize_signature_type_like(ty: CTypeLike, ptr_bits: u32) -> C
                 len,
             )
         }
-        CTypeLike::Unknown => crate::unstated_word(ptr_bits.max(8)),
+        CTypeLike::Unknown => crate::unproven_parameter(ptr_bits.max(8)),
         CTypeLike::Struct(name) if is_unmaterialized_aggregate_name(&name) => {
-            crate::unstated_word(ptr_bits.max(8))
+            crate::unproven_parameter(ptr_bits.max(8))
         }
         CTypeLike::Union(name) if is_unmaterialized_aggregate_name(&name) => {
-            crate::unstated_word(ptr_bits.max(8))
+            crate::unproven_parameter(ptr_bits.max(8))
         }
         CTypeLike::Enum(name) if is_unmaterialized_aggregate_name(&name) => {
-            crate::unstated_word(ptr_bits.max(8))
+            crate::unproven_parameter(ptr_bits.max(8))
         }
         CTypeLike::Typedef { name, .. } if name.trim().is_empty() => {
-            crate::unstated_word(ptr_bits.max(8))
+            crate::unproven_parameter(ptr_bits.max(8))
         }
         // No owner stated the sign, so C spells none (D265).
         CTypeLike::Int {
             bits: bits @ (8 | 16 | 32 | 64),
             signedness: Signedness::Unknown,
-        } => crate::unstated_word(bits),
+        } => crate::unproven_parameter(bits),
         other => other,
     }
 }
@@ -557,11 +438,11 @@ pub(crate) fn render_signature_type(ty: &CTypeLike, ptr_bits: u32) -> String {
         // `render_c_type_like` spells it; `int128_t` is not one.
         CTypeLike::Int {
             bits: 128,
-            signedness: Signedness::Signed | Signedness::Unknown,
+            signedness: Signedness::Signed,
         } => "__int128_t".to_string(),
         CTypeLike::Int {
             bits,
-            signedness: Signedness::Signed | Signedness::Unknown,
+            signedness: Signedness::Signed,
         } => format!("int{bits}_t"),
         CTypeLike::Int {
             bits: 8,
@@ -601,7 +482,11 @@ pub(crate) fn render_signature_type(ty: &CTypeLike, ptr_bits: u32) -> String {
         CTypeLike::Enum(name) => format!("enum {name}"),
         CTypeLike::Typedef { name, .. } => name,
         CTypeLike::Function { .. } | CTypeLike::UnprototypedFunction(_) => "void (*)()".to_string(),
-        CTypeLike::Unknown => "int64_t".to_string(),
+        CTypeLike::Unknown
+        | CTypeLike::Int {
+            signedness: Signedness::Unknown,
+            ..
+        } => crate::convert::render_c_type_like(ty),
     }
 }
 
@@ -632,9 +517,12 @@ fn normalize_inferred_param_name(
     uniquify_name(clean, used)
 }
 
-/// A type as an inferred signature states it: materialized, an unstated sign its word (D265).
-fn signature_type(ty: &CTypeLike, ptr_bits: u32) -> CTypeLike {
-    materialize_signature_type_like(ty.clone(), ptr_bits)
+/// A type as an inferred signature states it: what the body suggests, claiming no declaration.
+fn signature_type(ty: &CTypeLike, ptr_bits: u32) -> PrintedType {
+    match ty {
+        CTypeLike::Unknown => PrintedType::undeclared(&CTypeLike::uint(ptr_bits.max(8))),
+        ty => PrintedType::undeclared(ty),
+    }
 }
 
 pub(crate) fn build_inferred_signature(
@@ -665,22 +553,16 @@ pub(crate) fn build_inferred_signature(
                     gap_slot,
                     &mut used_param_names,
                 ),
-                ty: signature_type(
-                    &CTypeLike::Int {
-                        bits: ptr_bits.max(8),
-                        signedness: Signedness::Unknown,
-                    },
-                    ptr_bits,
-                ),
+                ty: signature_type(&CTypeLike::Unknown, ptr_bits).into_ty(),
             });
         }
         json_params.push(InferredSignatureParam {
             name: normalize_inferred_param_name(&param.name, slot, &mut used_param_names),
-            ty: signature_type(&param.ty, ptr_bits),
+            ty: param.ty.ty().clone(),
         });
     }
     // An undecided return states nothing.
-    let ret_type = ret_type.map(|ty| signature_type(ty, ptr_bits));
+    let ret_type = ret_type.map(|ty| materialize_signature_type_like(ty.clone(), ptr_bits));
     InferredSignature {
         function_name: function_name.to_string(),
         ret_type,
@@ -888,7 +770,7 @@ mod tests {
     }
 
     /// The pointee `f(p) { *p = op(5); }` is typed at, `op` written into an 8-byte temporary.
-    fn pointee_of_a_store(op: fn(r2il::Varnode, r2il::Varnode) -> r2il::R2ILOp) -> CTypeLike {
+    fn pointee_of_a_store(op: fn(r2il::Varnode, r2il::Varnode) -> r2il::R2ILOp) -> PrintedType {
         let mut block = r2il::R2ILBlock::new(0x1000, 4);
         block.push(op(
             r2il::Varnode::unique(0x40, 8),
@@ -917,20 +799,13 @@ mod tests {
             .expect("the store certifies a pointer")
     }
 
-    /// A store of a float's result is a float pointee; a float converted to an integer is not
-    /// one (D353: r2il's `FloatOp` states which results are IEEE 754 bits).
+    /// Neither a stored float result nor a float converted to an integer states a pointee (D884).
     #[test]
-    fn a_stored_float_result_types_its_pointee_and_an_integer_conversion_does_not() {
+    fn a_store_states_no_pointee() {
         let from_integer = pointee_of_a_store(|dst, src| r2il::R2ILOp::Int2Float { dst, src });
-        assert_eq!(
-            from_integer,
-            CTypeLike::Pointer(Box::new(CTypeLike::Float(64)))
-        );
+        assert_eq!(from_integer.ty(), &crate::unproven_pointer());
         let to_integer = pointee_of_a_store(|dst, src| r2il::R2ILOp::Float2Int { dst, src });
-        assert!(
-            !matches!(&to_integer, CTypeLike::Pointer(inner) if matches!(**inner, CTypeLike::Float(_))),
-            "{to_integer:?}"
-        );
+        assert_eq!(to_integer, from_integer);
     }
 
     #[test]
@@ -983,12 +858,12 @@ mod tests {
 
         assert_eq!(
             render_signature_type(&inferred.params[0].ty, 64),
-            "r2sleigh_word_u8*"
+            "r2sleigh_unproven_u8*"
         );
     }
 
     #[test]
-    fn prepared_signature_recovers_unsigned_scalar_through_certified_stack_reload() {
+    fn an_unsigned_use_through_a_certified_stack_reload_states_no_sign() {
         let mut block = r2il::R2ILBlock::new(0x1000, 4);
         block.push(r2il::R2ILOp::IntSub {
             dst: r2il::Varnode::unique(0x10, 8),
@@ -1039,14 +914,15 @@ mod tests {
 
         assert_eq!(
             render_signature_type(&inferred.params[0].ty, 64),
-            "uint64_t"
+            "r2sleigh_unproven_u64",
+            "an unsigned operation states no sign (D884)"
         );
     }
 
     /// `x0` is divided signed, and where it is zero reloaded with a word divided unsigned: the merge's
-    /// class has no common type, and the parameter keeps the sign its own use states, as its exact row does (D862).
+    /// class has no common type, and neither division states the parameter's sign (D862, D884).
     #[test]
-    fn a_parameter_keeps_its_own_sign_where_its_class_conflicts() {
+    fn a_signed_division_states_no_sign_of_its_parameter() {
         let (parameter, word) = (
             r2il::Varnode::register(0, 8),
             r2il::Varnode::unique(0x10, 8),
@@ -1106,7 +982,10 @@ mod tests {
         assert!(solved.evidence.class_doubt(value).is_some());
         assert_eq!(solved.evidence.value_type(value), None);
         let inferred = infer_signature_from_prepared_ssa(&prepared, &solved);
-        assert_eq!(render_signature_type(&inferred.params[0].ty, 64), "int64_t");
+        assert_eq!(
+            render_signature_type(&inferred.params[0].ty, 64),
+            "r2sleigh_unproven_u64"
+        );
     }
 
     #[test]
@@ -1313,19 +1192,13 @@ mod tests {
         let params = vec![
             SignatureParamCandidate {
                 name: "arg0".to_string(),
-                ty: CTypeLike::Int {
-                    bits: 64,
-                    signedness: Signedness::Unknown,
-                },
+                ty: PrintedType::undeclared(&CTypeLike::uint(64)),
                 arg_index: 0,
                 size_bytes: 8,
             },
             SignatureParamCandidate {
                 name: "arg6".to_string(),
-                ty: CTypeLike::Int {
-                    bits: 32,
-                    signedness: Signedness::Signed,
-                },
+                ty: PrintedType::undeclared(&CTypeLike::int(32)),
                 arg_index: 6,
                 size_bytes: 4,
             },
@@ -1337,11 +1210,14 @@ mod tests {
         for (slot, param) in inferred.params.iter().enumerate() {
             assert_eq!(param.name, format!("arg{slot}"));
         }
-        // A gap and a parameter no seed signs spell the unstated word (D265).
+        // A gap and a recovered integer spell the unproven carrier (D884).
         assert_eq!(
             render_signature_type(&inferred.params[1].ty, 64),
-            "r2sleigh_word_u64"
+            "r2sleigh_unproven_u64"
         );
-        assert_eq!(render_signature_type(&inferred.params[6].ty, 64), "int32_t");
+        assert_eq!(
+            render_signature_type(&inferred.params[6].ty, 64),
+            "r2sleigh_unproven_u32"
+        );
     }
 }

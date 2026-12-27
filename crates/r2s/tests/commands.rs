@@ -901,7 +901,7 @@ fn the_staged_frame_is_one_array_a_call_may_be_passed_into() {
         .join("../../tests/fixtures/float_calls_zig_aarch64_O2g");
     let staged = on(binary, "pdd @ main");
     for line in [
-        "_Alignas(16) uint8_t frame[32];",
+        "_Alignas(16) r2sleigh_unproven_u8 frame[32];",
         "call_store((double*)(uint64_t)(frame + 8U));",
         "(double*)(uint64_t)(frame + 8U));",
     ] {
@@ -1373,12 +1373,12 @@ mod dispatch_table {
             frame,
             // q0 is written on the path that skips the loop, so x0 or v0 is the result unproven;
             // each slot's fate follows radare2's line (D633).
-            "arg r2sleigh_word_u64 arg0 @ x0\n\
-             arg r2sleigh_word_u64 arg1 @ x1\n\
-             var uint32_t stack_m76 @ entry.sp-0x4c ; promoted\n\
+            "arg r2sleigh_unproven_u64 arg0 @ x0\n\
+             arg r2sleigh_unproven_u64 arg1 @ x1\n\
+             var r2sleigh_unproven_u32 stack_m76 @ entry.sp-0x4c ; promoted\n\
              var r2sleigh_unproven_u64 stack_m72 @ entry.sp-0x48 ; promoted\n\
              var struct r2sleigh_bits_192 stack_m64 @ entry.sp-0x40 ; in frame at +0x0\n\
-             var uint8_t frame[64] @ entry.sp-0x40\n\
+             var r2sleigh_unproven_u8 frame[64] @ entry.sp-0x40\n\
              var r2sleigh_unproven_u64 stack_m32 @ entry.sp-0x20 ; home of arg1, in frame at +0x20\n\
              var r2sleigh_unproven_u64 stack_m24 @ entry.sp-0x18 ; home of arg0, in frame at +0x28"
         );

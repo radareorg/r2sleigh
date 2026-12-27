@@ -62,10 +62,10 @@ pub use function_facts::{
     SourceOwnedFunctionFacts, UnprovenCause, admissible_declaration_type, admit_declaration_type,
     declaration_type_width_bits, unread_slot,
 };
-pub use parameter_types::{
-    IntegerDecl, ParameterType, ParameterTypes, PointerRefusal, SignFact, SlotType,
-    is_unstated_word, is_width_only, unproven_integer, unproven_parameter, unproven_result,
-    unstated_class, unstated_word, word_free,
+pub use parameter_types::{ParameterType, ParameterTypes, PointerRefusal, SlotType};
+pub use printed::{
+    Declaration, PrintedType, is_width_only, unproven_parameter, unproven_pointer, unproven_result,
+    word_free,
 };
 
 pub use model::{Signedness, Type};
@@ -79,3 +79,4 @@ pub use analysis::{
 
 mod data_object;
 mod parameter_types;
+mod printed;

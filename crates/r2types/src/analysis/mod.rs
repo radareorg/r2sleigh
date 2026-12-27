@@ -104,13 +104,15 @@ impl TypeAnalysis {
         .unwrap_or_else(|| {
             match (report.return_type()).and_then(crate::ReturnTypeFact::declared) {
                 Some(declared) => declared.clone(),
-                None => crate::unstated_word(ptr_bits),
+                None => crate::unproven_parameter(ptr_bits),
             }
         });
         let slots = match &signature {
             Some(signature) => signature.params.iter().map(|it| it.ty.is_some()).collect(),
             None => vec![true; interface?.parameters().len()],
         };
+        let unstated =
+            |bits| crate::PrintedType::undeclared(&CTypeLike::machine_bits(bits)).into_ty();
         let params = (slots.into_iter().enumerate())
             .map(|(slot, typed)| {
                 // The interface's projection of the carrier, which r2ssa mints the entry value
@@ -129,7 +131,7 @@ impl TypeAnalysis {
                 // The header's own fact (D265, D358): an extern spells each slot as it does.
                 Some(
                     crate::function_facts::parameter_fact(&self.source, report, slot, width_bits)
-                        .map_or_else(|| CTypeLike::machine_bits(width_bits), |fact| fact.value),
+                        .map_or_else(|| unstated(width_bits), |fact| fact.value),
                 )
             })
             .collect::<Option<Vec<_>>>()?;

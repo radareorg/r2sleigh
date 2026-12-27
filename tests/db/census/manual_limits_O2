@@ -22,14 +22,14 @@ NAME=0x1000004a8
 FILE=tests/fixtures/manual_limits_O2
 CMDS=aa; pdd @ 0x1000004a8
 EXPECT=<<EOF
-r2sleigh_word_u32 _struct_nested_array(void* arg0, int32_t arg1, r2sleigh_word_u32 arg2)
+r2sleigh_unproven_u32 _struct_nested_array(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1, r2sleigh_unproven_u32 arg2)
 {
-    uint64_t x8_2;
+    r2sleigh_unproven_u64 x8_2;
     r2sleigh_unproven_u32 tmp_1000004b0_8_1;
     r2sleigh_unproven_u32 tmp_1000004b4_4_1;
-    uint16_t tmp_1000004bc_8_1;
+    r2sleigh_unproven_u16 tmp_1000004bc_8_1;
     r2sleigh_unproven_u32 tmp_1000004c4_8_1;
-    uint16_t tmp_1000004c8_8_1;
+    r2sleigh_unproven_u16 tmp_1000004c8_8_1;
     r2sleigh_unproven_u32 tmp_1000004d4_8_1;
 
     /* r2dec proof: no individual construct is marked; 36 source obligations: 36 rendered, 0 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
@@ -60,28 +60,28 @@ FILE=tests/fixtures/manual_limits_O2
 CMDS=aa; pdd @ 0x1000004e0
 EXPECT=<<EOF
 struct fcn_1000004e0_arg1 {
-    uint32_t f_0;
-    uint8_t _pad_4[4];
-    uint64_t f_8;
-    uint64_t f_10;
-    uint64_t f_18;
+    r2sleigh_unproven_u32 f_0;
+    r2sleigh_unproven_u8 _pad_4[4];
+    r2sleigh_unproven_u64 f_8;
+    r2sleigh_unproven_u64 f_10;
+    r2sleigh_unproven_u64 f_18;
 };
 
-r2sleigh_word_u64 _out_param_parse(r2sleigh_word_u8* arg0, struct fcn_1000004e0_arg1* arg1)
+r2sleigh_unproven_u64 _out_param_parse(r2sleigh_unproven_u8* arg0, struct fcn_1000004e0_arg1* arg1)
 {
-    uint8_t tmp_1000004f4_8_1;
+    r2sleigh_unproven_u8 tmp_1000004f4_8_1;
     r2sleigh_unproven_u64 x9_1;
-    uint8_t tmpzr_1;
+    r2sleigh_unproven_u8 tmpzr_1;
     r2sleigh_unproven_u64 x10_1;
-    uint8_t tmp_100000504_8_1;
+    r2sleigh_unproven_u8 tmp_100000504_8_1;
     r2sleigh_unproven_u64 x12_1;
     r2sleigh_unproven_u64 tmp_100000518_8_1;
     r2sleigh_unproven_u64 x11_6;
     r2sleigh_unproven_u64 x16_2;
     r2sleigh_unproven_u64 x8_8;
-    uint8_t tmp_100000548_18_1;
+    r2sleigh_unproven_u8 tmp_100000548_18_1;
     r2sleigh_unproven_u32 tmp_lane_100000568_0_0_1;
-    uint8_t tmp_10000057c_18_1;
+    r2sleigh_unproven_u8 tmp_10000057c_18_1;
 
     /* r2dec proof: no individual construct is marked; 98 source obligations: 98 rendered, 0 elided, 0 refused; 29 statements rendered; a call reads the result (assuming ub-free); 1 structure laid out from a parameter's accesses; source local count unknown */
     {
@@ -135,12 +135,12 @@ NAME=0x100000594
 FILE=tests/fixtures/manual_limits_O2
 CMDS=aa; pdd @ 0x100000594
 EXPECT=<<EOF
-r2sleigh_word_u64 _fnv_fold(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_unproven_u64 _fnv_fold(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
-    uint64_t x8_1;
+    r2sleigh_unproven_u64 x8_1;
     r2sleigh_unproven_u64 x0_8;
     r2sleigh_unproven_u64 x1_1;
-    uint8_t tmp_1000005b4_8_1;
+    r2sleigh_unproven_u8 tmp_1000005b4_8_1;
     r2sleigh_unproven_u64 x10_1;
     r2sleigh_unproven_u64 tmp_1000005d0_8_1;
 
@@ -180,9 +180,9 @@ NAME=0x1000005dc
 FILE=tests/fixtures/manual_limits_O2
 CMDS=aa; pdd @ 0x1000005dc
 EXPECT=<<EOF
-r2sleigh_word_u64 _sparse_switch(int32_t arg0, int32_t arg1, r2sleigh_word_u32 arg2)
+r2sleigh_unproven_u64 _sparse_switch(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1, r2sleigh_unproven_u32 arg2)
 {
-    uint32_t tmp_100000600_5_1;
+    r2sleigh_unproven_u32 tmp_100000600_5_1;
     r2sleigh_unproven_u32 tmp_100000600_9_1;
 
     /* r2dec proof: 1 construct is marked below; 58 source obligations: 56 rendered, 0 elided, 0 refused, 2 residual; 14 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
@@ -227,26 +227,26 @@ NAME=0x100000650
 FILE=tests/fixtures/manual_limits_O2
 CMDS=aa; pdd @ 0x100000650
 EXPECT=<<EOF
-r2sleigh_word_u32 _table_walk(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_unproven_u32 _table_walk(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
-    uint64_t x0_1;
+    r2sleigh_unproven_u64 x0_1;
     r2sleigh_unproven_u64 x8_2;
     r2sleigh_unproven_u32 tmp_100000670_4_1;
     r2sleigh_unproven_u64 x8_3;
-    uint64_t x11_1;
-    uint16_t tmp_10000067c_8_1;
+    r2sleigh_unproven_u64 x11_1;
+    r2sleigh_unproven_u16 tmp_10000067c_8_1;
     r2sleigh_unproven_u64 x10_1;
-    uint64_t x12_2;
+    r2sleigh_unproven_u64 x12_2;
     r2sleigh_unproven_u64 x13_2;
-    uint64_t x12_3;
-    uint8_t tmp_10000068c_8_1;
+    r2sleigh_unproven_u64 x12_3;
+    r2sleigh_unproven_u8 tmp_10000068c_8_1;
     r2sleigh_unproven_u64 x14_1;
-    uint64_t x11_3;
-    uint8_t tmp_100000694_8_1;
+    r2sleigh_unproven_u64 x11_3;
+    r2sleigh_unproven_u8 tmp_100000694_8_1;
     r2sleigh_unproven_u64 tmp_1000006a0_8_1;
-    uint8_t tmp_10000065c_18_1;
+    r2sleigh_unproven_u8 tmp_10000065c_18_1;
     r2sleigh_unproven_u32 tmp_1000006bc_8_1;
-    uint64_t x0_5;
+    r2sleigh_unproven_u64 x0_5;
 
     /* r2dec proof: no individual construct is marked; 92 source obligations: 92 rendered, 0 elided, 0 refused; 49 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
@@ -343,17 +343,17 @@ NAME=0x1000006c8
 FILE=tests/fixtures/manual_limits_O2
 CMDS=aa; pdd @ 0x1000006c8
 EXPECT=<<EOF
-r2sleigh_word_u64 _state_machine(r2sleigh_word_u8* arg0)
+r2sleigh_unproven_u64 _state_machine(r2sleigh_unproven_u8* arg0)
 {
-    uint8_t tmp_1000006c8_8_1;
+    r2sleigh_unproven_u8 tmp_1000006c8_8_1;
     r2sleigh_unproven_u64 x11_1;
     r2sleigh_unproven_u64 x0_2;
     r2sleigh_unproven_u64 x10_2;
     r2sleigh_unproven_u64 x8_2;
-    uint64_t x9_2;
+    r2sleigh_unproven_u64 x9_2;
     r2sleigh_unproven_u32 tmp_1000007a8_0_1;
     r2sleigh_unproven_u32 tmp_10000078c_0_1;
-    uint8_t tmp_1000006f0_8_1;
+    r2sleigh_unproven_u8 tmp_1000006f0_8_1;
 
     /* r2dec proof: no individual construct is marked; 154 source obligations: 150 rendered, 4 elided, 0 refused; 58 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
@@ -601,7 +601,7 @@ static inline struct r2sleigh_bits_256 r2sleigh_bits_zero_extend_64_256(uint64_t
     return carrier;
 }
 
-r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u64 arg0, uint64_t arg1, r2sleigh_word_u32 arg2, r2sleigh_word_u32 arg3)
+r2sleigh_unproven_u64 _mem_scan2(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1, r2sleigh_unproven_u32 arg2, r2sleigh_unproven_u32 arg3)
 {
     r2sleigh_unproven_u8 tmp_lane_100000824_0_0_1;
     struct r2sleigh_bits_256 z1_1;
@@ -637,8 +637,8 @@ r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u64 arg0, uint64_t arg1, r2sleigh_wor
     struct r2sleigh_bits_256 z0_14;
     struct r2sleigh_bits_256 z0_15;
     struct r2sleigh_bits_256 z0_16;
-    __uint128_t tmp_lane_10000082c_1_0_1;
-    __uint128_t tmp_lane_10000082c_3_0_1;
+    r2sleigh_unproven_u128 tmp_lane_10000082c_1_0_1;
+    r2sleigh_unproven_u128 tmp_lane_10000082c_3_0_1;
     struct r2sleigh_bits_256 z27_1;
     struct r2sleigh_bits_256 z27_2;
     struct r2sleigh_bits_256 z27_3;
@@ -705,12 +705,12 @@ r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u64 arg0, uint64_t arg1, r2sleigh_wor
     struct r2sleigh_bits_256 z5_5;
     struct r2sleigh_bits_256 z6_5;
     struct r2sleigh_bits_256 z7_5;
-    __uint128_t tmp_lane_100000884_1_0_1;
-    __uint128_t tmp_lane_100000884_3_0_1;
+    r2sleigh_unproven_u128 tmp_lane_100000884_1_0_1;
+    r2sleigh_unproven_u128 tmp_lane_100000884_3_0_1;
     r2sleigh_unproven_u64 tmp_100000888_0_1;
-    __uint128_t tmp_lane_100000888_1_0_1;
+    r2sleigh_unproven_u128 tmp_lane_100000888_1_0_1;
     r2sleigh_unproven_u64 tmp_100000888_8_1;
-    __uint128_t tmp_lane_100000888_5_0_1;
+    r2sleigh_unproven_u128 tmp_lane_100000888_5_0_1;
     r2sleigh_unproven_u8 tmp_lane_100000890_1_0_1;
     r2sleigh_unproven_u8 tmp_lane_100000890_1_1_1;
     r2sleigh_unproven_u8 tmp_lane_100000890_3_0_1;
@@ -1222,7 +1222,7 @@ r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u64 arg0, uint64_t arg1, r2sleigh_wor
     r2sleigh_unproven_u64 tmp_lane_10000098c_1_1_1;
     r2sleigh_unproven_u64 tmp_lane_10000098c_1_2_1;
     struct r2sleigh_bits_256 z28_55;
-    __uint128_t tmp_lane_100000990_1_0_1;
+    r2sleigh_unproven_u128 tmp_lane_100000990_1_0_1;
     struct r2sleigh_bits_256 z27_59;
     struct r2sleigh_bits_256 z27_60;
     r2sleigh_unproven_u64 tmp_lane_100000998_0_0_1;
@@ -1468,7 +1468,7 @@ r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u64 arg0, uint64_t arg1, r2sleigh_wor
     struct r2sleigh_bits_256 z6_18;
     struct r2sleigh_bits_256 z6_19;
     struct r2sleigh_bits_256 z6_20;
-    uint64_t x10_6;
+    r2sleigh_unproven_u64 x10_6;
     r2sleigh_unproven_u64 x8_10;
     struct r2sleigh_bits_256 z0_213;
     struct r2sleigh_bits_256 z1_58;
@@ -1629,8 +1629,8 @@ r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u64 arg0, uint64_t arg1, r2sleigh_wor
     struct r2sleigh_bits_256 z0_216;
     r2sleigh_unproven_u64 tmp_100000aec_8_1;
     r2sleigh_unproven_u64 x10_9;
-    uint64_t x9_8;
-    uint8_t tmp_100000b18_8_1;
+    r2sleigh_unproven_u64 x9_8;
+    r2sleigh_unproven_u8 tmp_100000b18_8_1;
     r2sleigh_unproven_u64 x11_2;
     r2sleigh_unproven_u64 tmp_100000b28_8_1;
 
@@ -2800,26 +2800,26 @@ static inline struct r2sleigh_bits_256 r2sleigh_bits_zero_extend_64_256(uint64_t
     return carrier;
 }
 
-r2sleigh_word_u64 _main(r2sleigh_word_u32 arg0, r2sleigh_word_u64* arg1)
+r2sleigh_unproven_u64 _main(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u8* arg1)
 {
-    r2sleigh_word_u64 _fnv_fold(r2sleigh_word_u64, r2sleigh_word_u64);
-    r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u64, uint64_t, r2sleigh_word_u32, r2sleigh_word_u32);
-    r2sleigh_word_u64 _out_param_parse(r2sleigh_word_u8*, struct fcn_1000004e0_arg1*);
-    r2sleigh_word_u64 _sparse_switch(int32_t, int32_t, r2sleigh_word_u32);
-    r2sleigh_word_u64 _state_machine(r2sleigh_word_u8*);
-    r2sleigh_word_u32 _struct_nested_array(void*, int32_t, r2sleigh_word_u32);
-    r2sleigh_word_u32 _table_walk(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_unproven_u64 _fnv_fold(r2sleigh_unproven_u64, r2sleigh_unproven_u64);
+    r2sleigh_unproven_u64 _mem_scan2(r2sleigh_unproven_u64, r2sleigh_unproven_u64, r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u64 _out_param_parse(r2sleigh_unproven_u8*, struct fcn_1000004e0_arg1*);
+    r2sleigh_unproven_u64 _sparse_switch(r2sleigh_unproven_u32, r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u64 _state_machine(r2sleigh_unproven_u8*);
+    r2sleigh_unproven_u32 _struct_nested_array(r2sleigh_unproven_u8*, r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 _table_walk(r2sleigh_unproven_u64, r2sleigh_unproven_u64);
     extern char _manual_sink[];
 
     r2sleigh_unproven_u64 x0_1;
-    __uint128_t tmp_lane_100000b70_5_0_1;
-    __uint128_t tmp_lane_100000b80_5_0_1;
+    r2sleigh_unproven_u128 tmp_lane_100000b70_5_0_1;
+    r2sleigh_unproven_u128 tmp_lane_100000b80_5_0_1;
     struct r2sleigh_bits_256 z0_10;
     struct r2sleigh_bits_256 z0_11;
-    __uint128_t tmp_lane_100000b8c_1_0_1;
+    r2sleigh_unproven_u128 tmp_lane_100000b8c_1_0_1;
     r2sleigh_unproven_u64 x0_2;
     r2sleigh_unproven_u32 tmp_100000bb4_8_1;
-    uint64_t x0_3;
+    r2sleigh_unproven_u64 x0_3;
     r2sleigh_unproven_u64 x0_7;
     r2sleigh_unproven_u32 tmp_100000be0_8_1;
     r2sleigh_unproven_u64 x0_10;
@@ -2829,13 +2829,13 @@ r2sleigh_word_u64 _main(r2sleigh_word_u32 arg0, r2sleigh_word_u64* arg1)
     r2sleigh_unproven_u64 x1_6;
     r2sleigh_unproven_u64 x0_14;
     r2sleigh_unproven_u32 tmp_100000c44_8_1;
-    uint64_t x0_15;
+    r2sleigh_unproven_u64 x0_15;
     r2sleigh_unproven_u64 x0_19;
     r2sleigh_unproven_u32 tmp_100000c6c_8_1;
     r2sleigh_unproven_u64 x0_22;
     r2sleigh_unproven_u32 tmp_100000c90_8_1;
     r2sleigh_unproven_u32 tmp_100000c9c_8_1;
-    _Alignas(16) uint8_t frame[160];
+    _Alignas(16) r2sleigh_unproven_u8 frame[160];
 
     /* r2dec proof: no individual construct is marked; 171 source obligations: 151 rendered, 20 elided, 0 refused; 46 statements rendered; 1 data object type refused; a call reads the result (assuming ub-free); source local count unknown */
     {
@@ -2853,7 +2853,7 @@ r2sleigh_word_u64 _main(r2sleigh_word_u32 arg0, r2sleigh_word_u64* arg1)
         r2sleigh_store_u128((void*)(uint64_t)(frame + 0U), (__uint128_t)tmp_lane_100000b8c_1_0_1);
         r2sleigh_store_u128((void*)(uint64_t)((uint64_t)(frame + 0U) + (uint64_t)16U), (__uint128_t)tmp_lane_100000b8c_1_0_1);
         r2sleigh_store_u64((void*)((uint64_t)(frame + 0U) + (uint64_t)64U), (uint64_t)((uint64_t)(frame + 0U) + (uint64_t)72U));
-        x0_2 = (uint64_t)_struct_nested_array((void*)(uint64_t)((uint64_t)(frame + 0U) + (uint64_t)32U), (int32_t)((uint32_t)x0_1 & (uint32_t)1U), (uint32_t)arg0);
+        x0_2 = (uint64_t)_struct_nested_array((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 0U) + (uint64_t)32U), (uint32_t)((uint32_t)x0_1 & (uint32_t)1U), (uint32_t)arg0);
         tmp_100000bb4_8_1 = r2sleigh_load_u32((void*)&_manual_sink);
         r2sleigh_store_u32((void*)&_manual_sink, (uint32_t)((uint32_t)x0_2 + (uint32_t)tmp_100000bb4_8_1));
         if ((uint8_t)((int32_t)x0_1 < (int32_t)2U)) {
@@ -2862,13 +2862,13 @@ r2sleigh_word_u64 _main(r2sleigh_word_u32 arg0, r2sleigh_word_u64* arg1)
             x0_3 = r2sleigh_load_u64((void*)((uint64_t)arg1 + (uint64_t)1U * 8U));
         }
         {
-            x0_7 = _out_param_parse((r2sleigh_word_u8*)x0_3, (struct fcn_1000004e0_arg1*)(uint64_t)(frame + 0U));
+            x0_7 = _out_param_parse((r2sleigh_unproven_u8*)x0_3, (struct fcn_1000004e0_arg1*)(uint64_t)(frame + 0U));
             tmp_100000be0_8_1 = r2sleigh_load_u32((void*)&_manual_sink);
             r2sleigh_store_u32((void*)&_manual_sink, (uint32_t)((uint32_t)x0_7 + (uint32_t)tmp_100000be0_8_1));
             x0_10 = _fnv_fold((uint64_t)0x100000cc8U, 3);
             tmp_100000bfc_8_1 = r2sleigh_load_u32((void*)&_manual_sink);
             r2sleigh_store_u32((void*)&_manual_sink, (uint32_t)((uint32_t)x0_10 + (uint32_t)tmp_100000bfc_8_1));
-            x0_12 = _sparse_switch((int32_t)arg0, (int32_t)r2sleigh_load_u32((void*)&_manual_sink), (uint32_t)r2sleigh_load_u32((void*)((uint64_t)(frame + 0U) + (uint64_t)24U)));
+            x0_12 = _sparse_switch((uint32_t)arg0, (uint32_t)r2sleigh_load_u32((void*)&_manual_sink), (uint32_t)r2sleigh_load_u32((void*)((uint64_t)(frame + 0U) + (uint64_t)24U)));
             tmp_100000c18_8_1 = r2sleigh_load_u32((void*)&_manual_sink);
             r2sleigh_store_u32((void*)&_manual_sink, (uint32_t)((uint32_t)x0_12 + (uint32_t)tmp_100000c18_8_1));
             if ((uint8_t)((int32_t)x0_1 <= (int32_t)2U)) {
@@ -2886,7 +2886,7 @@ r2sleigh_word_u64 _main(r2sleigh_word_u32 arg0, r2sleigh_word_u64* arg1)
                     x0_15 = r2sleigh_load_u64((void*)((uint64_t)arg1 + (uint64_t)3U * 8U));
                 }
                 {
-                    x0_19 = _state_machine((r2sleigh_word_u8*)x0_15);
+                    x0_19 = _state_machine((r2sleigh_unproven_u8*)x0_15);
                     tmp_100000c6c_8_1 = r2sleigh_load_u32((void*)&_manual_sink);
                     r2sleigh_store_u32((void*)&_manual_sink, (uint32_t)((uint32_t)x0_19 + (uint32_t)tmp_100000c6c_8_1));
                     x0_22 = _mem_scan2((uint64_t)0x100000cd3U, 6, 97, 122);

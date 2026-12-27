@@ -128,44 +128,44 @@ NAME=0x000010c0
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x000010c0
 EXPECT=<<EOF
-r2sleigh_word_u32 fcn_10c0(int32_t arg0, r2sleigh_word_u64* arg1)
+r2sleigh_unproven_u32 fcn_10c0(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u8* arg1)
 {
     int32_t __printf_chk(int32_t, const char*, ...);
     __attribute__((noreturn)) void __stack_chk_fail(void);
-    r2sleigh_word_u32 add(r2sleigh_word_u32, r2sleigh_word_u32);
-    double avg(double*, int32_t);
-    r2sleigh_word_u32 bit_count(r2sleigh_word_u32);
-    r2sleigh_word_u32 classify(uint32_t);
-    r2sleigh_word_u64 copy_name(r2sleigh_word_u8*, const char*, r2sleigh_word_u64);
-    r2sleigh_word_u32 fact(int32_t);
-    r2sleigh_result_u64 fill(r2sleigh_word_u32);
-    r2sleigh_word_u64 find(r2sleigh_word_u32*, int32_t, int32_t);
-    r2sleigh_word_u32 list_len(r2sleigh_word_u64);
-    r2sleigh_word_u64 mul_div(r2sleigh_unproven_u64, int64_t);
-    r2sleigh_word_u32 rotl(r2sleigh_word_u32, r2sleigh_word_u8);
-    r2sleigh_word_u32 sext(int8_t);
-    r2sleigh_word_u32 sum_array(r2sleigh_word_u64, int32_t);
+    r2sleigh_unproven_u32 add(r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    double avg(r2sleigh_unproven_u8*, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 bit_count(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 classify(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u64 copy_name(r2sleigh_unproven_u8*, r2sleigh_unproven_u8*, r2sleigh_unproven_u64);
+    r2sleigh_unproven_u32 fact(r2sleigh_unproven_u32);
+    r2sleigh_result_u64 fill(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u64 find(r2sleigh_unproven_u8*, r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 list_len(r2sleigh_unproven_u64);
+    r2sleigh_unproven_u64 mul_div(r2sleigh_unproven_u64, r2sleigh_unproven_u64);
+    r2sleigh_unproven_u32 rotl(r2sleigh_unproven_u32, r2sleigh_unproven_u8);
+    r2sleigh_unproven_u32 sext(r2sleigh_unproven_u8);
+    r2sleigh_unproven_u32 sum_array(r2sleigh_unproven_u64, r2sleigh_unproven_u32);
     extern char g_msg[];
 
-    __uint128_t xmm0_1;
-    __uint128_t tmp_111e_0_1;
+    r2sleigh_unproven_u128 xmm0_1;
+    r2sleigh_unproven_u128 tmp_111e_0_1;
     r2sleigh_unproven_u64 tmp_lane_111e_1_0_1;
-    __uint128_t xmm0_2;
+    r2sleigh_unproven_u128 xmm0_2;
     r2sleigh_unproven_u64 tmp_lane_111e_2_0_1;
     r2sleigh_unproven_u64 rax_6;
     r2sleigh_unproven_u64 rax_7;
     r2sleigh_unproven_u64 rax_8;
     r2sleigh_unproven_u64 rax_9;
     r2sleigh_unproven_u64 rax_10;
-    __uint128_t xmm0_4;
+    r2sleigh_unproven_u128 xmm0_4;
     r2sleigh_unproven_u64 rax_12;
     r2sleigh_unproven_u64 tmp_lane_11a4_2_0_1;
     r2sleigh_unproven_u8 tmp_11a4_12_1;
     double tmp_11a4_1b_1;
     r2sleigh_unproven_u64 tmp_11a4_13_2;
     r2sleigh_unproven_u64 rbx_3;
-    uint64_t rsi_5;
-    uint64_t tmp_11c0_8_1;
+    r2sleigh_unproven_u64 rsi_5;
+    r2sleigh_unproven_u64 tmp_11c0_8_1;
     r2sleigh_unproven_u64 rax_14;
     r2sleigh_unproven_u32 tmp_lane_11e2_2_0_1;
     r2sleigh_unproven_u64 rax_15;
@@ -177,7 +177,7 @@ r2sleigh_word_u32 fcn_10c0(int32_t arg0, r2sleigh_word_u64* arg1)
     r2sleigh_unproven_u32 tmp_lane_1250_0_1_1;
     r2sleigh_unproven_u64 tmp_1253_8_1;
     r2sleigh_unproven_u64 tmp_125b_8_1;
-    _Alignas(16) uint8_t frame[232];
+    _Alignas(16) r2sleigh_unproven_u8 frame[232];
 
     /* r2dec proof: 6 constructs are marked below; 278 source obligations: 191 rendered, 71 elided, 0 refused, 16 residual; 47 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 never assigned, read as residuals (RAX_19 owed to a call gap); 1 data object type refused; 2 callee prototypes supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
     /* symbol `main`; C allows that name no other prototype */
@@ -202,7 +202,7 @@ r2sleigh_word_u32 fcn_10c0(int32_t arg0, r2sleigh_word_u64* arg1)
         rax_8 = (uint64_t)classify((uint32_t)arg0);
         rax_9 = (uint64_t)list_len((uint64_t)((uint64_t)(frame + 16U) + (uint64_t)80U));
         rax_10 = mul_div((uint64_t)(int32_t)((uint64_t)(int32_t)arg0 * (uint64_t)100U), 3);
-        xmm0_4 = (__uint128_t)r2sleigh_float_to_bits_64(avg((double*)(uint64_t)((uint64_t)(frame + 16U) + (uint64_t)112U), 3));
+        xmm0_4 = (__uint128_t)r2sleigh_float_to_bits_64(avg((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 16U) + (uint64_t)112U), 3));
         rax_12 = (uint64_t)fact(5);
         tmp_lane_11a4_2_0_1 = (uint64_t)xmm0_4;
         tmp_11a4_12_1 = (uint8_t)((uint32_t)(uint8_t)((double)(int64_t)0xffffffff7fffffffU < r2sleigh_float_from_bits_64(tmp_lane_11a4_2_0_1)) & (uint32_t)(uint8_t)(r2sleigh_float_from_bits_64(tmp_lane_11a4_2_0_1) < (double)(int64_t)0x80000000U));
@@ -217,13 +217,13 @@ r2sleigh_word_u32 fcn_10c0(int32_t arg0, r2sleigh_word_u64* arg1)
             rsi_5 = tmp_11c0_8_1;
         }
         {
-            rax_14 = copy_name((r2sleigh_word_u8*)(uint64_t)((uint64_t)(frame + 16U) + (uint64_t)144U), (const char*)rsi_5, 16);
+            rax_14 = copy_name((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 16U) + (uint64_t)144U), (r2sleigh_unproven_u8*)rsi_5, 16);
             tmp_lane_11e2_2_0_1 = (uint32_t)((uint64_t)rax_14 + (uint64_t)rbx_3);
-            rax_15 = (uint64_t)sext((int8_t)arg0);
+            rax_15 = (uint64_t)sext((uint8_t)arg0);
             rax_16 = (uint64_t)rotl((uint32_t)arg0, 3);
             rax_17 = (uint64_t)bit_count(0xf0f0);
             tmp_lane_1213_6_0_1 = (uint32_t)((uint32_t)(int16_t)rax_15 + (uint32_t)rax_17);
-            rax_18 = find((r2sleigh_word_u32*)(uint64_t)0x4040U, 16, 7);
+            rax_18 = find((r2sleigh_unproven_u8*)(uint64_t)0x4040U, 16, 7);
             r2sleigh_residual_void(3); /* r2dec gap: CallNotRendered at 0x11c4:252 covering 1 op (render::values): call to dispatch: its arity is only at least 1 (a floor), and this call writes 5 */
             r2sleigh_residual_void(4); /* r2dec gap: ValueNotComputed at 0x11c4:259 covering 1 op (render::values) */
             tmp_lane_1246_6_0_1 = (uint32_t)((uint32_t)r2sleigh_residual_u64(5) + (uint32_t)((uint32_t)((uint32_t)((uint32_t)rax_16 + (uint32_t)tmp_lane_1213_6_0_1) + (uint32_t)tmp_lane_11e2_2_0_1) + (uint32_t)rax_18));
@@ -248,7 +248,7 @@ NAME=0x00001280
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001280
 EXPECT=<<EOF
-r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
+r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
 {
     r2sleigh_unproven_u64 tmp_1289_0_2;
 
@@ -323,7 +323,7 @@ r2sleigh_result_u64 __do_global_dtors_aux(void)
 
     r2sleigh_unproven_u8 tmp_1324_0_1;
     r2sleigh_unproven_u64 tmp_132e_0_1;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
 
     /* r2dec proof: 4 constructs are marked below; 43 source obligations: 16 rendered, 18 elided, 0 refused, 9 residual; 9 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); 2 data object types refused; 1 callee prototype supplied by the source; the parameters are a floor: at least 0 (a register past them reaches the call to 0x12b0); the result is unproven (Written): 0 unproven-return carried, 2 unproven-return residual; source local count unknown */
     {
@@ -375,7 +375,7 @@ NAME=0x00001370
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001370
 EXPECT=<<EOF
-r2sleigh_word_u32 add(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
+r2sleigh_unproven_u32 add(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)
 {
     /* r2dec proof: no individual construct is marked; 10 source obligations: 6 rendered, 4 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -392,18 +392,18 @@ NAME=0x00001380
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001380
 EXPECT=<<EOF
-r2sleigh_word_u32 sum_array(r2sleigh_word_u64 arg0, int32_t arg1)
+r2sleigh_unproven_u32 sum_array(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u32 arg1)
 {
-    uint32_t tmp_1384_0_1;
+    r2sleigh_unproven_u32 tmp_1384_0_1;
     r2sleigh_unproven_u64 tmp_138d_8_1;
     r2sleigh_unproven_u64 rax_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u32 tmp_1398_0_1;
     r2sleigh_unproven_u32 tmp_lane_1398_7_0_1;
 
     /* r2dec proof: no individual construct is marked; 42 source obligations: 34 rendered, 8 elided, 0 refused; 12 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
-        tmp_1384_0_1 = (uint32_t)arg1;
+        tmp_1384_0_1 = arg1;
         if ((uint8_t)((int32_t)tmp_1384_0_1 <= (int32_t)0U)) {
             return 0;
         } else {
@@ -432,7 +432,7 @@ NAME=0x000013b0
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x000013b0
 EXPECT=<<EOF
-r2sleigh_word_u32 classify(uint32_t arg0)
+r2sleigh_unproven_u32 classify(r2sleigh_unproven_u32 arg0)
 {
     extern char CSWTCH_12[];
 
@@ -461,7 +461,7 @@ NAME=0x000013d0
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x000013d0
 EXPECT=<<EOF
-r2sleigh_word_u32 list_len(r2sleigh_word_u64 arg0)
+r2sleigh_unproven_u32 list_len(r2sleigh_unproven_u64 arg0)
 {
     r2sleigh_unproven_u64 rax_2;
     r2sleigh_unproven_u64 rdi_1;
@@ -497,26 +497,26 @@ NAME=0x00001400
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001400
 EXPECT=<<EOF
-r2sleigh_word_u64 mul_div(r2sleigh_unproven_u64 arg0, int64_t arg1)
+r2sleigh_unproven_u64 mul_div(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
     r2sleigh_unproven_u64 rax_3;
-    __uint128_t tmp_1416_0_1;
-    uint64_t rdx_1;
-    __uint128_t tmp_1418_0_1;
-    __uint128_t tmp_1418_10_1;
-    __uint128_t tmp_1418_20_1;
-    __uint128_t tmp_1418_30_1;
-    __uint128_t tmp_1418_40_1;
-    __uint128_t tmp_1418_50_1;
+    r2sleigh_unproven_u128 tmp_1416_0_1;
+    r2sleigh_unproven_u64 rdx_1;
+    r2sleigh_unproven_u128 tmp_1418_0_1;
+    r2sleigh_unproven_u128 tmp_1418_10_1;
+    r2sleigh_unproven_u128 tmp_1418_20_1;
+    r2sleigh_unproven_u128 tmp_1418_30_1;
+    r2sleigh_unproven_u128 tmp_1418_40_1;
+    r2sleigh_unproven_u128 tmp_1418_50_1;
     r2sleigh_unproven_u64 rax_4;
-    __uint128_t tmp_1421_0_1;
-    uint64_t rdx_3;
-    __uint128_t tmp_1423_0_1;
-    __uint128_t tmp_1423_10_1;
-    __uint128_t tmp_1423_20_1;
-    __uint128_t tmp_1423_30_1;
-    __uint128_t tmp_1423_40_1;
-    __uint128_t tmp_1423_60_1;
+    r2sleigh_unproven_u128 tmp_1421_0_1;
+    r2sleigh_unproven_u64 rdx_3;
+    r2sleigh_unproven_u128 tmp_1423_0_1;
+    r2sleigh_unproven_u128 tmp_1423_10_1;
+    r2sleigh_unproven_u128 tmp_1423_20_1;
+    r2sleigh_unproven_u128 tmp_1423_30_1;
+    r2sleigh_unproven_u128 tmp_1423_40_1;
+    r2sleigh_unproven_u128 tmp_1423_60_1;
     r2sleigh_unproven_u64 rdx_4;
     r2sleigh_unproven_u64 rax_8;
 
@@ -562,17 +562,17 @@ NAME=0x00001430
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001430
 EXPECT=<<EOF
-double avg(double* arg0, int32_t arg1)
+double avg(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1)
 {
-    __uint128_t xmm0_1;
+    r2sleigh_unproven_u128 xmm0_1;
     r2sleigh_unproven_u64 rax_1;
     r2sleigh_unproven_u64 tmp_1448_0_1;
     double tmp_lane_1448_1_1_1;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u64 tmp_1458_0_1;
     r2sleigh_unproven_u64 tmp_lane_1458_1_0_1;
     double tmp_lane_1458_1_1_1;
-    __uint128_t xmm0_4;
+    r2sleigh_unproven_u128 xmm0_4;
     r2sleigh_unproven_u64 tmp_1460_8_1;
     double tmp_lane_1460_2_1_1;
     r2sleigh_unproven_u64 tmp_lane_1472_0_0_1;
@@ -628,7 +628,7 @@ NAME=0x00001490
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001490
 EXPECT=<<EOF
-r2sleigh_word_u32 fact(int32_t arg0)
+r2sleigh_unproven_u32 fact(r2sleigh_unproven_u32 arg0)
 {
     r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u64 rax_2;
@@ -664,37 +664,37 @@ NAME=0x000014c0
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x000014c0
 EXPECT=<<EOF
-r2sleigh_result_u64 fill(r2sleigh_word_u32 arg0)
+r2sleigh_result_u64 fill(r2sleigh_unproven_u32 arg0)
 {
     extern char g_counter[];
 
-    __uint128_t xmm2_1;
+    r2sleigh_unproven_u128 xmm2_1;
     r2sleigh_unproven_u64 rax_2;
-    __uint128_t xmm1_2;
+    r2sleigh_unproven_u128 xmm1_2;
     r2sleigh_unproven_u32 tmp_lane_14f0_0_0_1;
     r2sleigh_unproven_u32 tmp_lane_14f0_0_1_1;
     r2sleigh_unproven_u32 tmp_lane_14f0_0_2_1;
-    __uint128_t xmm1_3;
+    r2sleigh_unproven_u128 xmm1_3;
     r2sleigh_unproven_u32 tmp_lane_14f0_1_0_1;
     r2sleigh_unproven_u32 tmp_lane_14f0_1_1_1;
     r2sleigh_unproven_u32 tmp_lane_14f0_1_2_1;
-    __uint128_t xmm1_4;
+    r2sleigh_unproven_u128 xmm1_4;
     r2sleigh_unproven_u32 tmp_lane_14f0_2_0_1;
     r2sleigh_unproven_u32 tmp_lane_14f0_2_1_1;
     r2sleigh_unproven_u32 tmp_lane_14f0_2_2_1;
-    __uint128_t xmm1_5;
+    r2sleigh_unproven_u128 xmm1_5;
     r2sleigh_unproven_u32 tmp_lane_14f0_3_0_1;
     r2sleigh_unproven_u32 tmp_lane_14f0_3_1_1;
     r2sleigh_unproven_u32 tmp_lane_14f0_3_2_1;
     r2sleigh_unproven_u32 tmp_lane_14f4_0_0_1;
     r2sleigh_unproven_u32 tmp_lane_14f4_0_2_1;
-    __uint128_t xmm0_2;
+    r2sleigh_unproven_u128 xmm0_2;
     r2sleigh_unproven_u32 tmp_lane_14f4_1_0_1;
     r2sleigh_unproven_u32 tmp_lane_14f4_1_2_1;
-    __uint128_t xmm0_3;
+    r2sleigh_unproven_u128 xmm0_3;
     r2sleigh_unproven_u32 tmp_lane_14f4_2_0_1;
     r2sleigh_unproven_u32 tmp_lane_14f4_2_2_1;
-    __uint128_t xmm0_4;
+    r2sleigh_unproven_u128 xmm0_4;
     r2sleigh_unproven_u32 tmp_lane_14f4_3_0_1;
     r2sleigh_unproven_u32 tmp_lane_14f4_3_2_1;
     r2sleigh_unproven_u32 tmp_1501_0_1;
@@ -752,17 +752,17 @@ NAME=0x00001510
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001510
 EXPECT=<<EOF
-r2sleigh_word_u64 copy_name(r2sleigh_word_u8* arg0, const char* arg1, r2sleigh_word_u64 arg2)
+r2sleigh_unproven_u64 copy_name(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u8* arg1, r2sleigh_unproven_u64 arg2)
 {
     void* memcpy(void*, const void*, uint64_t);
     uint64_t strlen(const char*);
 
-    uint64_t rax_1;
-    uint64_t rbx_2;
+    r2sleigh_unproven_u64 rax_1;
+    r2sleigh_unproven_u64 rbx_2;
 
     /* r2dec proof: no individual construct is marked; 47 source obligations: 23 rendered, 24 elided, 0 refused; 5 statements rendered; 2 callee prototypes supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
     {
-        rax_1 = strlen(arg1);
+        rax_1 = strlen((const char*)(uint64_t)arg1);
         rbx_2 = (uint8_t)((uint64_t)arg2 <= (uint64_t)rax_1) ? (uint64_t)((uint64_t)arg2 - (uint64_t)1U) : (uint64_t)rax_1;
         memcpy((void*)(uint64_t)arg0, (const void*)(uint64_t)arg1, rbx_2);
         r2sleigh_store_u8((void*)((uint64_t)arg0 + (uint64_t)rbx_2 * 1U), (uint8_t)0U);
@@ -779,7 +779,7 @@ NAME=0x00001560
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001560
 EXPECT=<<EOF
-r2sleigh_word_u32 sext(int8_t arg0)
+r2sleigh_unproven_u32 sext(r2sleigh_unproven_u8 arg0)
 {
     r2sleigh_unproven_u16 tmp_lane_1564_0_1_1;
     r2sleigh_unproven_u64 rax_1;
@@ -801,7 +801,7 @@ NAME=0x00001580
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001580
 EXPECT=<<EOF
-r2sleigh_word_u32 rotl(r2sleigh_word_u32 arg0, r2sleigh_word_u8 arg1)
+r2sleigh_unproven_u32 rotl(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u8 arg1)
 {
     r2sleigh_unproven_u8 tmp_1588_0_1;
 
@@ -821,7 +821,7 @@ NAME=0x00001590
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001590
 EXPECT=<<EOF
-r2sleigh_word_u32 bit_count(r2sleigh_word_u32 arg0)
+r2sleigh_unproven_u32 bit_count(r2sleigh_unproven_u32 arg0)
 {
     r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u64 rdx_2;
@@ -859,16 +859,16 @@ NAME=0x000015b0
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x000015b0
 EXPECT=<<EOF
-r2sleigh_word_u64 find(r2sleigh_word_u32* arg0, int32_t arg1, int32_t arg2)
+r2sleigh_unproven_u64 find(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1, r2sleigh_unproven_u32 arg2)
 {
-    uint32_t tmp_15b4_0_1;
+    r2sleigh_unproven_u32 tmp_15b4_0_1;
     r2sleigh_unproven_u64 rsi_1;
     r2sleigh_unproven_u64 rax_2;
-    uint32_t tmp_15cb_10_1;
+    r2sleigh_unproven_u32 tmp_15cb_10_1;
 
     /* r2dec proof: no individual construct is marked; 43 source obligations: 36 rendered, 7 elided, 0 refused; 15 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
-        tmp_15b4_0_1 = (uint32_t)arg1;
+        tmp_15b4_0_1 = arg1;
         if ((uint8_t)((int32_t)tmp_15b4_0_1 <= (int32_t)0U)) {
         } else {
             rsi_1 = (uint64_t)(int32_t)arg1;
@@ -908,7 +908,7 @@ NAME=0x000015e0
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x000015e0
 EXPECT=<<EOF
-r2sleigh_result_u64 dispatch(r2sleigh_word_u64 arg0)
+r2sleigh_result_u64 dispatch(r2sleigh_unproven_u64 arg0)
 {
     /* r2dec proof: 1 construct is marked below; 2 source obligations: 0 rendered, 1 elided, 0 refused, 1 residual; 0 statements rendered; the parameters are a floor: at least 1 (a transfer is unresolved); the result is unproven (no return reached): 0 unproven-return carried */
     {

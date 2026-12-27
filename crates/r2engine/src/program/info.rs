@@ -323,7 +323,7 @@ fn arguments(artifact: &r2ssa::SsaArtifact, sealed: &SourceOwnedFunctionFacts) -
 
 /// A type that is only the width of the carrier a value arrives in.
 fn carrier_typed(width_bits: u32) -> Fact<CTypeLike> {
-    Fact::new(CTypeLike::machine_bits(width_bits), Basis::CarrierWidth)
+    Fact::new(untyped(width_bits), Basis::CarrierWidth)
 }
 
 /// The decided return, spelled as a rendering declares it.
@@ -448,7 +448,7 @@ fn promoted_types(
 
 /// A slot of `bits` no declaration types, as `pdd` declares a local nothing types (D779).
 fn untyped(bits: u32) -> CTypeLike {
-    r2types::unproven_integer(&CTypeLike::machine_bits(bits))
+    r2types::PrintedType::undeclared(&CTypeLike::machine_bits(bits)).into_ty()
 }
 
 /// A stack object the rendering can declare, typed as declared or by its width.

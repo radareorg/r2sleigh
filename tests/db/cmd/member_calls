@@ -66,7 +66,7 @@ double ops_scale(struct ops* o, double x)
 {
     r2sleigh_unproven_u32 tmp_4013db_8_1;
     r2sleigh_unproven_u64 tmp_4013de_8_1;
-    __uint128_t xmm0_1;
+    r2sleigh_unproven_u128 xmm0_1;
     r2sleigh_unproven_u64 tmp_lane_4013e1_1_0_1;
 
     /* r2dec proof: no individual construct is marked; 24 source obligations: 15 rendered, 9 elided, 0 refused; 5 statements rendered; 1 structure laid out from a parameter's accesses; source local count unknown */
@@ -144,7 +144,7 @@ int64_t ops_make(struct ops* o, int32_t n)
     r2sleigh_unproven_u64 rax_4;
     r2sleigh_unproven_u64 tmp_40145a_8_1;
     r2sleigh_unproven_u64 tmp_40145f_8_1;
-    _Alignas(16) uint8_t frame[56];
+    _Alignas(16) r2sleigh_unproven_u8 frame[56];
 
     /* r2dec proof: 3 constructs are marked below; 42 source obligations: 21 rendered, 13 elided, 0 refused, 8 residual; 9 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; an indirect call writes no frame slot this function did not expose (assuming frame-isolation); source local count unknown */
     {
@@ -170,7 +170,7 @@ struct vtable {
 int32_t ops_virtual(struct ops* o)
 {
     r2sleigh_unproven_u64 tmp_401488_0_1;
-    uint64_t tmp_40148b_8_1;
+    r2sleigh_unproven_u64 tmp_40148b_8_1;
     r2sleigh_unproven_u64 tmp_40148f_0_1;
 
     /* r2dec proof: no individual construct is marked; 25 source obligations: 15 rendered, 10 elided, 0 refused; 5 statements rendered; 1 structure laid out from a parameter's accesses; source local count unknown */
@@ -336,13 +336,13 @@ FILE=tests/fixtures/member_call_gcc_x64_O2
 CMDS=pdd @ 0x401340
 EXPECT=<<EOF
 struct fcn_401340_arg0 {
-    uint64_t f_0;
-    uint64_t f_8;
-    uint8_t _pad_10[56];
-    uint32_t f_48;
+    r2sleigh_unproven_u64 f_0;
+    r2sleigh_unproven_u64 f_8;
+    r2sleigh_unproven_u8 _pad_10[56];
+    r2sleigh_unproven_u32 f_48;
 };
 
-r2sleigh_result_u64 fcn_401340(struct fcn_401340_arg0* arg0, r2sleigh_word_u64 arg1, r2sleigh_word_u64 arg2)
+r2sleigh_result_u64 fcn_401340(struct fcn_401340_arg0* arg0, r2sleigh_unproven_u64 arg1, r2sleigh_unproven_u64 arg2)
 {
     r2sleigh_unproven_u64 tmp_401350_0_1;
     r2sleigh_unproven_u64 tmp_401353_8_1;

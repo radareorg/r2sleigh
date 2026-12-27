@@ -58,7 +58,7 @@ pub(crate) fn type_like_size_bytes(ty: &CTypeLike, ptr_bits: u32) -> Option<u64>
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AggregateDefinition {
     pub is_union: bool,
-    pub members: Vec<(CTypeLike, String)>,
+    pub members: Vec<(crate::PrintedType, String)>,
 }
 
 /// Each aggregate of one graph whose stated offsets and size C's layout at `ptr_bits` reproduces; a
@@ -148,6 +148,8 @@ fn natural_definition(
         }
         end = end.max(at + bytes);
         align = align.max(member_align);
+        let by = crate::Declaration::of_layout(layout);
+        let ty = crate::PrintedType::declared(ty, by);
         members.push((ty, member.name().to_string()));
     }
     (!members.is_empty() && end.next_multiple_of(align) * 8 == layout.size_bits())
@@ -946,32 +948,6 @@ pub(crate) fn recovered_type_is_evidence(ty: &CTypeLike, ptr_bits: u32) -> bool 
         }
         _ => false,
     }
-}
-
-/// Operation-proven signedness refines a weak scalar of the same width.
-pub(crate) fn recovered_scalar_signedness_outranks(
-    existing: &CTypeLike,
-    recovered: &CTypeLike,
-    ptr_bits: u32,
-) -> bool {
-    let scalar = |ty: &CTypeLike| match crate::word_free(ty) {
-        CTypeLike::Int { bits, signedness } => Some((*bits, *signedness)),
-        CTypeLike::Typedef { name, ty, .. } => {
-            match crate::convert::typedef_target(name, ty, ptr_bits) {
-                Some(CTypeLike::Int { bits, signedness }) => Some((bits, signedness)),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    let (Some((existing_bits, existing_signedness)), Some((recovered_bits, recovered_signedness))) =
-        (scalar(existing), scalar(recovered))
-    else {
-        return false;
-    };
-    existing_bits == recovered_bits
-        && existing_signedness != recovered_signedness
-        && recovered_signedness != crate::Signedness::Unknown
 }
 
 pub(crate) fn prepared_callee_resolution_facts(

@@ -1206,14 +1206,14 @@ mod tests {
             assert_eq!(state.grade(), r2source::Grade::Unknown, "{state:?}");
         }
         let void = r2types::ReturnTypeFact::Decided {
-            ty: r2types::CTypeLike::Void,
+            ty: r2types::PrintedType::undeclared(&r2types::CTypeLike::Void),
             by: r2types::ReturnTypeEvidence::VoidBoundary,
         };
         let void = ResultState::of(Some(&void), &artifact);
         assert_eq!(void, ResultState::Void(r2source::Basis::Certified.into()));
         assert_eq!(void.grade(), r2source::Grade::Proven);
         let solved = r2types::ReturnTypeFact::Decided {
-            ty: r2types::CTypeLike::uint(64),
+            ty: r2types::PrintedType::undeclared(&r2types::CTypeLike::uint(64)),
             by: r2types::ReturnTypeEvidence::Exits,
         };
         let solved = ResultState::of(Some(&solved), &artifact);

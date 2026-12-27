@@ -63,7 +63,7 @@ NAME=0x00001040
 FILE=tests/fixtures/frame_pointer_locals_clang_O0g
 CMDS=aa; pdd @ 0x00001040
 EXPECT=<<EOF
-r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
+r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
 {
     r2sleigh_unproven_u64 tmp_1049_0_2;
 
@@ -138,7 +138,7 @@ r2sleigh_result_u64 __do_global_dtors_aux(void)
 
     r2sleigh_unproven_u8 tmp_10e4_0_1;
     r2sleigh_unproven_u64 tmp_10ee_0_1;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
 
     /* r2dec proof: 4 constructs are marked below; 43 source obligations: 16 rendered, 18 elided, 0 refused, 9 residual; 9 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); 2 data object types refused; 1 callee prototype supplied by the source; the parameters are a floor: at least 0 (a register past them reaches the call to 0x1070); the result is unproven (Written): 0 unproven-return carried, 2 unproven-return residual; source local count unknown */
     {
@@ -192,13 +192,13 @@ CMDS=aa; pdd @ 0x00001130
 EXPECT=<<EOF
 int32_t counter(void)
 {
-    uint32_t tmp_114a_8_1;
-    uint32_t tmp_114d_8_1;
-    uint32_t tmp_1156_8_1;
+    r2sleigh_unproven_u32 tmp_114a_8_1;
+    r2sleigh_unproven_u32 tmp_114d_8_1;
+    r2sleigh_unproven_u32 tmp_1156_8_1;
     r2sleigh_unproven_u64 tmp_115a_8_1;
     r2sleigh_unproven_u32 tmp_1162_8_1;
     r2sleigh_unproven_u64 tmp_1170_8_1;
-    _Alignas(16) uint8_t frame[40];
+    _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
     /* r2dec proof: no individual construct is marked; 44 source obligations: 27 rendered, 17 elided, 0 refused; 15 statements rendered; source local count unknown */
     {

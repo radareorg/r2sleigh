@@ -71,8 +71,11 @@ fn a_constant_flag_counts_the_mode_open_reads() {
     let reading = on(Libc::Glibc, "open", &OPEN_READING);
     let arguments = common::call_arguments(&reading, "open");
     assert_eq!(arguments.map(|a| a.len()), Some(2), "{reading}");
-    // The path handed on is the declared `const char *`, plain `char` and never `int8_t` (D262).
-    assert!(reading.contains("(const char* arg0)"), "{reading}");
+    // `open` declares its slot, not the caller's variable (D884).
+    assert!(
+        reading.contains("(r2sleigh_unproven_u8* arg0)"),
+        "{reading}"
+    );
     let creating = on(Libc::Glibc, "open", &OPEN_CREATING);
     let arguments = common::call_arguments(&creating, "open").unwrap_or_default();
     assert_eq!(arguments.len(), 3, "{creating}");
@@ -147,10 +150,10 @@ const CLOSING: [u8; 0x2e] = plt_then(&[
     0xc3, // 102d ret
 ]);
 
-/// A stripped caller's parameter handed unchanged to `fclose(FILE *)` is that pointer, at the
-/// library row's basis (D71 A2); radare2 and the parent printed `uint64_t arg0`.
+/// A stripped caller's parameter handed unchanged to `fclose(FILE *)` is a pointer, whose pointee
+/// the call does not state: `void *` converts to `FILE *` with no cast (D71 A2, D884).
 #[test]
-fn a_parameter_handed_to_a_declared_pointer_is_that_pointer() {
+fn a_parameter_handed_to_a_declared_pointer_is_a_pointer_of_no_stated_pointee() {
     let text = on(Libc::Glibc, "fclose", &CLOSING);
     let at = format!("fcn_{PLT_CALLER:x}(");
     let header = text
@@ -159,7 +162,7 @@ fn a_parameter_handed_to_a_declared_pointer_is_that_pointer() {
         .unwrap_or_default();
     let parameters = common::parameters(header);
     assert_eq!(parameters.len(), 1, "{text}");
-    assert!(parameters[0].0.contains("FILE"), "{text}");
+    assert_eq!(parameters[0].0, "r2sleigh_unproven_u8*", "{text}");
 }
 
 /// `f(p) { return memset(p, 0, (size_t)p); }` after `.plt`: one value at a declared pointer and a
@@ -204,7 +207,7 @@ fn header_parameters(text: &str, name: &str) -> Vec<(String, String)> {
 }
 
 /// Default deny (D262): a value a declaration also types as no pointer is unproven (D862); two
-/// declared pointees meet at `void *`; a slot only a recovered width bounds stays that width.
+/// declared pointees meet at a pointer of none; a slot only a recovered width bounds stays that width.
 #[test]
 fn a_declared_pointer_types_a_parameter_only_where_no_declaration_disputes_it() {
     let memset = on(Libc::Glibc, "memset", &MEMSET_SELF);
@@ -222,7 +225,7 @@ fn a_declared_pointer_types_a_parameter_only_where_no_declaration_disputes_it() 
     let parameters = header_parameters(&fputs, &format!("fcn_{PLT_CALLER:x}"));
     assert_eq!(
         parameters.first().map(|p| p.0.as_str()),
-        Some("void*"),
+        Some("r2sleigh_unproven_u8*"),
         "{fputs}"
     );
     let functions = [("f", 0x1000, 14), ("g", 0x1010, 8)];
@@ -230,7 +233,7 @@ fn a_declared_pointer_types_a_parameter_only_where_no_declaration_disputes_it() 
     let parameters = header_parameters(&recovered, "f");
     assert_eq!(
         parameters.first().map(|p| p.0.as_str()),
-        Some("r2sleigh_word_u64"),
+        Some("r2sleigh_unproven_u64"),
         "{recovered}"
     );
 }
@@ -245,7 +248,7 @@ const STATTING: [u8; 0x37] = plt_then(&[
 ]);
 
 /// POSIX `int stat(const char *, struct stat *)` (D263): the record is declared incomplete, the
-/// path passes as the caller's own `const char *`, and the buffer as the frame's address.
+/// path is cast to the declared slot, and the buffer is the frame's address.
 #[test]
 fn a_cited_record_pointer_is_declared_and_passed() {
     let text = on(Libc::Glibc, "stat", &STATTING);
@@ -256,7 +259,8 @@ fn a_cited_record_pointer_is_declared_and_passed() {
     );
     let arguments = common::call_arguments(&text, "stat").unwrap_or_default();
     assert_eq!(arguments.len(), 2, "{text}");
-    assert_eq!(arguments[0], "arg0", "{text}");
+    assert!(arguments[0].starts_with("(const char*)"), "{text}");
+    assert!(arguments[0].contains("arg0"), "{text}");
     assert!(arguments[1].contains("frame"), "{text}");
 }
 
@@ -283,7 +287,7 @@ fn a_declared_pointer_types_only_the_entry_value_itself() {
 }
 
 /// `fputs((const char *)p, (FILE *)p); fputs((const char *)p, 0);`: `const char *`, `FILE *`,
-/// then `const char *` again; the conflict stays `void *` whatever bound follows (D262).
+/// then `const char *` again; the conflict states no pointee whatever bound follows (D262).
 const FPUTS_TWICE: [u8; 0x38] = plt_then(&[
     0x53, // 1020 push rbx
     0x48, 0x89, 0xfb, // 1021 mov rbx, rdi
@@ -302,7 +306,7 @@ fn a_conflict_between_declared_pointees_stays_one() {
     let parameters = header_parameters(&text, &format!("fcn_{PLT_CALLER:x}"));
     assert_eq!(
         parameters.first().map(|p| p.0.as_str()),
-        Some("void*"),
+        Some("r2sleigh_unproven_u8*"),
         "{text}"
     );
 }

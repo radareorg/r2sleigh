@@ -9,7 +9,7 @@ use r2ssa::dense::{IdMap, IdVec};
 use r2ssa::{MachineSignedness, MachineType, ValueId};
 use rustc_hash::FxHashMap;
 
-use crate::{CTypeLike, Signedness};
+use crate::{CTypeLike, Declaration, PrintedType, Signedness};
 
 mod formals;
 pub(crate) use formals::integer;
@@ -69,6 +69,8 @@ pub struct CTypeEntry {
     /// The type to spell; `None` where the class has no C type (an x87 float, an odd width).
     pub spelled: Option<CTypeLike>,
     pub basis: CTypeBasis,
+    /// The variable's own declaration, where it has one.
+    pub own: Option<Declaration>,
 }
 
 impl CTypeEntry {
@@ -77,13 +79,17 @@ impl CTypeEntry {
         class_type(&self.class)
     }
 
-    /// The type a local is declared at: the carrier where nothing states one, else its class's own
-    /// until S6 declares the stated type (doc/adr-typed-spelling.md, "Unstated locals").
+    /// The type a local is declared at: its class's own type where that is what the variable's own
+    /// declaration states, until S6 declares any stated type; else no claim (D884).
     pub fn declared_type(&self) -> Option<CTypeLike> {
-        match self.basis {
-            CTypeBasis::ClassAtWidth(_) => self.spelled.clone(),
-            _ => self.class_type(),
-        }
+        let class = self.class_type()?;
+        let stated = (self.own.zip(self.spelled.as_ref()))
+            .filter(|(_, spelled)| *spelled.unaliased() == class);
+        let printed = match stated {
+            Some((by, _)) => PrintedType::declared(class, by),
+            None => PrintedType::undeclared(&class),
+        };
+        Some(printed.into_ty())
     }
 }
 
@@ -227,7 +233,7 @@ impl CTypeSeeds {
             let seed = Seed {
                 ty: Some(ty.clone()),
                 origin: Origin::of_row(*basis),
-                own: false,
+                own: None,
             };
             stated.add(*value, seed);
         }
@@ -278,7 +284,7 @@ impl Joins<'_> {
                 by_solve
                     .entry(class)
                     .or_default()
-                    .extend((seeds.iter().cloned()).map(|seed| Seed { own: false, ..seed }));
+                    .extend((seeds.iter().cloned()).map(|seed| Seed { own: None, ..seed }));
             }
         }
         let by_solve = (by_solve.into_iter())
@@ -307,7 +313,7 @@ impl Joins<'_> {
                 seeds.push(seed.clone());
             }
             let stated = stated.by_value.get(value).into_iter().flatten();
-            seeds.extend((stated.filter(|seed| seed.own || reaching.is_none())).cloned());
+            seeds.extend((stated.filter(|seed| seed.own.is_some() || reaching.is_none())).cloned());
             (self.body)(value, reaching.is_some(), seeds);
         }
         let entries = (entries.into_iter())
@@ -359,8 +365,8 @@ impl Origin {
 struct Seed {
     ty: Option<CTypeLike>,
     origin: Origin,
-    /// Whether the type is the variable's own declaration, which a use of it does not refine.
-    own: bool,
+    /// The variable's own declaration where it is the type, which a use of it does not refine.
+    own: Option<Declaration>,
 }
 
 /// The stated seeds by value over the function's `count` values, before they reach the solve's
@@ -389,15 +395,17 @@ impl Seeds {
             let (Some(value), Some(row)) = (formal.value(), parameters.row(*index as usize)) else {
                 continue;
             };
-            let (crate::SlotType::Declared(_, basis) | crate::SlotType::Pointer(_, basis)) =
-                &row.ty
-            else {
+            let ty = row.ty.spelled();
+            // A width states nothing, and a row resting on the solve repeats the solve's own seed.
+            let read =
+                matches!(ty.unaliased(), CTypeLike::Pointer(_)) && row.ty.basis() != Basis::Solved;
+            if !row.ty.is_declared() && !read {
                 continue;
-            };
+            }
             let seed = Seed {
-                ty: Some(row.ty.spelled()),
-                origin: Origin::of_row(*basis),
-                own: matches!(row.ty, crate::SlotType::Declared(..)),
+                ty: Some(ty.clone()),
+                origin: Origin::of_row(row.ty.basis()),
+                own: row.ty.printed().declaration(),
             };
             self.add(value, seed);
         }
@@ -440,7 +448,7 @@ fn sign_seed(signs: Signs, bits: u32) -> Option<Seed> {
     CTypeLike::is_integer_width(bits).then_some(Seed {
         ty,
         origin,
-        own: false,
+        own: None,
     })
 }
 
@@ -449,11 +457,11 @@ fn pointer_seed(ty: &CTypeLike) -> Option<Seed> {
     matches!(ty.unaliased(), CTypeLike::Pointer(_)).then(|| Seed {
         ty: Some(ty.clone()),
         origin: Origin::Body(Basis::Solved),
-        own: false,
+        own: None,
     })
 }
 
-/// Whether a seed's type says more than a width: the unstated word, `Unknown`, `void` and an
+/// Whether a seed's type says more than a width: the unproven carrier, `Unknown`, `void` and an
 /// unnamed integer of no sign say nothing.
 fn states_a_type(ty: &CTypeLike) -> bool {
     let signless = matches!(
@@ -495,7 +503,7 @@ pub fn class_type(class: &MachineType) -> Option<CTypeLike> {
 /// What a class nothing types is declared at: an integer as the carrier that claims no C type,
 /// any other class its own type.
 fn unstated_type(class: &MachineType) -> Option<CTypeLike> {
-    class_type(class).map(|ty| crate::unproven_integer(&ty))
+    class_type(class).map(|ty| PrintedType::undeclared(&ty).into_ty())
 }
 
 /// Whether `ty` holds `class` (OR23): every bit pattern of the class is exactly one value of the
@@ -518,17 +526,19 @@ fn holds(ty: &CTypeLike, class: &MachineType, ptr_bits: u32) -> bool {
 /// object, and the reverse: C converts the two (C17 6.3.2.3p1) at the outermost level alone.
 fn agree(a: &Seed, b: &Seed) -> Option<Ordering> {
     let (x, y) = a.ty.as_ref().zip(b.ty.as_ref())?;
-    if !a.own && void_pointer(x) && object_pointer(y) {
+    if a.own.is_none() && void_pointer(x) && object_pointer(y) {
         Some(Ordering::Less)
-    } else if !b.own && void_pointer(y) && object_pointer(x) {
+    } else if b.own.is_none() && void_pointer(y) && object_pointer(x) {
         Some(Ordering::Greater)
     } else {
         same(x, y)
     }
 }
 
+/// Whether `ty` is a pointer that states no pointee: `void *`, or the unproven carrier's (D884).
 fn void_pointer(ty: &CTypeLike) -> bool {
-    matches!(ty.unaliased(), CTypeLike::Pointer(to) if *to.unaliased() == CTypeLike::Void)
+    matches!(ty.unaliased(), CTypeLike::Pointer(to)
+        if crate::is_width_only(to) || *to.unaliased() == CTypeLike::Void)
 }
 
 /// Whether `ty` points at a stated object type: a target nothing resolves may be a function.
@@ -536,10 +546,11 @@ fn object_pointer(ty: &CTypeLike) -> bool {
     let CTypeLike::Pointer(to) = ty.unaliased() else {
         return false;
     };
-    !matches!(
-        to.unaliased(),
-        CTypeLike::Void | CTypeLike::Unknown | CTypeLike::Typedef { .. }
-    )
+    !crate::is_width_only(to)
+        && !matches!(
+            to.unaliased(),
+            CTypeLike::Void | CTypeLike::Unknown | CTypeLike::Typedef { .. }
+        )
 }
 
 /// Whether two sources give one type (through names, an unstated sign, pointer targets), and
@@ -579,7 +590,12 @@ fn strongest(seeds: Vec<Seed>) -> Option<Seed> {
 /// (doc/adr-typed-spelling.md, "S0 as built", Meet).
 fn meet(a: Seed, b: Seed) -> Seed {
     let order = agree(&a, &b);
-    let own = a.own || b.own;
+    // The declaration stays only with the type it states.
+    let own = match order {
+        Some(Ordering::Greater) => a.own,
+        Some(Ordering::Less) => b.own,
+        Some(Ordering::Equal) | None => a.own.or(b.own),
+    };
     let key = |seed: &Seed| (seed.ty.clone(), Reverse((seed.origin.basis(), seed.origin)));
     let tie = |a: &Seed, b: &Seed| key(a).cmp(&key(b));
     let met = match order {
@@ -602,15 +618,16 @@ fn decide(class: MachineType, seeds: Vec<Seed>, ptr_bits: u32) -> CTypeEntry {
         class,
         spelled: unstated_type(&class),
         basis: CTypeBasis::ClassAtWidth(cause),
+        own: None,
     };
-    let (chosen, origin) = match strongest(seeds) {
+    let (chosen, origin, own) = match strongest(seeds) {
         None => return fallback(ClassAtWidthCause::Unstated),
         Some(Seed { ty: None, .. }) => return fallback(ClassAtWidthCause::Conflict),
         Some(Seed {
             ty: Some(chosen),
             origin,
-            ..
-        }) => (chosen, origin),
+            own,
+        }) => (chosen, origin, own),
     };
     if !holds(&chosen, &class, ptr_bits) {
         return fallback(ClassAtWidthCause::NotHeld {
@@ -622,6 +639,7 @@ fn decide(class: MachineType, seeds: Vec<Seed>, ptr_bits: u32) -> CTypeEntry {
         class,
         spelled: Some(chosen),
         basis: origin.stated(),
+        own,
     }
 }
 

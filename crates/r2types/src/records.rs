@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{AggregateDefinition, CTypeLike, EvidenceTypes, Signedness};
+use crate::{AggregateDefinition, CTypeLike, EvidenceTypes, PrintedType, Signedness};
 
 /// A parameter's record as its accesses lay it out: the tag, the members, the spans spelled at a
 /// member's address, and the accesses refused one by one.
@@ -251,15 +251,12 @@ fn definition(
     for (offset, width, ty) in members {
         if offset > at {
             let bytes = usize::try_from(offset - at).ok();
-            let pad = CTypeLike::Array(Box::new(byte()), bytes);
-            definition.push((pad, format!("_pad_{at:x}")));
+            let pad = CTypeLike::Array(Box::new(CTypeLike::u8()), bytes);
+            definition.push((PrintedType::undeclared(&pad), format!("_pad_{at:x}")));
         }
-        let ty = ty.unwrap_or(CTypeLike::Int {
-            bits: width * 8,
-            signedness: Signedness::Unsigned,
-        });
+        let ty = ty.unwrap_or_else(|| CTypeLike::uint(width * 8));
         fields.insert(offset, definition.len());
-        definition.push((ty, format!("f_{offset:x}")));
+        definition.push((PrintedType::undeclared(&ty), format!("f_{offset:x}")));
         at = offset.saturating_add(i64::from(width));
     }
     let definition = AggregateDefinition {
@@ -283,13 +280,6 @@ fn field_type(ty: &CTypeLike) -> bool {
         ),
         CTypeLike::Float(_) | CTypeLike::Bool => true,
         _ => false,
-    }
-}
-
-fn byte() -> CTypeLike {
-    CTypeLike::Int {
-        bits: 8,
-        signedness: Signedness::Unsigned,
     }
 }
 
@@ -410,7 +400,8 @@ mod tests {
             ),
         ];
         let (definition, ..) = layout(&accesses).expect("a record");
-        assert_eq!(definition.members[2], (int(64), "f_8".to_owned()));
+        let carrier = PrintedType::undeclared(&int(64));
+        assert_eq!(definition.members[2], (carrier, "f_8".to_owned()));
     }
 
     /// An access that overlaps a member without containing it is unaligned and refused alone.

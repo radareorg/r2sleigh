@@ -79,7 +79,7 @@ NAME=0x00001060
 FILE=tests/fixtures/two_units_O0g
 CMDS=aa; pdd @ 0x00001060
 EXPECT=<<EOF
-r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
+r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
 {
     r2sleigh_unproven_u64 tmp_1069_0_2;
 
@@ -154,7 +154,7 @@ r2sleigh_result_u64 __do_global_dtors_aux(void)
 
     r2sleigh_unproven_u8 tmp_1104_0_1;
     r2sleigh_unproven_u64 tmp_110e_0_1;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
 
     /* r2dec proof: 4 constructs are marked below; 43 source obligations: 16 rendered, 18 elided, 0 refused, 9 residual; 9 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); 2 data object types refused; 1 callee prototype supplied by the source; the parameters are a floor: at least 0 (a register past them reaches the call to 0x1090); the result is unproven (Written): 0 unproven-return carried, 2 unproven-return residual; source local count unknown */
     {
@@ -208,7 +208,7 @@ CMDS=aa; pdd @ 0x00001149
 EXPECT=<<EOF
 int32_t helper(int32_t value)
 {
-    _Alignas(16) uint8_t frame[40];
+    _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
     /* r2dec proof: no individual construct is marked; 15 source obligations: 6 rendered, 9 elided, 0 refused; 2 statements rendered; source local count unknown */
     {
@@ -250,12 +250,12 @@ CMDS=aa; pdd @ 0x0000117c
 EXPECT=<<EOF
 double helper(const double* values, int64_t count)
 {
-    uint64_t tmp_11c9_8_1;
+    r2sleigh_unproven_u64 tmp_11c9_8_1;
     r2sleigh_unproven_u64 tmp_119f_8_1;
     r2sleigh_unproven_u64 tmp_11b2_0_1;
     r2sleigh_unproven_u64 tmp_11b6_8_1;
     r2sleigh_unproven_u64 tmp_11c4_8_1;
-    _Alignas(16) uint8_t frame[40];
+    _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
     /* r2dec proof: no individual construct is marked; 42 source obligations: 27 rendered, 15 elided, 0 refused; 13 statements rendered; source local count unknown */
     {
@@ -293,7 +293,7 @@ double from_b(const double* values, int64_t count)
 {
     double helper(const double*, int64_t);
 
-    __uint128_t xmm0_1;
+    r2sleigh_unproven_u128 xmm0_1;
 
     /* r2dec proof: no individual construct is marked; 19 source obligations: 9 rendered, 10 elided, 0 refused; 2 statements rendered; 1 callee prototype supplied by the source; source local count unknown */
     {
@@ -317,10 +317,10 @@ int32_t main(int32_t argc, char** argv)
     int32_t from_a(int32_t);
     double from_b(const double*, int64_t);
 
-    uint32_t tmp_1237_8_1;
-    uint32_t tmp_1241_8_1;
+    r2sleigh_unproven_u32 tmp_1237_8_1;
+    r2sleigh_unproven_u32 tmp_1241_8_1;
     r2sleigh_unproven_u64 rax_4;
-    __uint128_t xmm0_5;
+    r2sleigh_unproven_u128 xmm0_5;
     r2sleigh_unproven_u64 tmp_lane_125e_2_0_1;
     r2sleigh_unproven_u8 tmp_125e_12_1;
     double tmp_125e_1b_1;
@@ -328,7 +328,7 @@ int32_t main(int32_t argc, char** argv)
     r2sleigh_unproven_u32 tmp_lane_1262_6_0_1;
     r2sleigh_unproven_u64 tmp_1264_8_1;
     r2sleigh_unproven_u64 tmp_1268_8_1;
-    _Alignas(16) uint8_t frame[88];
+    _Alignas(16) r2sleigh_unproven_u8 frame[88];
 
     /* r2dec proof: 3 constructs are marked below; 78 source obligations: 50 rendered, 23 elided, 0 refused, 1 assumed (frame extent unproven), 4 residual; 19 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 3 callee prototypes supplied by the source; source local count unknown */
     {

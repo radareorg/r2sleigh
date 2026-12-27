@@ -192,9 +192,9 @@ impl Prototype {
     }
 }
 
-/// A pointer r2types states from the body, as `void *` where its pointee is not spellable here.
+/// A pointer r2types reads from the body, claiming no pointee where its own is not spellable here.
 pub(super) fn analysed_pointer(ty: &CType) -> Option<CType> {
-    matches!(ty.unaliased(), CType::Pointer(_)).then(|| CType::Pointer(Box::new(CType::Void)))
+    matches!(ty.unaliased(), CType::Pointer(_)).then(r2types::unproven_pointer)
 }
 
 /// An argument of type `from` passed as the declared `to`: the cast C performs at a prototype.
@@ -846,7 +846,7 @@ mod tests {
             spellable(&pointer(char_.clone()), &names),
             Some(pointer(char_))
         );
-        let word = r2types::unstated_word(32);
+        let word = r2types::unproven_parameter(32);
         assert_eq!(
             spellable(&pointer(word.clone()), &names),
             Some(pointer(word))

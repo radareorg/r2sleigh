@@ -166,7 +166,7 @@ pub(crate) fn literal(text: &str) -> Option<u64> {
 /// The bytes of a scalar C type.
 fn size_of(ty: &str) -> Option<i64> {
     Some(match ty.trim().trim_start_matches("const ") {
-        "uint8_t" | "int8_t" | "char" => 1,
+        "uint8_t" | "int8_t" | "char" | "r2sleigh_unproven_u8" => 1,
         "uint16_t" | "int16_t" => 2,
         "uint32_t" | "int32_t" | "float" => 4,
         "uint64_t" | "int64_t" | "double" => 8,

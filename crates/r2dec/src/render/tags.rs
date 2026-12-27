@@ -73,8 +73,7 @@ impl Tags {
                 .filter(|(name, _)| candidates.contains_key(*name))
                 .filter_map(|(name, definition)| {
                     let spelled = (&candidates, &declarable);
-                    let inferred = inferred.contains_key(name);
-                    let members = spelled_members(&definition.members, spelled, inferred)?;
+                    let members = spelled_members(&definition.members, spelled)?;
                     Some((name.clone(), (definition.is_union, members)))
                 })
                 .collect::<BTreeMap<_, _>>();
@@ -230,19 +229,16 @@ impl Tags {
     }
 }
 
-/// Each of `members` as the definition spells it, where every one is spelled. An inferred record's
-/// member is a byte copy: a pointer to a tag the unit cannot name stays a pointer, `void *` (D643).
+/// Each of `members` as the definition spells it, where every one is spelled.
 fn spelled_members(
-    members: &[(CType, String)],
+    members: &[(r2types::PrintedType, String)],
     (defined, declarable): (&BTreeMap<String, bool>, &BTreeMap<String, bool>),
-    inferred: bool,
 ) -> Option<Vec<(CType, String)>> {
-    let spelled = |ty: &CType| {
-        spelled_member(ty, defined, declarable)
-            .or_else(|| inferred.then(|| void_pointer(ty)).flatten())
-    };
     (members.iter())
-        .map(|(ty, member)| Some((spelled(ty)?, member.clone())))
+        .map(|(ty, member)| {
+            let spelled = spelled_member(ty.ty(), defined, declarable)?;
+            Some((spelled, member.clone()))
+        })
         .collect()
 }
 
@@ -266,11 +262,6 @@ fn spelled_member(
         })
         .or_else(|| calls::untagged_pointer(ty)),
     }
-}
-
-/// `void *` for a pointer, whatever it points at.
-fn void_pointer(ty: &CType) -> Option<CType> {
-    matches!(ty.unaliased(), CType::Pointer(_)).then(|| CType::Pointer(Box::new(CType::Void)))
 }
 
 /// Evidence for each laid-out tag the unit cannot define, a member of it being unspelled.
@@ -578,10 +569,10 @@ mod tests {
         assert_eq!(tags.conflicting(), ["item".to_owned()]);
     }
 
-    /// `_M_apply`'s layout (0pack `0x48776a`): `f_8` is `const locale *`, a typedef of nothing the
-    /// unit states, so it is `void *` and the structure stays defined (D256).
+    /// `_M_apply`'s layout (0pack `0x48776a`): the body reads `f_8` as `const locale *`, which no
+    /// declaration of this member states, so it claims no pointee and the record stays defined (D884).
     #[test]
-    fn a_member_pointing_to_an_opaque_name_is_a_void_pointer() {
+    fn a_recovered_member_pointing_to_an_opaque_name_claims_no_pointee() {
         let locale = CType::Pointer(Box::new(CType::Const(Box::new(CType::Typedef {
             prelude: None,
             name: "locale".to_owned(),
@@ -591,13 +582,10 @@ mod tests {
             is_union: false,
             members: vec![
                 (
-                    CType::Int {
-                        bits: 8,
-                        signedness: r2types::Signedness::Unsigned,
-                    },
+                    r2types::PrintedType::undeclared(&CType::u8()),
                     "f_0".to_owned(),
                 ),
-                (locale, "f_8".to_owned()),
+                (r2types::PrintedType::undeclared(&locale), "f_8".to_owned()),
             ],
         };
         let inferred =
@@ -605,6 +593,7 @@ mod tests {
         let tags = Tags::of_parts(None, &inferred, &[], 64);
         assert!(tags.defines("fcn_48776a_arg0", false));
         let members = &tags.defined["fcn_48776a_arg0"].1;
-        assert_eq!(members[1].0, CType::Pointer(Box::new(CType::Void)));
+        assert_eq!(members[0].0, r2types::unproven_parameter(8));
+        assert_eq!(members[1].0, r2types::unproven_pointer());
     }
 }

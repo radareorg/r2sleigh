@@ -2132,7 +2132,7 @@ mod tests {
         let partial = "float_partial_clang_aarch64_O2";
         let alone = asked(partial, 0x210188, Some(0x210188));
         let code = alone["code"].as_str().expect("code");
-        let prototype = "fcn_210188(r2sleigh_word_u32 arg0, double arg1, double arg2)";
+        let prototype = "fcn_210188(r2sleigh_unproven_u32 arg0, double arg1, double arg2)";
         assert!(code.contains(prototype), "{alone}");
         let unheld = "no function holds 0x210188: no body the program lists reaches it";
         let refused = asked(partial, 0x210188, None);

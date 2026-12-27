@@ -30,19 +30,20 @@ class and not a sign. 103 of 21,804 graded parameters in the measurement below p
 ## Why no operation proves a type
 
 C lets a program cast at every use, and a compiler rewrites a value's operations without a cast in the source.
-Each row below compiles that way; the fixtures are `tests/fixtures/declared_types/`.
+Each row below compiles that way, and is in `tests/fixtures/src/declared_types.c`, built by GCC 13.3 for both
+architectures at O0 and O2.
 
-| Machine operation | Claim it would make | Source that breaks it | File |
-|---|---|---|---|
-| `idiv`, `sdiv` | signed | `(unsigned)((int)u / 3)`, and `u8 / u8` after promotion | `ops.c`, `prem.c` |
-| `sar`, `asr` | signed | `-(u >> 31)` | `ops.c` |
-| `shr`, `lsr` | unsigned | `s / 3`, `s < 0` | `ops.c` |
-| `jb`, `b.lo` | unsigned | `s >= 0 && s < 10`, a `switch` on an `int` | `ops.c`, `prem.c` |
-| `jl`, `b.lt` | signed | `(u >> 1) < 100` | `ops.c` |
-| `movslq`, `sxtw` | signed | `a[(int)u]` | `prem.c` |
-| 64-bit `sar`, `idiv` | an integer | a by-value struct's second field; `union { int64_t i; void *p; }` | `slots.c` |
-| An argument of `strlen`, `feof` | `const char*`, `FILE*` | a `char*`, `uint8_t*` or `void*` variable | `slots.c` |
-| `testb $4, 4(%rdi)` | a byte member | `f->flags & 4` over a `uint32_t` | `slots.c` |
+| Machine operation | Claim it would make | Source that breaks it |
+|---|---|---|
+| `idiv`, `sdiv` | signed | `(unsigned)((int)u / 3)`, and `u8 / u8` after promotion |
+| `sar`, `asr` | signed | `-(u >> 31)` |
+| `shr`, `lsr` | unsigned | `s / 3`, `s < 0` |
+| `jb`, `b.lo` | unsigned | `s >= 0 && s < 10`, a `switch` on an `int` |
+| `jl`, `b.lt` | signed | `(u >> 1) < 100` |
+| `movslq`, `sxtw` | signed | `a[(int)u]` |
+| 64-bit `sar`, `idiv` | an integer | a by-value struct's second field; `union { int64_t i; void *p; }` |
+| An argument of `strlen`, `feof` | `const char*`, `FILE*` | a `char*`, `uint8_t*` or `void*` variable |
+| `testb $4, 4(%rdi)` | a byte member | `f->flags & 4` over a `uint32_t` |
 
 ## Measured
 
@@ -81,8 +82,8 @@ A binary with debug information keeps its declared types.
 - `PrintedType::undeclared` takes any type the body suggests and drops every claim the table above does not allow.
 - `PrintedType::own_record` takes a record this function laid out.
 
-So a machine operation has no way to a definite sign or a scalar pointee. `scripts/declared_types.py` checks the
-same rule on the rendered output of the stripped fixtures.
+So a machine operation has no way to a definite sign or a scalar pointee. `crates/r2s/tests/declared_types.rs` checks
+the same rule on every subject r2s prints for the fixtures, stripped and with their DWARF.
 
 ## Slices
 

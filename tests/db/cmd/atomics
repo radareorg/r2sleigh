@@ -152,7 +152,7 @@ uint32_t flags_set(uint32_t* flags, uint32_t bits)
     r2sleigh_unproven_u32 tmp_401140_0_1;
     r2sleigh_unproven_u64 rax_2;
     r2sleigh_unproven_u32 tmp_lane_401154_1_0_1;
-    uint32_t tmp_401154_4_1;
+    r2sleigh_unproven_u32 tmp_401154_4_1;
     r2sleigh_unproven_u8 zf_2;
 
     /* r2dec proof: no individual construct is marked; 28 source obligations: 25 rendered, 3 elided, 0 refused; 8 statements rendered; source local count unknown */
@@ -177,7 +177,7 @@ uint32_t flags_clear(uint32_t* flags, uint32_t bits)
     r2sleigh_unproven_u32 tmp_401162_0_1;
     r2sleigh_unproven_u64 rax_2;
     r2sleigh_unproven_u32 tmp_lane_401174_1_0_1;
-    uint32_t tmp_401174_4_1;
+    r2sleigh_unproven_u32 tmp_401174_4_1;
     r2sleigh_unproven_u8 zf_2;
 
     /* r2dec proof: no individual construct is marked; 29 source obligations: 26 rendered, 3 elided, 0 refused; 9 statements rendered; source local count unknown */
@@ -200,7 +200,7 @@ uint32_t flags_clear(uint32_t* flags, uint32_t bits)
 uint16_t parity_toggle(uint16_t* word, uint16_t mask)
 {
     r2sleigh_unproven_u64 rsi_1;
-    uint16_t tmp_401180_0_1;
+    r2sleigh_unproven_u16 tmp_401180_0_1;
     r2sleigh_unproven_u64 rax_2;
     r2sleigh_unproven_u16 tmp_lane_401194_1_0_1;
     r2sleigh_unproven_u16 tmp_401194_2_1;

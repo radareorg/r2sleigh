@@ -1164,7 +1164,7 @@ fn an_aarch64_float_body_no_caller_reads_names_its_float_parameters() {
     let mut open = OpenProgram::of(Literal::of_code(A64_FLOAT_BODIES, &functions).in_aarch64());
     for (at, prototype) in [
         (BASE, "fadd(float arg0, float arg1)"),
-        (BASE + 0x08, "dmul(r2sleigh_word_u32 arg0, double arg1)"),
+        (BASE + 0x08, "dmul(r2sleigh_unproven_u32 arg0, double arg1)"),
     ] {
         let rendered = open.rendered(at).expect("it renders");
         let text = rendered.response.output.into_text();
@@ -1207,15 +1207,15 @@ fn an_aarch64_float_lane_written_on_one_path_keeps_every_parameter() {
     for (at, prototype) in [
         (
             BASE,
-            "dadd(r2sleigh_unread_u64 arg0, r2sleigh_word_u32 arg1, double arg2, r2sleigh_unread_f64 arg3, double arg4)",
+            "dadd(r2sleigh_unread_u64 arg0, r2sleigh_unproven_u32 arg1, double arg2, r2sleigh_unread_f64 arg3, double arg4)",
         ),
         (
             BASE + 0x10,
-            "sadd(r2sleigh_unread_u64 arg0, r2sleigh_word_u32 arg1, float arg2, r2sleigh_unread_f64 arg3, float arg4)",
+            "sadd(r2sleigh_unread_u64 arg0, r2sleigh_unproven_u32 arg1, float arg2, r2sleigh_unread_f64 arg3, float arg4)",
         ),
         (
             BASE + 0x20,
-            "scale(r2sleigh_word_u64* arg0, int32_t arg1, double arg2)",
+            "scale(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1, double arg2)",
         ),
     ] {
         let rendered = open.rendered(at).expect("it renders");
@@ -1257,7 +1257,7 @@ fn an_x86_64_float_parameter_is_read_at_its_width_by_header_and_extern() {
         (BASE + 0x10, "f(float);"),
         (
             BASE + 0x20,
-            "part(r2sleigh_unread_u64 arg0, r2sleigh_word_u32 arg1, float arg2, float arg3)",
+            "part(r2sleigh_unread_u64 arg0, r2sleigh_unproven_u32 arg1, float arg2, float arg3)",
         ),
     ] {
         let rendered = open.rendered(at).expect("it renders");

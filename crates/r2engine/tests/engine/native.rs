@@ -343,7 +343,11 @@ fn a_function_is_decompiled_from_bytes_alone() {
         .iter()
         .map(|(ty, _)| ty.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(types, ["r2sleigh_word_u32", "r2sleigh_word_u32"], "{text}");
+    assert_eq!(
+        types,
+        ["r2sleigh_unproven_u32", "r2sleigh_unproven_u32"],
+        "{text}"
+    );
     let returned = text
         .lines()
         .find(|line| line.trim_start().starts_with("return"))
@@ -384,7 +388,7 @@ fn a_call_is_rendered_from_the_callee_body() {
         response
             .output
             .text()
-            .contains("r2sleigh_result_u32 fcn_100a(r2sleigh_word_u32, r2sleigh_word_u32)"),
+            .contains("r2sleigh_result_u32 fcn_100a(r2sleigh_unproven_u32, r2sleigh_unproven_u32)"),
         "{}",
         response.output
     );
@@ -684,7 +688,9 @@ fn a_staged_call_to_a_carried_callee_is_declared_at_its_carriers_widths() {
     let response = decompile(&target, &program, BASE).expect("decompile");
     let text = response.output.text();
     assert!(
-        text.contains("r2sleigh_result_u32 fcn_100a(r2sleigh_word_u32, r2sleigh_word_u32);"),
+        text.contains(
+            "r2sleigh_result_u32 fcn_100a(r2sleigh_unproven_u32, r2sleigh_unproven_u32);"
+        ),
         "{text}"
     );
     assert!(text.contains("r2sleigh_result_u32 caller("), "{text}");
@@ -722,8 +728,8 @@ fn a_staged_return_line_names_the_return_instruction() {
     assert!(named_by(emission, "rax_1 = ").contains(&0x1000), "{unit}");
 }
 
-/// Staged declares the import as its prototype states, and the parameter it hands on unchanged
-/// takes the declared slot's type (D262), so the argument passes with no cast.
+/// Staged declares the import as its prototype states; the parameter handed on states no pointee,
+/// so the argument is cast to the declared slot (D262, D884).
 #[test]
 fn a_staged_call_passes_a_declared_import_its_declared_types() {
     let machine = Machine::on("x86-64", "x86-64", 64, Platform::Linux);
@@ -731,8 +737,11 @@ fn a_staged_call_passes_a_declared_import_its_declared_types() {
     let response = decompile(&target, &Importing, BASE).expect("decompile");
     let text = response.output.text();
     assert!(text.contains("strlen(const char*);"), "{text}");
-    assert!(text.contains("(const char* arg0)"), "{text}");
-    assert!(text.contains("strlen(arg0)"), "{text}");
+    assert!(text.contains("(r2sleigh_unproven_u8* arg0)"), "{text}");
+    assert!(
+        text.contains("strlen((const char*)(uint64_t)arg0)"),
+        "{text}"
+    );
 }
 
 /// `strlen(0x2000); strlen(0x2010)`, with `strlen` an import's stub at 0x1018.
@@ -978,14 +987,17 @@ impl Program for HalfWords {}
 
 /// Bytes that read as text are no string literal where no declaration says the callee takes
 /// characters: a literal ends at its NUL, and `half` reads past it (branchy `hv`, aarch64 clang).
+/// The address passes, with the text the bytes spell beside it (D884).
 #[test]
 fn text_bytes_passed_where_no_declaration_takes_characters_stay_an_address() {
     let machine = Machine::new("x86-64", "x86-64", 64);
     let target = machine.target();
     let response = decompile(&target, &HalfWords, BASE).expect("decompile");
     let text = response.output.text();
-    assert!(!text.contains("\"\\t\""), "{text}");
-    assert!(text.contains("0x2000"), "{text}");
+    assert!(
+        text.contains("fcn_1018((r2sleigh_unproven_u8*)(uint64_t)0x2000U /* \"\\t\" */)"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1001,14 +1013,15 @@ fn a_declared_prototype_gives_an_import_its_arguments() {
         "{}",
         response.output
     );
-    // `strlen` takes RDI as the prototype's `const char*`: the first parameter, which that slot
-    // types (D262), so it passes with no cast.
+    // `strlen` takes RDI as the prototype's `const char*`; that slot states a pointer and no
+    // pointee of the parameter, so it is cast (D262, D884).
     let text = response.output.text();
     let parameters = common::parameters(text);
     assert_eq!(parameters.len(), 1, "{text}");
-    assert_eq!(parameters[0].0, "const char*", "{text}");
+    assert_eq!(parameters[0].0, "r2sleigh_unproven_u8*", "{text}");
     let arguments = common::call_arguments(text, "strlen").expect("a call to strlen");
-    assert_eq!(arguments, [parameters[0].1.clone()], "{text}");
+    let cast = format!("(const char*)(uint64_t){}", parameters[0].1);
+    assert_eq!(arguments, [cast], "{text}");
     // The same marker the plugin's route prints when radare2 supplies one.
     assert!(
         response
@@ -1439,7 +1452,7 @@ fn a_function_is_decompiled_on_aarch64_too() {
     let text = response.output.text();
     let parameters = common::parameters(text);
     assert_eq!(parameters.len(), 1, "{text}");
-    assert_eq!(parameters[0].0, "r2sleigh_word_u64", "{text}");
+    assert_eq!(parameters[0].0, "r2sleigh_unproven_u64", "{text}");
     let returned = text
         .lines()
         .find(|line| line.trim_start().starts_with("return"))
@@ -3407,7 +3420,7 @@ fn a_value_no_statement_assigns_is_named_on_the_proof_line() {
     // rsi is the second parameter, read by name, and rdi below it a hole: no
     // argument slot is read without a parameter (D165's rule 2).
     assert!(
-        text.contains("entry_and_argument(r2sleigh_unread_u64 arg0, r2sleigh_word_u64 arg1)"),
+        text.contains("entry_and_argument(r2sleigh_unread_u64 arg0, r2sleigh_unproven_u64 arg1)"),
         "{text}"
     );
     assert!(!proof.contains("argument slot"), "{text}");
@@ -3985,8 +3998,8 @@ fn run_rendered(name: &str, units: &[&Rendered], harness: &str) {
              __attribute__((constructor)) static void r2engine_watchdog(void) {{ alarm(30); }}\n\
              typedef uint8_t r2sleigh_result_u8; typedef uint16_t r2sleigh_result_u16;\n\
              typedef uint32_t r2sleigh_result_u32; typedef uint64_t r2sleigh_result_u64;\n\
-             typedef uint8_t r2sleigh_word_u8; typedef uint16_t r2sleigh_word_u16;\n\
-             typedef uint32_t r2sleigh_word_u32; typedef uint64_t r2sleigh_word_u64;\n\
+             typedef uint8_t r2sleigh_unproven_u8; typedef uint16_t r2sleigh_unproven_u16;\n\
+             typedef uint32_t r2sleigh_unproven_u32; typedef uint64_t r2sleigh_unproven_u64;\n\
              typedef uint8_t r2sleigh_unproven_u8; typedef uint16_t r2sleigh_unproven_u16;\n\
              typedef uint32_t r2sleigh_unproven_u32; typedef uint64_t r2sleigh_unproven_u64;\n\
              {prototypes}\n{harness}\n"
@@ -4294,7 +4307,7 @@ const CLEAR_LOW_BIT: &[u8] = &[
 fn an_and_that_clears_one_bit_takes_the_whole_argument() {
     let text = rendered(CLEAR_LOW_BIT, "clear_low_bit");
     assert!(
-        text.starts_with("r2sleigh_result_u64 clear_low_bit(r2sleigh_word_u64 "),
+        text.starts_with("r2sleigh_result_u64 clear_low_bit(r2sleigh_unproven_u64 "),
         "{text}"
     );
     run_rendered(
@@ -4340,7 +4353,7 @@ const AARCH64_MASK_24_OF_W0: &[u8] = &[
 fn an_and_that_keeps_three_bytes_takes_the_four_byte_lane() {
     let text = rendered(MASK_24_OF_EDI, "mask24_of_edi");
     assert!(
-        text.starts_with("r2sleigh_result_u32 mask24_of_edi(r2sleigh_word_u32 "),
+        text.starts_with("r2sleigh_result_u32 mask24_of_edi(r2sleigh_unproven_u32 "),
         "{text}"
     );
     run_rendered(
@@ -4362,7 +4375,7 @@ fn an_and_that_keeps_three_bytes_takes_the_four_byte_lane() {
 
     let text = rendered(MASK_24_OF_RDI, "mask24_of_rdi");
     assert!(
-        text.starts_with("r2sleigh_result_u64 mask24_of_rdi(r2sleigh_word_u64 "),
+        text.starts_with("r2sleigh_result_u64 mask24_of_rdi(r2sleigh_unproven_u64 "),
         "{text}"
     );
     run_rendered(
@@ -4387,7 +4400,7 @@ fn an_and_that_keeps_three_bytes_takes_the_four_byte_lane() {
         "mask24_of_w0",
     );
     assert!(
-        text.starts_with("r2sleigh_result_u32 mask24_of_w0(r2sleigh_word_u32 "),
+        text.starts_with("r2sleigh_result_u32 mask24_of_w0(r2sleigh_unproven_u32 "),
         "{text}"
     );
     run_rendered(
@@ -4591,7 +4604,9 @@ fn an_and_that_keeps_six_or_seven_bytes_takes_the_whole_register() {
     ] {
         let text = rendered_on(&machine, bytes, name);
         assert!(
-            text.starts_with(&format!("r2sleigh_result_u64 {name}(r2sleigh_word_u64 ")),
+            text.starts_with(&format!(
+                "r2sleigh_result_u64 {name}(r2sleigh_unproven_u64 "
+            )),
             "{text}"
         );
         run_rendered(
@@ -4764,7 +4779,7 @@ fn a_packed_extension_of_an_argument_takes_the_argument() {
     assert_packed_extension_rendered(&text);
     // The packed result is left in XMM0, a written float lane no reading call decides (D200).
     assert!(
-        text.starts_with("r2sleigh_result_u64 sign_extend_argument(r2sleigh_word_u32 "),
+        text.starts_with("r2sleigh_result_u64 sign_extend_argument(r2sleigh_unproven_u32 "),
         "{text}"
     );
     run_rendered(
@@ -6769,7 +6784,7 @@ fn a_canary_inside_a_callee_write_ends_no_escape_run() {
     let text = response.output.text();
     assert!(!text.contains("compiler-inserted"), "{text}");
     assert!(text.contains("fcn_1060"), "{text}");
-    assert!(text.contains("fcn_1050((r2sleigh_word_u64*)"), "{text}");
+    assert!(text.contains("fcn_1050((r2sleigh_unproven_u8*)"), "{text}");
     assert!(text.contains("(uint32_t)5U);"), "{text}");
     assert!(!text.contains("CallNotRendered"), "{text}");
 }
@@ -8007,7 +8022,7 @@ fn a_lane_written_and_read_back_is_no_parameter() {
         .collect::<Vec<_>>();
     assert_eq!(
         types,
-        ["r2sleigh_word_u64", "r2sleigh_word_u64"],
+        ["r2sleigh_unproven_u64", "r2sleigh_unproven_u64"],
         "the signature names a register the function never reads: {text}"
     );
 }
@@ -8202,7 +8217,7 @@ fn the_objects_an_escaped_address_reaches_are_one() {
                 .map_or(line, |(_, declared)| declared)
         })
         .filter(|line| {
-            line.starts_with("uint")
+            line.starts_with("r2sleigh_unproven_u")
                 && line.ends_with(';')
                 && !line.contains('=')
                 && !line.contains('(')
@@ -8720,7 +8735,7 @@ fn a_call_through_a_folded_target_takes_the_callees_interface() {
     let text = response.output.text();
     assert!(!text.contains("r2dec gap"), "{text}");
     assert!(
-        text.contains("fcn_1030(r2sleigh_word_u64, r2sleigh_word_u64);"),
+        text.contains("fcn_1030(r2sleigh_unproven_u64, r2sleigh_unproven_u64);"),
         "{text}"
     );
     let calls = text.matches("fcn_1030(").count();
@@ -9390,10 +9405,10 @@ fn a_parameter_read_at_constant_offsets_points_to_the_structure_they_lay_out() {
     let tag = format!("fcn_{BASE:x}_arg0");
     for line in [
         format!("struct {tag} {{"),
-        "    uint8_t f_0;".into(),
-        "    uint8_t _pad_1[1];".into(),
-        "    uint16_t f_2;".into(),
-        "    uint64_t f_8;".into(),
+        "    r2sleigh_unproven_u8 f_0;".into(),
+        "    r2sleigh_unproven_u8 _pad_1[1];".into(),
+        "    r2sleigh_unproven_u16 f_2;".into(),
+        "    r2sleigh_unproven_u64 f_8;".into(),
     ] {
         assert!(text.contains(&line), "no `{line}`:\n{text}");
     }
@@ -9654,7 +9669,7 @@ fn a_stack_pointer_merged_past_a_call_to_nowhere_is_the_frame_argument_it_is() {
     assert!(!rendered.contains("r2sleigh refused"), "{rendered}");
     assert!(
         // The extern is the callee's header, whose second parameter is the pointer it loads through.
-        rendered.contains("fcn_1030(0x1000, (r2sleigh_word_u64*)(uint64_t)(frame + 16U))"),
+        rendered.contains("fcn_1030(0x1000, (r2sleigh_unproven_u8*)(uint64_t)(frame + 16U))"),
         "{rendered}"
     );
 }
@@ -9926,10 +9941,13 @@ fn a_call_to_a_void_callee_leaves_the_exit_returning_it_no_value_in_either_layou
         let response = decompile(&target, &program, BASE).expect("decompile");
         let text = response.output.text();
         // The call declares the callee's one signature, its definition's (D801).
-        let declaration = format!("r2sleigh_result_u64 fcn_{callee:x}(r2sleigh_word_u64*, void*);");
+        let declaration = format!(
+            "r2sleigh_result_u64 fcn_{callee:x}(r2sleigh_unproven_u8*, r2sleigh_unproven_u8*);"
+        );
         let definition = decompile(&target, &program, callee).expect("decompile the callee");
-        let header =
-            format!("r2sleigh_result_u64 fcn_{callee:x}(r2sleigh_word_u64* arg0, void* arg1)");
+        let header = format!(
+            "r2sleigh_result_u64 fcn_{callee:x}(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u8* arg1)"
+        );
         assert!(definition.output.text().contains(&header), "{header}");
         assert_eq!(
             text.matches(&declaration).count(),

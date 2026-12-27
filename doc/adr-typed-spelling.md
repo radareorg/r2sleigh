@@ -27,7 +27,7 @@ width, the fallback D3 spells today, and r2types states the fallback and its cau
   function whose check fails is spelled again with no deletion.
 - **No new semantics.** The fact never invents a type. Where nothing states one, where two sources disagree, or
   where the stated type does not hold the class's bits, the entry is the fallback with its cause. An integer's
-  fallback is declared as `r2sleigh_unproven_uN`, which claims no C type (D876), and computed at `uintN_t`.
+  fallback is declared as `r2sleigh_unproven_uN`, which claims no C type (D876, D884), and computed at `uintN_t`.
 
 ## Where r2dec chooses a C type today
 
@@ -39,17 +39,17 @@ what. Files are under `crates/r2dec/src/`.
 | `render/terms.rs:56-65` `c_type` | the C type of every `MachineType`: `uintN_t`, `float`, `double` or the bit-vector carrier | the class alone |
 | `render/values.rs:1150-1180` (`declare`, the loop over bound values) | one local per bound value at `c_type` of its class | `value_type` |
 | `render/values.rs:1248-1259` `value_type` | the class a value is held at: its name's, its term's, else unsigned at its byte width | the graph's width |
-| `render/values.rs:1098-1140` `declare` (parameters), `:1076-1094` `parameter_type`, `:163` `unstated_class` | each formal's declaration: stated, analysed or the unstated word; whether its reads are cast to the class | `RenderInput::declared_parameter`, `parameter_declaration`, the `spellable`, `untagged_pointer`, `analysed_pointer` and `held_as` filters |
+| `render/values.rs:1098-1140` `declare` (parameters), `:1076-1094` `parameter_type`, `:163` `unstated_class` (history) | each formal's declaration: stated, analysed or the unstated word; whether its reads are cast to the class | `RenderInput::declared_parameter`, `parameter_declaration`, the `spellable`, `untagged_pointer`, `analysed_pointer` and `held_as` filters |
 | `render/values.rs:2997-3030` `parameters`, `:2966-2979` `agreed`, `:2918-2940` `class_of`, `:2945-2960` `located_class` (history) | each formal's class: the declaration's against the convention register's; `CTypeLike::machine_bits` where neither (`:3017`); the list cut at the first unknown | `SourceFormalParameterFact`, the convention |
 | `render/calls.rs:325-339` `spellable` | which declared types C may spell: a typedef other than `char` or a width-only one is stripped to its target (D713's `uint64_t` for `size_t`) | the declaration |
 | `render/calls.rs:739-776` `arguments` | each argument's class: the register's, a declaration agreeing; a stack or variable argument unsigned at its width (`:751-756`) | call certificate, signature |
 | `render/calls.rs:780-817` `result_class`, `:589-605` `tail_result`, `:492-499` (pair result) | the call result's class; a register pair forced unsigned | boundary, obligations, signature |
 | `render/calls.rs:124-160` `Prototype::of`, `of_projection`; `:169` `analysed_pointer`; `:355` `untagged_pointer` | a callee's parameter and result spellings; a pointer with no spellable pointee as `void *` | the callee's `FunctionType` |
-| `render/values.rs:1915-1990` `argument_type`, `return_type`, `declaration`, `decide_prototypes` (history); `:175-200` `extern_decl`; `:3195` `joined` | the declaration of each named callee, joined over its calls (D350, HACK-5) | the plans, `unstated_class` |
+| `render/values.rs:1915-1990` `argument_type`, `return_type`, `declaration`, `decide_prototypes` (history); `:175-200` `extern_decl`; `:3195` `joined` | the declaration of each named callee, joined over its calls (D350, HACK-5) | the plans, `unstated_class` (history) |
 | `render/mod.rs:563-600` `result_type`, `unproven_carrier_bits` (history), `spell_unproven_carrier` (history), `word`, `word_type` | the function's own result: declared, else the machine word; the unproven carrier typedef | `ReturnTypeFact` |
 | `render/values.rs:131-149` `Own::of` | the function's own result class for self-calls: unsigned machine word where nothing is decided | `ReturnTypeFact::decided` |
 | `render/values.rs:2474-2527` `returned`, `:2529` `returned_pair`, `:2085-2125` (tail return) | the C type a return converts to, the word where undecided | `ReturnTypeFact`, convention |
-| `prelude.rs:670` `result_carrier` (history) | the `r2sleigh_result_uN` typedef, the one carrier typedef r2dec owns (r2types owns `unstated_word`, `unproven_parameter`, `unread_slot`) | width |
+| `prelude.rs:670` `result_carrier` (history) | the `r2sleigh_result_uN` typedef, the one carrier typedef r2dec owns (r2types owns `unstated_word` (history), `unproven_parameter`, `unread_slot`) | width |
 | `render/calls.rs:250-300` `at_width`, `render/values.rs:3055-3090` `fit`, `render/terms.rs:706` `reclass`, `:128` `at_sink`, `render/calls.rs:174` `to_declared` | the casts at a width or class change and at a sink | `c_type` of both classes |
 | `render/values.rs:1355,1370,1446,1470,1481,1504,2373,2793`, `render/values/transfer.rs:244` | residual and read casts, stores, `next_carrier`'s `_next` temporary | `c_type` |
 
@@ -66,7 +66,7 @@ are typed by `ProgramDataObjectTypeFacts`, which is r2types'. Layout reconciliat
   are crate-private. They only enrich the parameter rows (`function_facts/mod.rs:2480-2520`,
   `recovered_type_outranks`) and the return (`returns.rs:460`). No consumer sees a value's type.
 - **Parameters.** `ParameterTypes` (`parameter_types.rs:240`) is one `SlotType` per convention slot, each on an
-  `r2source::Basis` (D261, D265). `IntegerDecl` carries `SignFact`, and `SlotType::spelled` is the one spelling
+  `r2source::Basis` (D261, D265). `IntegerDecl` (history) carries `SignFact` (history), and `SlotType::spelled` is the one spelling
   `pdd`, `pddj` and `afi` give.
 - **The result.** `ReturnTypeFact` (`returns.rs:9`): `Decided` with its `ReturnTypeEvidence`, `Unproven` with its
   carrier and `UnprovenCause`, or `Refused`.
@@ -109,7 +109,7 @@ grading keeps one owner:
 | `Dwarf` | the function's DWARF: a formal, a frame local through `stack_slot_logical_type`, the return | `DebugInfo` |
 | `CitedRow` | an r2abi row with its citation: a library callee's parameter or result reaching this value | `Declared` |
 | `Interface` | the function's own settled interface or a callee's: width and class, a stated pointer | `Certified`, `Called` |
-| `Body` | the body's sign-seeding operations (`SignFact`, D265's rule) and the solver's pointer evidence | `Decoded`, `Solved` |
+| `Body` | the body's sign-seeding operations (`SignFact` (history), D265's rule) and the solver's pointer evidence | `Decoded`, `Solved` |
 | `ClassAtWidth(cause)` | nothing stated, or the stated type was refused | none |
 
 `ClassAtWidthCause` is one of `Unstated`, `Conflict` (two sources of equal grade disagree within a
@@ -223,7 +223,7 @@ By the stage that removes it:
 
 - S1: `c_type` at every value site (the `declare` loop, `next_carrier`, `read_name`, `entry_read`, the residual
   casts, stores, `transfer.rs:244`) and `value_type`'s fallback, which read the entry instead.
-- S2: `parameters`' class choice, `agreed`, `class_of`, `located_class` (history), `held_as`, `unstated_class`,
+- S2: `parameters`' class choice, `agreed`, `class_of`, `located_class` (history), `held_as`, `unstated_class` (history),
   `Own::of`'s word, `result_type`'s own word (it spells `ResultHeader::Word`'s width), `unproven_carrier_bits`
   (history), and `result_carrier` (history), moved to r2types as `unproven_result`.
 - S3: `arguments`' and `result_class`'s class choices, `tail_result`'s, the pair result's forced unsigned, the
@@ -320,18 +320,16 @@ because round 20's exit blocks on newly silent facts. `CTypeEntry::declared_type
 `declare_local` declares every value's local and `_next` temporary at it. `afv` types a promoted slot from the
 same entries (`CTypeFacts::slot_types`), or as the parameter it holds, and a slot nothing types is the carrier.
 Its projection is read for `afi` and `afv` alone (`FunctionInfo::with_frame`), never for a listing. The body reads the name as its class's `uintN_t`, so no cast is added. A
-128-bit class has no carrier and stays `__uint128_t`. A local a type is stated for keeps its class's own type
-until S6 declares the stated one.
+128-bit class is `r2sleigh_unproven_u128`. A local its own declaration types keeps its class's own type where the
+two agree, until S6 declares the stated one.
 
-- **Call results.** `FunctionType::result_basis` states what a callee's result rests on, and a result on
-  `DebugInfo` or `Declared` seeds its value's entry, so a local holding `strlen`'s result is `uint64_t`. A 32-bit
-  result read in a 64-bit register does not hold the class (`NotHeld`), so that local is unproven.
+Since D884 a local is declared by its own declaration alone ([declared types](adr-declared-types.md)): a callee's
+result or slot, a machine sign and a load state nothing of it.
+
 - **Frame slots.** A slot's type is read from the interface's type graph only where its types are declared: a
   recovered graph's integer node is a width.
-- **Pointees.** How a load's value is used states no sign of the pointee, since a program may cast each element. A
-  pointee no declaration types is `r2sleigh_word_uN*`; a scalar parameter keeps the sign its operations state. The
-  solver's own copy of the rule, `pointee_with_loaded_signedness`, stays: it types record fields, and no
-  parameter's spelling reads it (D74 folds the two owners).
+- **Pointees.** A pointee no declaration states is `r2sleigh_unproven_u8*` (D884). The solver's
+  `pointee_with_loaded_signedness` still types record fields for its own meets; no printed type reads it.
 
 ## S2 as built
 
@@ -340,8 +338,8 @@ order at the class C passes it in, `O(P)`: a register's the convention's (`conve
 a storage's whole width), its declaration agreeing (`agreed_class`); a stack slot's its declaration's (`passed_class`), else the word's; the list stops at
 the first formal of no known class. `result_class` states the class a call to the function itself reads, and
 `result_header` the definition's result: an unproven result's carrier (`unproven_result`, the typedef that claims
-no C type, moved from r2dec's `prelude.rs`), the declared type, or the word. `held_as` and `unstated_class` moved
-with them. r2dec's `parameters`, `class_of`, `located_class` (history), `agreed`, `held_as`, `unstated_class`,
+no C type, moved from r2dec's `prelude.rs`), the declared type, or the word. `held_as` and `unstated_class` (history) moved
+with them. r2dec's `parameters`, `class_of`, `located_class` (history), `agreed`, `held_as`, `unstated_class` (history),
 `unproven_carrier_bits` (history), `spell_unproven_carrier` (history) and `result_carrier` (history) are deleted;
 `declare`, the self-call and the header read these.
 `CTypeFacts::of` takes the formals, so a register formal's entry is at the class its name is read at.

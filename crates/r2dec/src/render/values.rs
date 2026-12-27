@@ -1236,9 +1236,9 @@ impl<'a> Values<'a> {
             let stated = stated.is_some() && hole.is_none() && declared.is_some();
             let c = hole
                 .or(declared)
-                .unwrap_or_else(|| r2types::unstated_class(&class));
+                .unwrap_or_else(|| r2types::PrintedType::undeclared(&class).into_ty());
             let named = crate::ast::c_identifier(&input.parameter_name(index as usize));
-            // The body reads the unstated word as its integer; only the header spells the word.
+            // The body reads the unproven carrier as its integer; only the header spells it.
             let name = self.symbols.borrow_mut().declare(
                 Some(named)
                     .filter(|name| spells_an_identifier(name))
@@ -1342,10 +1342,7 @@ impl<'a> Values<'a> {
         let (index, size) = frame.at(object)?;
         let array = *self.frame_array.borrow_mut().get_or_insert_with(|| {
             let ty = CType::Array(
-                Box::new(CType::Int {
-                    bits: 8,
-                    signedness: r2types::Signedness::Unsigned,
-                }),
+                Box::new(r2types::unproven_parameter(8)),
                 Some(frame.bytes() as usize),
             );
             let id = self.symbols.borrow_mut().declare(
@@ -2097,7 +2094,7 @@ impl<'a> Values<'a> {
     }
 
     /// The literals among `arguments`: a constant a fixed, prototyped parameter holds passes as
-    /// itself (a variadic one is not converted), and proven text as its string.
+    /// itself (a variadic one is not converted), and proven text as its string or its note.
     fn literals_passed(
         &self,
         arguments: &mut [CExpr],
@@ -2110,10 +2107,17 @@ impl<'a> Values<'a> {
             *argument = terms::at_sink(ty, std::mem::replace(argument, CExpr::IntLit(0)));
         }
         for ((argument, ty), text) in arguments.iter_mut().zip(types).zip(texts) {
-            if let Some(text) =
-                text.filter(|_| super::globals::string_literal_serves(ty, self.ptr_bits))
-            {
+            let Some(text) = text else {
+                continue;
+            };
+            if super::globals::string_literal_serves(ty, self.ptr_bits) {
                 *argument = calls::text_as(text, ty);
+            } else if *ty == r2types::unproven_pointer() {
+                // The callee declares no `char` there: the address passes, its text beside it.
+                *argument = CExpr::Noted {
+                    expr: Box::new(std::mem::replace(argument, CExpr::IntLit(0))),
+                    note: format!("{text:?}"),
+                };
             }
         }
     }

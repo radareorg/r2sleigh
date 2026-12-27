@@ -26,7 +26,7 @@ fn seed(ty: CTypeLike, origin: Origin) -> Seed {
     Seed {
         ty: Some(ty),
         origin,
-        own: false,
+        own: None,
     }
 }
 
@@ -179,7 +179,7 @@ fn a_void_pointer_yields_to_an_object_pointer() {
     assert_eq!(order_independent(&conflict).and_then(|seed| seed.ty), None);
     // A parameter declared `void *` and handed to a `char *` parameter is still declared `void *`.
     let declared = Seed {
-        own: true,
+        own: Some(crate::Declaration::of_test(Basis::DebugInfo)),
         ..dwarf(void.clone())
     };
     let handed = [declared, dwarf(void), char];
@@ -200,7 +200,7 @@ fn the_strongest_grade_wins_and_its_disagreement_is_a_conflict() {
     let disagreeing = Seed {
         ty: None,
         origin: Origin::Body(Basis::Decoded),
-        own: false,
+        own: None,
     };
     assert_eq!(
         strongest(vec![disagreeing.clone(), body.clone()]).and_then(|s| s.ty),
@@ -277,7 +277,7 @@ fn an_entry_states_its_type_or_the_cause_of_its_fallback() {
     assert_eq!(unstated.declared_type(), carrier);
     assert_eq!(unstated.class_type(), Some(CTypeLike::u64()), "read whole");
     let wide = decide(integer(128), Vec::new(), 64);
-    assert_eq!(wide.declared_type(), Some(CTypeLike::uint(128)));
+    assert_eq!(wide.declared_type(), Some(crate::unproven_parameter(128)));
     let both = vec![
         seed(CTypeLike::i64(), Origin::Body(Basis::Decoded)),
         seed(CTypeLike::u64(), Origin::Body(Basis::Decoded)),
@@ -300,6 +300,31 @@ fn an_entry_states_its_type_or_the_cause_of_its_fallback() {
     assert_eq!(stated.basis, CTypeBasis::Dwarf);
     assert_eq!(stated.spelled, Some(char_pointer()));
     assert_eq!(stated.class, integer(64));
+    assert_eq!(stated.declared_type(), carrier, "a callee's slot is not it");
+}
+
+/// A machine sign, a library row and a callee's DWARF leave a local unproven; only the variable's
+/// own declaration, at the class the body reads it by, is printed (D884).
+#[test]
+fn only_its_own_declaration_types_a_local() {
+    let carrier = Some(crate::unproven_parameter(64));
+    for origin in [
+        Origin::Body(Basis::Decoded),
+        Origin::CitedRow,
+        Origin::Dwarf,
+    ] {
+        for ty in [CTypeLike::i64(), CTypeLike::u64()] {
+            let read = decide(integer(64), vec![seed(ty, origin)], 64);
+            assert_eq!(read.declared_type(), carrier, "{origin:?}");
+        }
+    }
+    let own = |ty| Seed {
+        own: Some(crate::Declaration::of_test(Basis::DebugInfo)),
+        ..seed(ty, Origin::Dwarf)
+    };
+    let declared = |ty| decide(integer(64), vec![own(ty)], 64).declared_type();
+    assert_eq!(declared(CTypeLike::u64()), Some(CTypeLike::u64()));
+    assert_eq!(declared(CTypeLike::i64()), carrier, "read unsigned (S6)");
 }
 
 #[test]
@@ -354,7 +379,7 @@ fn the_body_seeds_a_sign_and_a_pointer() {
         Some(Seed {
             ty: None,
             origin: decoded,
-            own: false,
+            own: None,
         })
     );
     let solved = Origin::Body(Basis::Solved);
@@ -381,9 +406,10 @@ fn a_width_alone_states_no_type() {
         bits: 32,
         signedness: Signedness::Unknown,
     }));
-    assert!(!states_a_type(&crate::unstated_word(64)));
+    assert!(!states_a_type(&crate::unproven_parameter(64)));
     let mut seeds = Seeds::new(2);
-    seeds.add(ValueId(0), seed(crate::unstated_word(64), Origin::CitedRow));
+    let unproven = seed(crate::unproven_parameter(64), Origin::CitedRow);
+    seeds.add(ValueId(0), unproven);
     let unsigned_and_signed = Seed {
         ty: None,
         ..seed(CTypeLike::i64(), Origin::Body(Basis::Decoded))
@@ -624,7 +650,7 @@ fn a_slot_is_typed_only_where_every_write_declares_one_type() {
     let unproven = crate::unproven_parameter(64);
     assert_eq!(
         declared(-8),
-        [Some(CTypeLike::u64()), Some(unproven.clone())]
+        [Some(unproven.clone()), Some(unproven.clone())]
     );
     assert_eq!(
         declared(-16),
@@ -632,8 +658,8 @@ fn a_slot_is_typed_only_where_every_write_declares_one_type() {
     );
     assert_eq!(
         types.slot_types(&source),
-        BTreeMap::from([(-16, unproven)]),
-        "entry.sp-8's writes disagree"
+        BTreeMap::from([(-8, unproven.clone()), (-16, unproven)]),
+        "no declaration types either slot"
     );
 }
 
@@ -712,23 +738,20 @@ fn a_formal_row_types_the_formal_on_its_basis() {
             .entry(formal)
             .map(|entry| (entry.basis.clone(), entry.spelled.clone()))
     };
-    let dwarf = row(crate::SlotType::Declared(
-        CTypeLike::i64(),
-        Basis::DebugInfo,
-    ));
+    let by = crate::Declaration::of_test(Basis::DebugInfo);
+    let dwarf = row(crate::SlotType::declared(CTypeLike::i64(), by));
     assert_eq!(
         basis_of(dwarf),
         Some((CTypeBasis::Dwarf, Some(CTypeLike::i64())))
     );
-    let pointer = row(crate::SlotType::Pointer(char_pointer(), Basis::Certified));
-    let interface = CTypeBasis::Interface(Basis::Certified);
-    assert_eq!(basis_of(pointer), Some((interface, Some(char_pointer()))));
-    let integer = crate::IntegerDecl {
-        bits: 64,
-        width: Basis::Certified,
-        sign: crate::SignFact::Signed(Basis::Decoded),
+    let read = |ty: &CTypeLike| {
+        let printed = crate::PrintedType::undeclared(ty);
+        row(crate::SlotType::read(printed, Basis::Certified))
     };
+    let interface = CTypeBasis::Interface(Basis::Certified);
+    let pointer = Some(crate::unproven_pointer());
+    assert_eq!(basis_of(read(&char_pointer())), Some((interface, pointer)));
     let unstated = CTypeBasis::ClassAtWidth(ClassAtWidthCause::Unstated);
-    let read = row(crate::SlotType::Integer(integer));
-    assert_eq!(basis_of(read).map(|(basis, _)| basis), Some(unstated));
+    let integer = read(&CTypeLike::i64());
+    assert_eq!(basis_of(integer).map(|(basis, _)| basis), Some(unstated));
 }

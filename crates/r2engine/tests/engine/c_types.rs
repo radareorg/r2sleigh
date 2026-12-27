@@ -127,7 +127,7 @@ fn an_argument_a_cited_row_types_is_typed_on_the_row() {
     let literal = Literal::plt_wrapped("open", &OPEN_READING)
         .running_on(&[PlatformEvidence::Interpreter(Libc::Glibc)]);
     let (text, facts) = sealed(literal, PLT_CALLER);
-    assert!(text.contains("(const char* arg0)"), "{text}");
+    assert!(text.contains("(r2sleigh_unproven_u8* arg0)"), "{text}");
     covers_every_value(&facts);
     let fact = types(&facts);
     let certificates = facts.source().certificates();
@@ -161,7 +161,7 @@ fn body(code: &'static [u8]) -> Literal {
 }
 
 /// A local nothing types is declared as the carrier that claims no C type, and read as its
-/// integer; one an unsigned compare types keeps `uint32_t` (D779).
+/// integer; an unsigned compare of it states no sign (D779, D884).
 #[test]
 fn a_local_nothing_types_is_declared_unproven() {
     const UNSTATED: &[u8] = &[
@@ -185,7 +185,8 @@ fn a_local_nothing_types_is_declared_unproven() {
         0xc3, // ret
     ];
     let (_, text) = rendered(body(COMPARED));
-    assert!(text.contains("    uint32_t tmp_"), "{text}");
+    assert!(text.contains("    r2sleigh_unproven_u32 tmp_"), "{text}");
+    assert!(!text.contains("    uint32_t "), "{text}");
 }
 
 /// The type `afv` lists each promoted slot of the function at `BASE` with, by entry offset.
@@ -209,10 +210,10 @@ fn a_slot_holding_a_declared_parameter_is_listed_at_its_declaration() {
     assert_eq!(slot_types(declared), [(-8, "const char*".to_owned())]);
 }
 
-/// A slot whose one write is read back as an address is listed at the type `pdd` declares it at;
-/// one a second write declares otherwise is listed unproven at its own width (D876).
+/// A slot no declaration types is listed unproven at its own width, as `pdd` declares it, whether
+/// its writes agree or not (D876, D884).
 #[test]
-fn a_slot_is_listed_at_the_type_its_writes_agree_on_else_unproven_at_its_width() {
+fn a_slot_no_declaration_types_is_listed_unproven_at_its_width() {
     const WRITTEN: &[u8] = &[
         0x48, 0x8b, 0x07, // mov rax, [rdi]
         0x48, 0x89, 0x44, 0x24, 0xf8, // mov [rsp-8], rax
@@ -233,8 +234,8 @@ fn a_slot_is_listed_at_the_type_its_writes_agree_on_else_unproven_at_its_width()
         0x48, 0x89, 0x4f, 0x18, // mov [rdi+0x18], rcx
         0xc3, // ret
     ];
-    assert_eq!(slot_types(body(WRITTEN)), [(-8, "uint64_t".to_owned())]);
     let unproven = "r2sleigh_unproven_u64".to_owned();
+    assert_eq!(slot_types(body(WRITTEN)), [(-8, unproven.clone())]);
     assert_eq!(slot_types(body(WRITTEN_AGAIN)), [(-8, unproven)]);
 }
 
@@ -246,7 +247,7 @@ fn a_loads_use_states_no_sign_of_the_pointee() {
     const SIGN_EXTENDED: &[u8] = &[0x0f, 0xbe, 0x07, 0xc3]; // movsx eax, byte [rdi]; ret
     for code in [ZERO_EXTENDED, SIGN_EXTENDED] {
         let (header, text) = rendered(body(code));
-        assert!(header.contains("(r2sleigh_word_u8* arg0)"), "{text}");
+        assert!(header.contains("(r2sleigh_unproven_u8* arg0)"), "{text}");
         let functions = [("measured", BASE, code.len() as u64)];
         let declared = Literal::of_code(code, &functions).with_declarations(measured());
         let (header, text) = rendered(declared);
@@ -265,15 +266,15 @@ const STRLEN_STORING: [u8; 0x32] = plt_then(&[
     0xc3, // 1031 ret
 ]);
 
-/// A local holding a result its callee's prototype states is not unproven (D876).
+/// A callee's prototype states its result, not the local that holds it (D884).
 #[test]
-fn a_call_result_a_prototype_states_types_its_local() {
+fn a_call_result_a_prototype_states_leaves_its_local_unproven() {
     let literal = Literal::plt_wrapped("strlen", &STRLEN_STORING)
         .running_on(&[PlatformEvidence::Interpreter(Libc::Glibc)]);
     let (text, _) = sealed(literal, PLT_CALLER);
     let local = (text.lines().map(str::trim))
         .find_map(|line| line.split_once(" = strlen("))
         .unwrap_or_else(|| panic!("no local holds the result: {text}"));
-    let declared = format!("    uint64_t {};", local.0);
+    let declared = format!("    r2sleigh_unproven_u64 {};", local.0);
     assert!(text.contains(&declared), "{text}");
 }

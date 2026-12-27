@@ -21,7 +21,7 @@ NAME=0x010014f0
 FILE=tests/fixtures/float_returns_zig_x86_64_O2g
 CMDS=aa; pdd @ 0x010014f0
 EXPECT=<<EOF
-r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
+r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
 {
     r2sleigh_unproven_u64 tmp_10014f5_0_2;
 
@@ -65,9 +65,9 @@ double twice_half(double x)
 {
     double half(double);
 
-    __uint128_t xmm0_1;
+    r2sleigh_unproven_u128 xmm0_1;
     r2sleigh_unproven_u64 tmp_lane_1001542_1_0_1;
-    __uint128_t xmm0_5;
+    r2sleigh_unproven_u128 xmm0_5;
     r2sleigh_unproven_u64 tmp_lane_1001559_2_0_1;
 
     /* r2dec proof: no individual construct is marked; 28 source obligations: 14 rendered, 14 elided, 0 refused; 5 statements rendered; 2 callee prototypes supplied by the source; source local count unknown */
@@ -91,32 +91,32 @@ CMDS=aa; pdd @ 0x01001570
 EXPECT=<<EOF
 double loop_sum(const double* v, int32_t n)
 {
-    __uint128_t xmm0_1;
-    __uint128_t xmm0_3;
+    r2sleigh_unproven_u128 xmm0_1;
+    r2sleigh_unproven_u128 xmm0_3;
     r2sleigh_unproven_u64 rcx_3;
-    __uint128_t xmm0_5;
+    r2sleigh_unproven_u128 xmm0_5;
     r2sleigh_unproven_u64 tmp_10015a0_10_1;
     r2sleigh_unproven_u64 tmp_lane_10015a0_3_0_1;
     double tmp_lane_10015a0_3_1_1;
-    __uint128_t xmm0_6;
+    r2sleigh_unproven_u128 xmm0_6;
     r2sleigh_unproven_u64 tmp_10015a5_18_1;
     double tmp_lane_10015a5_4_1_1;
-    __uint128_t xmm0_7;
+    r2sleigh_unproven_u128 xmm0_7;
     r2sleigh_unproven_u64 tmp_10015ab_18_1;
     double tmp_lane_10015ab_4_1_1;
-    __uint128_t xmm0_8;
+    r2sleigh_unproven_u128 xmm0_8;
     r2sleigh_unproven_u64 tmp_10015b1_18_1;
     double tmp_lane_10015b1_4_1_1;
-    __uint128_t xmm0_9;
+    r2sleigh_unproven_u128 xmm0_9;
     r2sleigh_unproven_u64 tmp_10015b7_18_1;
     double tmp_lane_10015b7_4_1_1;
-    __uint128_t xmm0_10;
+    r2sleigh_unproven_u128 xmm0_10;
     r2sleigh_unproven_u64 tmp_10015bd_18_1;
     double tmp_lane_10015bd_4_1_1;
-    __uint128_t xmm0_11;
+    r2sleigh_unproven_u128 xmm0_11;
     r2sleigh_unproven_u64 tmp_10015c3_18_1;
     double tmp_lane_10015c3_4_1_1;
-    __uint128_t xmm0_12;
+    r2sleigh_unproven_u128 xmm0_12;
     r2sleigh_unproven_u64 tmp_10015c9_18_1;
     double tmp_lane_10015c9_4_1_1;
     r2sleigh_unproven_u64 tmp_10015dd_8_1;
@@ -124,7 +124,7 @@ double loop_sum(const double* v, int32_t n)
     r2sleigh_unproven_u64 tmp_10015f0_10_1;
     r2sleigh_unproven_u64 tmp_lane_10015f0_3_0_1;
     double tmp_lane_10015f0_3_1_1;
-    __uint128_t xmm0_18;
+    r2sleigh_unproven_u128 xmm0_18;
 
     /* r2dec proof: no individual construct is marked; 138 source obligations: 126 rendered, 12 elided, 0 refused; 48 statements rendered; source local count unknown */
     {
@@ -208,15 +208,15 @@ int32_t main(int32_t argc, char** argv)
     double twice_half(double);
 
     double tmp_lane_1001608_0_1_1;
-    __uint128_t xmm0_2;
-    __uint128_t xmm0_3;
+    r2sleigh_unproven_u128 xmm0_2;
+    r2sleigh_unproven_u128 xmm0_3;
     r2sleigh_unproven_u64 tmp_1001637_8_1;
     r2sleigh_unproven_u64 tmp_lane_1001637_2_0_1;
     double tmp_lane_1001637_2_1_1;
     r2sleigh_unproven_u8 tmp_100163c_12_1;
     double tmp_100163c_1b_1;
     r2sleigh_unproven_u64 tmp_100163c_13_2;
-    _Alignas(16) uint8_t frame[56];
+    _Alignas(16) r2sleigh_unproven_u8 frame[56];
 
     /* r2dec proof: 1 construct is marked below; 53 source obligations: 34 rendered, 15 elided, 0 refused, 2 assumed (frame extent unproven), 2 residual; 13 statements rendered; 2 callee prototypes supplied by the source; source local count unknown */
     {

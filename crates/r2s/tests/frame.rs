@@ -114,7 +114,7 @@ fn afv_states_each_slot_s_fate_in_the_one_frame_model() {
     let gate = afv(fixture, "0x401156");
     assert!(
         gate.contains(
-            "var r2sleigh_word_u32 stack_m12 @ entry.sp-0xc ; promoted, pdd reads arg0\n"
+            "var r2sleigh_unproven_u32 stack_m12 @ entry.sp-0xc ; promoted, pdd reads arg0\n"
         ),
         "{gate}"
     );
@@ -125,7 +125,7 @@ fn afv_states_each_slot_s_fate_in_the_one_frame_model() {
     );
     let main = afv(fixture, "0x401764");
     assert!(
-        main.contains("var uint8_t frame[568] @ entry.sp-0x238\n"),
+        main.contains("var r2sleigh_unproven_u8 frame[568] @ entry.sp-0x238\n"),
         "{main}"
     );
     assert!(
@@ -134,11 +134,10 @@ fn afv_states_each_slot_s_fate_in_the_one_frame_model() {
         ),
         "{main}"
     );
-    assert!(pdd(fixture, "0x401764").contains("uint8_t frame[568];"));
+    assert!(pdd(fixture, "0x401764").contains("r2sleigh_unproven_u8 frame[568];"));
 }
 
-/// `afv` types a promoted slot as `pdd` declares its value: unproven where nothing states a type,
-/// `uint32_t` where an unsigned compare does (D876).
+/// `afv` types a promoted slot as `pdd` declares its value, unproven at each width (D876, D884).
 #[test]
 fn afv_types_a_promoted_slot_as_pdd_declares_it() {
     let mut spelled = BTreeSet::new();
@@ -161,6 +160,6 @@ fn afv_types_a_promoted_slot_as_pdd_declares_it() {
             }
         }
     }
-    let both = ["r2sleigh_unproven_u32", "uint32_t"];
+    let both = ["r2sleigh_unproven_u32", "r2sleigh_unproven_u64"];
     assert!(both.iter().all(|ty| spelled.contains(*ty)), "{spelled:?}");
 }

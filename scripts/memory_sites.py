@@ -30,7 +30,7 @@ RESIDUAL = re.compile(r"r2sleigh_residual_\w+\(\d+\)")
 PROOF = "/* r2dec proof"
 EXTERN = re.compile(r"^\s*extern\s+(.*?)\s*\b([A-Za-z_]\w*)\s*(\[\s*\])?\s*;\s*$", re.M)
 NARROW = re.compile(r"^(u?int(8|16|32)_t)$")
-NARROW_PARAM = re.compile(r"^(u?int(8|16|32)_t|r2sleigh_word_u(8|16|32))$")
+NARROW_PARAM = re.compile(r"^(u?int(8|16|32)_t|r2sleigh_(?:word|unproven)_u(8|16|32))$")
 PTRLIKE = ("param", "stack", "gsym", "gconst", "call", "loaded", "residual", "pfield")
 ASSIGN = re.compile(r"^\s*(?:(?:const\s+)?[A-Za-z_]\w*\s+\**)?([A-Za-z_]\w*) = (.*);\s*$")
 TOKEN = re.compile(

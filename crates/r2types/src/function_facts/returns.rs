@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::{CTypeLike, EvidenceTypes, FunctionType};
+use crate::{CTypeLike, Declaration, EvidenceTypes, FunctionType, PrintedType};
 
 /// The type a function returns, or why none may be claimed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReturnTypeFact {
     Decided {
-        ty: CTypeLike,
+        ty: PrintedType,
         by: ReturnTypeEvidence,
     },
     /// No exit hands back a value, and the boundary does not prove there is
@@ -185,7 +185,7 @@ impl ReturnTypeFact {
     /// The type, where one is decided.
     pub const fn decided(&self) -> Option<&CTypeLike> {
         match self {
-            Self::Decided { ty, .. } => Some(ty),
+            Self::Decided { ty, .. } => Some(ty.ty()),
             Self::Unproven { .. } | Self::Refused { .. } => None,
         }
     }
@@ -197,7 +197,7 @@ impl ReturnTypeFact {
     /// and the function's own description -- so they cannot state two types.
     pub const fn declared(&self) -> Option<&CTypeLike> {
         match self {
-            Self::Decided { ty, .. } => Some(ty),
+            Self::Decided { ty, .. } => Some(ty.ty()),
             Self::Unproven { carrier, .. } | Self::Refused { carrier, .. } => carrier.as_ref(),
         }
     }
@@ -211,7 +211,7 @@ impl ReturnTypeFact {
     /// result's carrier, the typedef's target (doc/adr-scratch-result.md, "S1 and S2 as built").
     pub fn signature_type(&self) -> Option<&CTypeLike> {
         match self {
-            Self::Decided { ty, .. } => Some(ty),
+            Self::Decided { ty, .. } => Some(ty.ty()),
             Self::Unproven {
                 carrier,
                 spelled: true,
@@ -329,9 +329,10 @@ impl ReturnTypeFact {
     ) -> Self {
         let interface = source.machine_context().function_interface();
         // A recovered interface's graph states the carrier the body fills, not a declaration.
-        let read = interface.is_some_and(r2ssa::SourceFunctionInterface::types_are_declared);
+        let read = interface.and_then(Declaration::of_interface);
         let graph = crate::exact_source_return_type(source);
-        if let Some(ty) = graph.clone().filter(|_| read) {
+        if let Some((ty, by)) = graph.clone().zip(read) {
+            let ty = PrintedType::declared(ty, by);
             return Self::decided_by(ty, ReturnTypeEvidence::ExactSource);
         }
         if let Some(ty) = declared(source) {
@@ -347,7 +348,7 @@ impl ReturnTypeFact {
         if interface.map(r2ssa::SourceFunctionInterface::return_kind)
             == Some(r2ssa::SourceFunctionReturn::Void)
         {
-            return Self::decided_by(CTypeLike::Void, ReturnTypeEvidence::VoidBoundary);
+            return Self::read_as(&CTypeLike::Void, ReturnTypeEvidence::VoidBoundary);
         }
         // A body's integer result no declaration and no reading call decides is written, not proven;
         // the closed world names why where it decided (D202, D166).
@@ -367,13 +368,13 @@ impl ReturnTypeFact {
         // An integer register result a call reads is decided at the width the body writes (R3, D721).
         if let Some(bits) = interface.and_then(read_width) {
             let ty = graph.unwrap_or_else(|| CTypeLike::uint(bits));
-            return Self::decided_by(ty, ReturnTypeEvidence::Carrier);
+            return Self::read_as(&ty, ReturnTypeEvidence::Carrier);
         }
         if let Some(ty) = graph {
-            return Self::decided_by(ty, ReturnTypeEvidence::Carrier);
+            return Self::read_as(&ty, ReturnTypeEvidence::Carrier);
         }
         match agreed(exits(source, signatures, evidence)) {
-            Ok(Some(ty)) => Self::decided_by(ty, ReturnTypeEvidence::Exits),
+            Ok(Some(ty)) => Self::read_as(&ty, ReturnTypeEvidence::Exits),
             Ok(None) => Self::unproven(source),
             Err(refusal) => Self::Refused {
                 refusal,
@@ -382,80 +383,28 @@ impl ReturnTypeFact {
         }
     }
 
-    const fn decided_by(ty: CTypeLike, by: ReturnTypeEvidence) -> Self {
+    const fn decided_by(ty: PrintedType, by: ReturnTypeEvidence) -> Self {
         Self::Decided { ty, by }
     }
 
-    /// A carrier's integer, signed as every returned value's seeds state at its width, else the
-    /// unstated word; a sign fill is signed and a zero fill never is (R3, D721). O(returns).
-    pub(crate) fn signed_by(
-        self,
-        source: &r2ssa::SsaArtifact,
-        signedness: &r2ssa::dense::IdMap<
-            r2ssa::ValueId,
-            std::collections::BTreeSet<crate::signedness::ScalarSignednessEvidence>,
-        >,
-    ) -> Self {
-        use crate::signedness::ScalarSignednessEvidence as Seed;
-        let Self::Decided {
-            ty: CTypeLike::Int { bits, .. },
-            by: ReturnTypeEvidence::Carrier,
-        } = self
-        else {
-            return self;
-        };
-        let graph = source.graph();
-        let at_width = |value: r2ssa::ValueId| graph.var(value).size.saturating_mul(8) == bits;
-        // The value itself, or the lane a conventional zero extension widened into the carrier.
-        let lane = |value: r2ssa::ValueId| {
-            let widened =
-                (graph.def_inst(value).and_then(|inst| graph.op(inst))).and_then(|op| match op {
-                    r2ssa::SSAOp::IntZExt { src, .. } => Some(*src),
-                    _ => None,
-                });
-            Some(value)
-                .filter(|value| at_width(*value))
-                .or(widened.filter(|src| at_width(*src)))
-        };
-        let (mut signed, mut unsigned) = (false, false);
-        for certificate in &source.certificates().returns {
-            let seeds = lane(certificate.value).and_then(|value| signedness.get(value));
-            if let Some(seeds) = seeds {
-                signed |= seeds.contains(&Seed::Signed);
-                unsigned |= seeds.contains(&Seed::Unsigned);
-            }
-        }
-        let Ok(width) = u8::try_from(bits) else {
-            return self;
-        };
-        let interface = source.machine_context().function_interface();
-        let sign = match interface.and_then(|interface| fill(interface, bits)) {
-            Some(Fill::Sign) => crate::SignFact::Signed(r2source::Basis::Decoded),
-            Some(Fill::Zero) => crate::SignFact::of(false, unsigned),
-            Some(Fill::Whole) | None => crate::SignFact::of(signed, unsigned),
-        };
-        let integer = crate::IntegerDecl {
-            bits: width,
-            width: r2source::Basis::CarrierWidth,
-            sign,
-        };
-        Self::decided_by(integer.spelled(), ReturnTypeEvidence::Carrier)
+    /// A type the body's evidence gives, which prints no sign and no pointee (D884).
+    fn read_as(ty: &CTypeLike, by: ReturnTypeEvidence) -> Self {
+        Self::decided_by(PrintedType::undeclared(ty), by)
     }
 }
 
 /// The return type the program's declaration of this function states, from its interface's graph.
-fn declared(source: &r2ssa::SsaArtifact) -> Option<CTypeLike> {
+fn declared(source: &r2ssa::SsaArtifact) -> Option<PrintedType> {
     let interface = source.machine_context().function_interface()?;
-    if !interface.types_are_declared() {
-        return None;
-    }
-    match interface.return_kind() {
-        r2ssa::SourceFunctionReturn::Void => Some(CTypeLike::Void),
+    let by = Declaration::of_interface(interface)?;
+    let ty = match interface.return_kind() {
+        r2ssa::SourceFunctionReturn::Void => CTypeLike::Void,
         _ => crate::convert::source_type_like(
             interface.type_graph()?,
             interface.return_logical_value()?.type_id(),
-        ),
-    }
+        )?,
+    };
+    Some(PrintedType::declared(ty, by))
 }
 
 /// The width a body's own integer result is written at, where nothing else states it: a float or a
@@ -486,37 +435,6 @@ fn read_width(interface: &r2ssa::SourceFunctionInterface) -> Option<u32> {
         return None;
     };
     written_width(interface)
-}
-
-/// What a register result leaves above its low `bits` on every path (doc/adr-result-side.md, "D721").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fill {
-    /// Nothing: the value is the whole register.
-    Whole,
-    /// Zero: the value lies in `[0, 2^bits)`, so an unsigned type is exact for every reader.
-    Zero,
-    /// The value's sign: it lies in the signed range, so a signed type is exact for every reader.
-    Sign,
-}
-
-/// The fill r2ssa states above a register result's low `bits`; none where it is the caller's, which
-/// no reader of the source's type reads (psABI 3.2.3, AAPCS64 6.9).
-fn fill(interface: &r2ssa::SourceFunctionInterface, bits: u32) -> Option<Fill> {
-    let r2ssa::SourceFunctionReturn::Register { storage } = interface.return_kind() else {
-        return None;
-    };
-    if bits >= storage.size.saturating_mul(8) {
-        return Some(Fill::Whole);
-    }
-    let width = interface.result_width()?;
-    if u32::from(width.logical).saturating_mul(8) != bits {
-        return None;
-    }
-    match width.above {
-        r2source::SourceAbove::Zero => Some(Fill::Zero),
-        r2source::SourceAbove::Sign => Some(Fill::Sign),
-        r2source::SourceAbove::Undefined => None,
-    }
 }
 
 /// What each value-carrying return hands back, then each tail call's result.
@@ -635,7 +553,7 @@ mod tests {
     fn a_standing_carries_a_decided_results_premises_and_nothing_else() {
         let premised = returning();
         let solved = ReturnTypeFact::Decided {
-            ty: int(64),
+            ty: PrintedType::undeclared(&int(64)),
             by: ReturnTypeEvidence::Exits,
         };
         let standing = solved.standing(&premised).expect("a decided basis");
@@ -743,18 +661,13 @@ mod tests {
             .with_result_above(above)
     }
 
-    /// R3 (D721): a read result is decided at the width the body writes, whatever lies above it;
-    /// the fill states the sign a wider reader extends by, and nothing where it is the caller's.
+    /// R3 (D721): a read result is decided at the width the body writes, whatever lies above it.
     #[test]
-    fn a_read_result_is_decided_at_the_written_width_and_its_fill_states_the_sign() {
+    fn a_read_result_is_decided_at_the_written_width() {
         use r2source::SourceAbove::{Sign, Undefined, Zero};
         for above in [Zero, Sign, Undefined] {
             assert_eq!(read_width(&read_at(32, above)), Some(32));
         }
-        assert_eq!(fill(&read_at(32, Zero), 32), Some(Fill::Zero));
-        assert_eq!(fill(&read_at(32, Sign), 32), Some(Fill::Sign));
-        assert_eq!(fill(&read_at(32, Undefined), 32), None);
-        assert_eq!(fill(&read_at(64, Undefined), 64), Some(Fill::Whole));
     }
 
     /// The proof line and `afi` spell each cause by its own name.

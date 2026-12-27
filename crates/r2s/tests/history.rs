@@ -87,17 +87,17 @@ fn a_cold_arm64_float_body_names_its_parameters_as_aa_does() {
         (
             FP,
             0x210160,
-            "double fcn_210160(uint32_t arg0, double arg1)",
+            "double fcn_210160(r2sleigh_unproven_u32 arg0, double arg1)",
         ),
         (
             PARTIAL,
             0x210158,
-            "double fcn_210158(r2sleigh_word_u64* arg0, int32_t arg1, double arg2)",
+            "double fcn_210158(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1, double arg2)",
         ),
         (
             PARTIAL,
             0x210174,
-            "float fcn_210174(r2sleigh_word_u32 arg0, float arg1, float arg2)",
+            "float fcn_210174(r2sleigh_unproven_u32 arg0, float arg1, float arg2)",
         ),
     ] {
         let asked = format!("pdd @ {at:#x}");

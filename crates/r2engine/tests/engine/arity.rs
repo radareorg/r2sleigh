@@ -81,7 +81,7 @@ fn under_aa_a_floor_its_callee_owns_is_resolved_bottom_up() {
         .into_text();
     // `g` reads a dword through the slot, so it is a pointer to one (D610).
     assert!(
-        text.contains("f((r2sleigh_word_u32*)(uint64_t)5U)"),
+        text.contains("f((r2sleigh_unproven_u8*)(uint64_t)5U)"),
         "{text}"
     );
     assert!(!text.contains(", 7)"), "{text}");
@@ -104,7 +104,7 @@ fn a_cold_call_reads_its_callee_resolved_against_its_owner() {
     .output
     .into_text();
     assert!(
-        text.contains("= (uint64_t)f((r2sleigh_word_u32*)(uint64_t)5U);"),
+        text.contains("= (uint64_t)f((r2sleigh_unproven_u8*)(uint64_t)5U);"),
         "{text}"
     );
     assert!(!text.contains(", 7)"), "{text}");
@@ -130,7 +130,7 @@ fn a_body_prepared_again_recovers_the_arity_its_row_settles() {
         .output)
         .into_text();
     assert!(
-        text.contains("f((r2sleigh_word_u32*)(uint64_t)5U)"),
+        text.contains("f((r2sleigh_unproven_u8*)(uint64_t)5U)"),
         "{text}"
     );
     let stats = open.analysis_stats();
@@ -176,7 +176,7 @@ fn a_tail_jump_to_a_resolved_callee_hands_on_its_slots() {
     .output
     .into_text();
     assert!(
-        text.contains("f((r2sleigh_word_u32*)(uint64_t)5U));"),
+        text.contains("f((r2sleigh_unproven_u8*)(uint64_t)5U));"),
         "{text}"
     );
     assert!(!text.contains("TailTransferNotRendered"), "{text}");
@@ -1630,7 +1630,7 @@ fn an_unread_slot_below_a_read_one_is_a_hole_spelled_as_its_typedef() {
         .find(|line| line.contains("f("))
         .unwrap_or_default();
     assert!(
-        header.contains("(r2sleigh_unread_u64 arg0, r2sleigh_word_u32 arg1)"),
+        header.contains("(r2sleigh_unread_u64 arg0, r2sleigh_unproven_u32 arg1)"),
         "{text}"
     );
 }
@@ -1818,7 +1818,7 @@ fn fcntl_caller_parameters(code: &'static [u8]) -> (String, Vec<(String, String)
 fn a_declared_integer_is_read_at_its_width_not_the_registers() {
     let (text, parameters) = fcntl_caller_parameters(&DECLARED_INT_MOVED);
     assert_eq!(parameters.len(), 1, "{text}");
-    assert_eq!(parameters[0].0, "r2sleigh_word_u32", "{text}");
+    assert_eq!(parameters[0].0, "r2sleigh_unproven_u32", "{text}");
 }
 
 /// A declared integer handed on untouched is the lane its callee holds (ROADMAP D105).
@@ -1826,7 +1826,7 @@ fn a_declared_integer_is_read_at_its_width_not_the_registers() {
 fn a_declared_integer_handed_on_is_a_parameter_at_its_width() {
     let (text, parameters) = fcntl_caller_parameters(&DECLARED_INT);
     assert_eq!(parameters.len(), 1, "{text}");
-    assert_eq!(parameters[0].0, "r2sleigh_word_u32", "{text}");
+    assert_eq!(parameters[0].0, "r2sleigh_unproven_u32", "{text}");
 }
 
 /// `int p_fcntl2(int fd, int flags) { return fcntl(fd, F_SETFL, flags); }` at clang -O0, after
@@ -2969,7 +2969,7 @@ fn a_tail_call_returning_a_value_marks_the_assumed_access_it_absorbs() {
         .find(|line| line.contains("return r2sleigh_carrier"))
         .expect(&text);
     assert!(
-        tail.contains("f((r2sleigh_word_u32*)r2sleigh_load_u64(") && tail.ends_with(marker),
+        tail.contains("f((r2sleigh_unproven_u8*)r2sleigh_load_u64(") && tail.ends_with(marker),
         "{text}"
     );
     assert!(text.contains("2 assumed (frame extent unproven)"), "{text}");

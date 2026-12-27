@@ -307,7 +307,7 @@ mod tests {
         assert!(!held_as(&CTypeLike::int(64), &DOUBLE, 64));
         let constant = CTypeLike::Const(Box::new(CTypeLike::int(32)));
         assert!(held_as(&constant, &INT32, 64));
-        assert!(held_as(&crate::unstated_word(32), &INT32, 64));
+        assert!(held_as(&crate::unproven_parameter(32), &INT32, 64));
         assert!(!held_as(&CTypeLike::Void, &INT32, 64));
     }
 }

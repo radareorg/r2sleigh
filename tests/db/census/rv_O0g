@@ -128,7 +128,7 @@ NAME=0x000010c0
 FILE=tests/fixtures/rv_O0g
 CMDS=aa; pdd @ 0x000010c0
 EXPECT=<<EOF
-r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
+r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
 {
     r2sleigh_unproven_u64 tmp_10c9_0_2;
 
@@ -203,7 +203,7 @@ r2sleigh_result_u64 __do_global_dtors_aux(void)
 
     r2sleigh_unproven_u8 tmp_1164_0_1;
     r2sleigh_unproven_u64 tmp_116e_0_1;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
 
     /* r2dec proof: 4 constructs are marked below; 43 source obligations: 16 rendered, 18 elided, 0 refused, 9 residual; 9 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); 2 data object types refused; 1 callee prototype supplied by the source; the parameters are a floor: at least 0 (a register past them reaches the call to 0x10f0); the result is unproven (Written): 0 unproven-return carried, 2 unproven-return residual; source local count unknown */
     {
@@ -274,12 +274,12 @@ CMDS=aa; pdd @ 0x000011c1
 EXPECT=<<EOF
 uint32_t sum_array(const uint32_t* v, int32_t n)
 {
-    uint32_t tmp_11fd_8_1;
-    uint32_t tmp_11e0_8_1;
+    r2sleigh_unproven_u32 tmp_11fd_8_1;
+    r2sleigh_unproven_u32 tmp_11e0_8_1;
     r2sleigh_unproven_u32 tmp_11f4_0_1;
     r2sleigh_unproven_u32 tmp_11f6_8_1;
     r2sleigh_unproven_u32 tmp_11f9_8_1;
-    _Alignas(16) uint8_t frame[40];
+    _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
     /* r2dec proof: no individual construct is marked; 42 source obligations: 28 rendered, 14 elided, 0 refused; 13 statements rendered; source local count unknown */
     {
@@ -387,10 +387,10 @@ struct node {
 
 int32_t list_len(const struct node* n)
 {
-    uint64_t tmp_129c_8_1;
+    r2sleigh_unproven_u64 tmp_129c_8_1;
     r2sleigh_unproven_u32 tmp_128c_8_1;
-    uint64_t tmp_1290_8_1;
-    _Alignas(16) uint8_t frame[40];
+    r2sleigh_unproven_u64 tmp_1290_8_1;
+    _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
     /* r2dec proof: no individual construct is marked; 37 source obligations: 23 rendered, 14 elided, 0 refused; 11 statements rendered; source local count unknown */
     {
@@ -425,23 +425,23 @@ EXPECT=<<EOF
 int64_t mul_div(int64_t a, int64_t b)
 {
     r2sleigh_unproven_u64 rax_4;
-    __uint128_t tmp_12d4_0_1;
-    uint64_t rdx_2;
-    __uint128_t tmp_12d6_10_1;
-    __uint128_t tmp_12d6_20_1;
-    __uint128_t tmp_12d6_30_1;
-    __uint128_t tmp_12d6_40_1;
-    __uint128_t tmp_12d6_50_1;
-    __uint128_t tmp_12d6_60_1;
+    r2sleigh_unproven_u128 tmp_12d4_0_1;
+    r2sleigh_unproven_u64 rdx_2;
+    r2sleigh_unproven_u128 tmp_12d6_10_1;
+    r2sleigh_unproven_u128 tmp_12d6_20_1;
+    r2sleigh_unproven_u128 tmp_12d6_30_1;
+    r2sleigh_unproven_u128 tmp_12d6_40_1;
+    r2sleigh_unproven_u128 tmp_12d6_50_1;
+    r2sleigh_unproven_u128 tmp_12d6_60_1;
     r2sleigh_unproven_u64 rax_5;
-    __uint128_t tmp_12e1_0_1;
-    uint64_t rdx_4;
-    __uint128_t tmp_12e3_10_1;
-    __uint128_t tmp_12e3_20_1;
-    __uint128_t tmp_12e3_30_1;
-    __uint128_t tmp_12e3_40_1;
-    __uint128_t tmp_12e3_50_1;
-    __uint128_t tmp_12e3_70_1;
+    r2sleigh_unproven_u128 tmp_12e1_0_1;
+    r2sleigh_unproven_u64 rdx_4;
+    r2sleigh_unproven_u128 tmp_12e3_10_1;
+    r2sleigh_unproven_u128 tmp_12e3_20_1;
+    r2sleigh_unproven_u128 tmp_12e3_30_1;
+    r2sleigh_unproven_u128 tmp_12e3_40_1;
+    r2sleigh_unproven_u128 tmp_12e3_50_1;
+    r2sleigh_unproven_u128 tmp_12e3_70_1;
     r2sleigh_unproven_u64 rdx_5;
     r2sleigh_unproven_u64 rax_10;
 
@@ -489,16 +489,16 @@ CMDS=aa; pdd @ 0x000012ef
 EXPECT=<<EOF
 double avg(const double* v, int32_t n)
 {
-    uint32_t tmp_133a_8_1;
+    r2sleigh_unproven_u32 tmp_133a_8_1;
     r2sleigh_unproven_u64 tmp_1351_8_1;
-    __uint128_t xmm0_7;
+    r2sleigh_unproven_u128 xmm0_7;
     double tmp_lane_1356_0_2_1;
-    __uint128_t xmm0_10;
-    uint32_t tmp_1310_8_1;
+    r2sleigh_unproven_u128 xmm0_10;
+    r2sleigh_unproven_u32 tmp_1310_8_1;
     r2sleigh_unproven_u64 tmp_1324_0_1;
     r2sleigh_unproven_u64 tmp_1328_8_1;
     r2sleigh_unproven_u32 tmp_1336_8_1;
-    _Alignas(16) uint8_t frame[40];
+    _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
     /* r2dec proof: no individual construct is marked; 53 source obligations: 38 rendered, 15 elided, 0 refused; 20 statements rendered; source local count unknown */
     {
@@ -573,12 +573,12 @@ void fill(int32_t v)
     extern int32_t g_counter;
     extern int32_t g_table[16];
 
-    uint32_t tmp_13c9_8_1;
+    r2sleigh_unproven_u32 tmp_13c9_8_1;
     r2sleigh_unproven_u32 tmp_lane_13cf_0_0_1;
     r2sleigh_unproven_u32 tmp_13a8_8_1;
-    uint32_t tmp_13ae_8_1;
+    r2sleigh_unproven_u32 tmp_13ae_8_1;
     r2sleigh_unproven_u32 tmp_13c5_8_1;
-    _Alignas(16) uint8_t frame[40];
+    _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
     /* r2dec proof: no individual construct is marked; 41 source obligations: 28 rendered, 13 elided, 0 refused; 13 statements rendered; 2 data object types supplied by the source; the declared result is kept against the body: a return defines the integer result register; source local count unknown */
     {
@@ -617,12 +617,12 @@ uint64_t copy_name(char* dst, const char* src, uint64_t cap)
     void* memcpy(void*, const void*, uint64_t);
     uint64_t strlen(const char*);
 
-    uint64_t rax_2;
-    uint64_t tmp_140b_8_1;
-    uint64_t tmp_1421_8_1;
-    uint64_t tmp_143c_8_1;
-    uint64_t tmp_1446_8_1;
-    _Alignas(16) uint8_t frame[72];
+    r2sleigh_unproven_u64 rax_2;
+    r2sleigh_unproven_u64 tmp_140b_8_1;
+    r2sleigh_unproven_u64 tmp_1421_8_1;
+    r2sleigh_unproven_u64 tmp_143c_8_1;
+    r2sleigh_unproven_u64 tmp_1446_8_1;
+    _Alignas(16) r2sleigh_unproven_u8 frame[72];
 
     /* r2dec proof: no individual construct is marked; 52 source obligations: 33 rendered, 19 elided, 0 refused; 11 statements rendered; 2 callee prototypes supplied by the source; source local count unknown */
     {
@@ -657,10 +657,10 @@ int16_t sext(int8_t x)
 {
     r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u64 rax_1;
-    uint8_t tmp_1459_8_1;
+    r2sleigh_unproven_u8 tmp_1459_8_1;
     r2sleigh_unproven_u16 tmp_lane_1459_2_0_1;
     r2sleigh_unproven_u64 rax_2;
-    _Alignas(16) uint8_t frame[24];
+    _Alignas(16) r2sleigh_unproven_u8 frame[24];
 
     /* r2dec proof: 1 construct is marked below; 24 source obligations: 14 rendered, 9 elided, 0 refused, 1 residual; 7 statements rendered; 1 argument slot read with no parameter, read as residuals (RDI_0); source local count unknown */
     {
@@ -702,11 +702,11 @@ CMDS=aa; pdd @ 0x00001489
 EXPECT=<<EOF
 int32_t bit_count(uint32_t x)
 {
-    uint32_t tmp_14aa_8_1;
-    uint32_t tmp_149d_8_1;
-    uint32_t tmp_14a3_8_1;
+    r2sleigh_unproven_u32 tmp_14aa_8_1;
+    r2sleigh_unproven_u32 tmp_149d_8_1;
+    r2sleigh_unproven_u32 tmp_14a3_8_1;
     r2sleigh_unproven_u32 tmp_14a6_8_1;
-    _Alignas(16) uint8_t frame[40];
+    _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
     /* r2dec proof: no individual construct is marked; 38 source obligations: 24 rendered, 14 elided, 0 refused; 12 statements rendered; source local count unknown */
     {
@@ -741,15 +741,15 @@ CMDS=aa; pdd @ 0x000014b5
 EXPECT=<<EOF
 int32_t find(const int32_t* v, int32_t n, int32_t key)
 {
-    uint32_t tmp_150f_8_1;
-    uint32_t tmp_14d0_8_1;
+    r2sleigh_unproven_u32 tmp_150f_8_1;
+    r2sleigh_unproven_u32 tmp_14d0_8_1;
     r2sleigh_unproven_u32 tmp_14e4_0_1;
     r2sleigh_unproven_u32 tmp_14eb_8_1;
-    uint32_t tmp_14f0_8_1;
-    uint32_t tmp_1504_0_1;
+    r2sleigh_unproven_u32 tmp_14f0_8_1;
+    r2sleigh_unproven_u32 tmp_1504_0_1;
     r2sleigh_unproven_u32 tmp_150b_8_1;
     r2sleigh_unproven_u64 rax_14;
-    _Alignas(16) uint8_t frame[40];
+    _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
     /* r2dec proof: no individual construct is marked; 58 source obligations: 44 rendered, 14 elided, 0 refused; 20 statements rendered; source local count unknown */
     {
@@ -839,19 +839,19 @@ int32_t main(int32_t argc, char** argv)
     uint32_t sum_array(const uint32_t*, int32_t);
     extern const char* g_msg;
 
-    uint32_t tmp_161e_8_1;
+    r2sleigh_unproven_u32 tmp_161e_8_1;
     r2sleigh_unproven_u64 rax_6;
     r2sleigh_unproven_u64 rax_8;
     r2sleigh_unproven_u32 tmp_164a_8_1;
-    uint32_t tmp_1658_8_1;
+    r2sleigh_unproven_u32 tmp_1658_8_1;
     r2sleigh_unproven_u64 rax_11;
     r2sleigh_unproven_u32 tmp_1665_8_1;
     r2sleigh_unproven_u64 rax_13;
     r2sleigh_unproven_u32 tmp_1677_8_1;
-    uint32_t tmp_167d_8_1;
-    uint64_t rax_17;
+    r2sleigh_unproven_u32 tmp_167d_8_1;
+    r2sleigh_unproven_u64 rax_17;
     r2sleigh_unproven_u32 tmp_1695_8_1;
-    __uint128_t xmm0_7;
+    r2sleigh_unproven_u128 xmm0_7;
     r2sleigh_unproven_u64 tmp_lane_16ac_2_0_1;
     r2sleigh_unproven_u8 tmp_16ac_12_1;
     double tmp_16ac_1b_1;
@@ -859,21 +859,21 @@ int32_t main(int32_t argc, char** argv)
     r2sleigh_unproven_u32 tmp_16b0_8_1;
     r2sleigh_unproven_u64 rax_21;
     r2sleigh_unproven_u32 tmp_16c0_8_1;
-    uint32_t tmp_16c6_8_1;
-    uint32_t tmp_16d3_8_1;
-    uint64_t tmp_16dc_8_1;
-    uint64_t tmp_16e3_8_1;
-    uint64_t rax_27;
-    uint64_t rax_28;
+    r2sleigh_unproven_u32 tmp_16c6_8_1;
+    r2sleigh_unproven_u32 tmp_16d3_8_1;
+    r2sleigh_unproven_u64 tmp_16dc_8_1;
+    r2sleigh_unproven_u64 tmp_16e3_8_1;
+    r2sleigh_unproven_u64 rax_27;
+    r2sleigh_unproven_u64 rax_28;
     r2sleigh_unproven_u32 tmp_1704_8_1;
-    uint32_t tmp_170a_8_1;
+    r2sleigh_unproven_u32 tmp_170a_8_1;
     r2sleigh_unproven_u64 rax_31;
-    uint32_t tmp_171d_8_1;
+    r2sleigh_unproven_u32 tmp_171d_8_1;
     r2sleigh_unproven_u64 rax_33;
     r2sleigh_unproven_u64 rax_34;
     r2sleigh_unproven_u32 tmp_173e_8_1;
     r2sleigh_unproven_u64 rax_38;
-    uint32_t tmp_1767_8_1;
+    r2sleigh_unproven_u32 tmp_1767_8_1;
     r2sleigh_unproven_u64 rax_41;
     r2sleigh_unproven_u32 tmp_1780_8_1;
     r2sleigh_unproven_u32 tmp_178a_8_1;
@@ -881,7 +881,7 @@ int32_t main(int32_t argc, char** argv)
     r2sleigh_unproven_u32 tmp_lane_17ac_0_1_1;
     r2sleigh_unproven_u64 tmp_17af_8_1;
     r2sleigh_unproven_u64 tmp_17b3_8_1;
-    _Alignas(16) uint8_t frame[248];
+    _Alignas(16) r2sleigh_unproven_u8 frame[248];
 
     /* r2dec proof: 3 constructs are marked below; 342 source obligations: 245 rendered, 92 elided, 0 refused, 1 assumed (frame extent unproven), 4 residual; 78 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 data object type supplied by the source; 16 callee prototypes supplied by the source; source local count unknown */
     {

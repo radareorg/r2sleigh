@@ -17,7 +17,7 @@ int64_t twice(int64_t a, int64_t b)
 {
     int64_t diff(int64_t, int64_t);
 
-    uint64_t rax_1;
+    r2sleigh_unproven_u64 rax_1;
 
     /* r2dec proof: no individual construct is marked; 18 source obligations: 10 rendered, 8 elided, 0 refused; 2 statements rendered; 1 callee prototype supplied by the source; source local count unknown */
     {

@@ -697,7 +697,7 @@ pub(crate) fn typedefs_within(ty: &CType, out: &mut std::collections::BTreeSet<S
 
 /// The prelude's declaration of `ty`, where it is an unproven result's carrier typedef or a hole's.
 pub(crate) fn result_typedef(ty: &CType) -> Option<String> {
-    use r2types::PreludeTypedef::{ResultCarrier, UnprovenParameter, UnreadSlot, UnstatedWord};
+    use r2types::PreludeTypedef::{ResultCarrier, UnprovenParameter, UnreadSlot};
     let CType::Typedef {
         name,
         ty,
@@ -707,10 +707,13 @@ pub(crate) fn result_typedef(ty: &CType) -> Option<String> {
         return None;
     };
     match (prelude, ty.as_ref()) {
-        (
-            ResultCarrier | UnstatedWord | UnprovenParameter | UnreadSlot,
-            CType::Int { bits, .. },
-        ) => Some(format!("typedef uint{bits}_t {name};\n")),
+        // `uint128_t` is no C name; the compiler's own is.
+        (UnprovenParameter, CType::Int { bits: 128, .. }) => {
+            Some(format!("typedef __uint128_t {name};\n"))
+        }
+        (ResultCarrier | UnprovenParameter | UnreadSlot, CType::Int { bits, .. }) => {
+            Some(format!("typedef uint{bits}_t {name};\n"))
+        }
         (UnreadSlot, CType::Float(32)) => Some(format!("typedef float {name};\n")),
         (UnreadSlot, CType::Float(64)) => Some(format!("typedef double {name};\n")),
         _ => None,
@@ -897,13 +900,18 @@ pub(crate) mod tests {
             "typedef uint16_t r2sleigh_result_u16;\n"
         );
         assert!(!is_unread_slot(&r2types::unproven_result(16)));
-        for marked in [r2types::unstated_word(8), r2types::unproven_parameter(64)] {
+        for bits in [8, 64, 128] {
+            let marked = r2types::unproven_parameter(bits);
             assert!(result_typedef(&marked).is_some() && !is_unread_slot(&marked));
         }
+        assert_eq!(
+            declared(&r2types::unproven_parameter(128)),
+            "typedef __uint128_t r2sleigh_unproven_u128;\n"
+        );
         for spelled in [
             "r2sleigh_unread_u32",
             "r2sleigh_result_u16",
-            "r2sleigh_word_u8",
+            "r2sleigh_unproven_u8",
         ] {
             let source = CType::named(spelled, CType::uint(32));
             assert_eq!(result_typedef(&source), None, "{spelled}");

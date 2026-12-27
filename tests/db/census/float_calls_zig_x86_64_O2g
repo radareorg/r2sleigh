@@ -21,7 +21,7 @@ NAME=0x010014e0
 FILE=tests/fixtures/float_calls_zig_x86_64_O2g
 CMDS=aa; pdd @ 0x010014e0
 EXPECT=<<EOF
-r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
+r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
 {
     r2sleigh_unproven_u64 tmp_10014e5_0_2;
 
@@ -115,7 +115,7 @@ int32_t main(int32_t argc, char** argv)
     r2sleigh_unproven_u64 tmp_100158f_18_3;
     double tmp_100158f_2b_1;
     r2sleigh_unproven_u64 tmp_100158f_23_2;
-    _Alignas(16) uint8_t frame[40];
+    _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
     /* r2dec proof: 2 constructs are marked below; 50 source obligations: 29 rendered, 18 elided, 0 refused, 3 residual; 11 statements rendered; 1 held from entry, read as residuals (RAX_0); 2 callee prototypes supplied by the source; source local count unknown */
     {

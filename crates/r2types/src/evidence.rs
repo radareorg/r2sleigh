@@ -90,7 +90,7 @@ impl ClassDoubt {
         if self != Self::Handed || !CTypeLike::is_integer_width(bits) {
             return None;
         }
-        let held = held.filter(|held| crate::parameter_types::doubted_width(held) == Some(bits));
+        let held = held.filter(|held| doubted_width(held) == Some(bits));
         Some(held.unwrap_or_else(|| crate::unproven_parameter(bits)))
     }
 
@@ -378,6 +378,18 @@ fn entry_identities(
     })
 }
 
+/// The width of a result typedef that proves no type (D610, D862): doubt, not a type.
+fn doubted_width(ty: &CTypeLike) -> Option<u32> {
+    match ty {
+        CTypeLike::Typedef {
+            prelude: Some(crate::PreludeTypedef::ResultCarrier),
+            ty,
+            ..
+        } => ty.bits(0),
+        _ => None,
+    }
+}
+
 /// Whether a declared pointer says nothing of its pointee: `void *` or `const void *`.
 pub(crate) fn is_untyped_pointer(ty: &CTypeLike) -> bool {
     let CTypeLike::Pointer(pointee) = ty.unaliased() else {
@@ -560,19 +572,19 @@ impl<'a> EvidenceBuilder<'a> {
         self.solver.equal(&a, &b);
     }
 
-    /// The bound `signature`'s slot states for `argument`, recorded with its basis. The unstated
-    /// word bounds nothing; doubt, the top of its width, bounds nothing but marks (D265, D862).
+    /// The bound `signature`'s slot states for `argument`, recorded with its basis. An unproven
+    /// carrier bounds nothing; an unproven result also marks its class (D862, D884).
     fn slot_bound(
         &mut self,
         signature: &FunctionType,
         argument: &r2ssa::CallArgumentCertificate,
     ) -> Option<(EvidenceNode, CTypeLike)> {
         let declared = signature.params.get(argument.index)?;
-        if self.value_is_constant(argument.value) || crate::is_unstated_word(declared) {
+        if self.value_is_constant(argument.value) || crate::is_width_only(declared) {
             return None;
         }
         let node = EvidenceNode::Value(argument.value);
-        if crate::parameter_types::doubted_width(declared).is_some() {
+        if doubted_width(declared).is_some() {
             self.doubt(node, declared);
             return None;
         }
@@ -701,12 +713,10 @@ impl<'a> EvidenceBuilder<'a> {
             };
             // A derived result is some function of the returned value, not the
             // returned value, so the callee's return type does not describe it.
-            if !certificate.relation.is_identity()
-                || crate::is_unstated_word(&signature.return_type)
-            {
+            if !certificate.relation.is_identity() || crate::is_width_only(&signature.return_type) {
                 continue;
             }
-            if crate::parameter_types::doubted_width(&signature.return_type).is_some() {
+            if doubted_width(&signature.return_type).is_some() {
                 self.doubt(EvidenceNode::Value(value), &signature.return_type);
                 continue;
             }
@@ -1115,6 +1125,8 @@ impl<'a> EvidenceBuilder<'a> {
                     .arena_mut()
                     .unknown_alias(format!("enum {name}")),
             ),
+            // A pointee no declaration states is the top of the pointee lattice, as `void` is.
+            ty if crate::is_width_only(ty) => None,
             CTypeLike::Typedef { name, ty, .. } => match ty.unaliased() {
                 CTypeLike::Unknown => match crate::convert::standard_type(name, self.ptr_bits) {
                     Some(standard) => self.intern_structural(&standard),
@@ -2182,16 +2194,14 @@ mod tests {
             .expect("recovered parameter signature remains render-authorized");
         assert_eq!(
             written.params[0].ty,
-            Some(CTypeLike::Int {
-                bits: 64,
-                signedness: Signedness::Signed,
-            })
+            Some(machine.clone()),
+            "a signed comparison revises no declared type (D884)"
         );
         assert_eq!(written.params[1].ty, Some(machine));
     }
 
     #[test]
-    fn unsigned_use_after_a_stack_spill_types_the_parameter() {
+    fn an_unsigned_use_after_a_stack_spill_leaves_the_declared_type() {
         let mut arch = r2il::ArchSpec::new("aarch64");
         arch.add_register(r2il::RegisterDef::new("x1", 8, 8));
         arch.add_register(r2il::RegisterDef::new("sp", 16, 8));
@@ -2273,7 +2283,7 @@ mod tests {
             ret_type: Some(CTypeLike::Void),
             params: vec![crate::FunctionParamSpec {
                 name: Some("length".to_string()),
-                ty: Some(signed),
+                ty: Some(signed.clone()),
             }],
             basis: crate::SignatureBasis::Declared,
         };
@@ -2295,7 +2305,7 @@ mod tests {
                 .merged_signature
                 .as_ref()
                 .and_then(|signature| signature.params[0].ty.as_ref()),
-            Some(&unsigned)
+            Some(&signed)
         );
     }
 
@@ -2540,10 +2550,10 @@ mod tests {
         [entry, returned].map(|value| solved.value_type(value).cloned())
     }
 
-    /// A callee's declared argument and result types bound the caller's values; the unstated
-    /// word states no type and bounds neither, and an unproven slot keeps its doubt (D265, D801).
+    /// A callee's declared argument and result types bound the caller's values; an unproven
+    /// carrier states no type and bounds neither, and an unproven result keeps its doubt (D801).
     #[test]
-    fn a_callee_s_unstated_words_bound_nothing() {
+    fn a_callee_s_unproven_carriers_bound_nothing() {
         let long = CTypeLike::Int {
             bits: 64,
             signedness: Signedness::Signed,
@@ -2552,13 +2562,12 @@ mod tests {
             bounded_by_callee(long.clone(), long.clone()),
             [Some(long.clone()), Some(long)]
         );
-        let word = crate::unstated_word(64);
+        let word = crate::unproven_parameter(64);
         assert_eq!(bounded_by_callee(word.clone(), word.clone()), [None, None]);
-        // zlib `deflateSetDictionary` hands `dictionary` to `adler32`'s unproven slot (D801).
-        let unproven = crate::unproven_parameter(64);
+        let result = crate::unproven_result(64);
         assert_eq!(
-            bounded_by_callee(unproven.clone(), word),
-            [Some(unproven), None]
+            bounded_by_callee(result.clone(), word),
+            [Some(result), None]
         );
     }
 }

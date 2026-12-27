@@ -91,51 +91,6 @@ pub(crate) fn slot_class(
         .map(r2source::SourceAbiParameterSpec::class)
 }
 
-/// The sign of formal `index`'s lane at `ty`'s width: the seeds on its entry value and on each
-/// offset-0 SUBPIECE of it at that width (D265, RULING 2.4). O(uses of the entry value).
-fn formal_sign(
-    source: &r2ssa::SsaArtifact,
-    signedness: &r2ssa::dense::IdMap<
-        r2ssa::ValueId,
-        BTreeSet<crate::signedness::ScalarSignednessEvidence>,
-    >,
-    index: usize,
-    ty: &CTypeLike,
-) -> crate::SignFact {
-    use crate::signedness::ScalarSignednessEvidence as Seed;
-    let CTypeLike::Int { bits, .. } = ty.unaliased() else {
-        return crate::SignFact::Unstated;
-    };
-    let graph = source.graph();
-    let Some(entry) = u32::try_from(index)
-        .ok()
-        .and_then(|index| source.facts().boundaries.parameters.get(&index))
-        .and_then(|parameter| parameter.value())
-    else {
-        return crate::SignFact::Unstated;
-    };
-    let at_width = |value: r2ssa::ValueId| graph.var(value).size.saturating_mul(8) == *bits;
-    let lanes = (graph.use_sites(entry).iter())
-        .filter_map(|site| {
-            let inst = graph.inst(site.inst)?;
-            matches!(
-                inst.payload,
-                r2ssa::InstPayload::Op(r2ssa::SSAOp::Subpiece { offset: 0, .. })
-            )
-            .then_some(inst.output?)
-        })
-        .chain(std::iter::once(entry))
-        .filter(|value| at_width(*value));
-    let (mut signed, mut unsigned) = (false, false);
-    for lane in lanes {
-        if let Some(seeds) = signedness.get(lane) {
-            signed |= seeds.contains(&Seed::Signed);
-            unsigned |= seeds.contains(&Seed::Unsigned);
-        }
-    }
-    crate::SignFact::of(signed, unsigned)
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -689,10 +644,12 @@ fn carrier_word(result: Option<r2ssa::SourceCallResult>, bits: Option<u32>) -> O
         ) => integer.size.checked_mul(8)?,
         Some(_) => return None,
     };
-    Some(CTypeLike::Int {
-        bits,
-        signedness: crate::Signedness::Unsigned,
-    })
+    Some(word(bits))
+}
+
+/// A register's or a pair's word as a call reads it: no declaration types it (D884).
+fn word(bits: u32) -> CTypeLike {
+    crate::PrintedType::undeclared(&CTypeLike::uint(bits)).into_ty()
 }
 
 /// The type a call returns where its callee's result is one of two carriers: the float register's
@@ -707,20 +664,14 @@ fn call_result_type(
             || callee
                 .result_carriers()
                 .is_some_and(|carriers| carriers.integer == low && carriers.second == Some(high));
-        return named.then_some(CTypeLike::Int {
-            bits: (low.size + high.size).checked_mul(8)?,
-            signedness: crate::Signedness::Unsigned,
-        });
+        return named.then_some(word((low.size + high.size).checked_mul(8)?));
     }
     if let (
         r2ssa::SourceFunctionReturn::Pair { low, .. },
         r2ssa::SourceCallResult::Register { storage, .. },
     ) = (callee.return_kind(), result)
     {
-        return (low == storage).then_some(CTypeLike::Int {
-            bits: storage.size.checked_mul(8)?,
-            signedness: crate::Signedness::Unsigned,
-        });
+        return (low == storage).then_some(word(storage.size.checked_mul(8)?));
     }
     let carriers = callee.result_carriers()?;
     let r2ssa::SourceCallResult::Register { storage, .. } = result else {
@@ -728,10 +679,7 @@ fn call_result_type(
     };
     let bits = storage.size.checked_mul(8)?;
     if storage == carriers.integer {
-        return Some(CTypeLike::Int {
-            bits,
-            signedness: crate::Signedness::Unsigned,
-        });
+        return Some(word(bits));
     }
     (carriers.holds(storage) && matches!(bits, 32 | 64)).then_some(CTypeLike::Float(bits))
 }
@@ -749,8 +697,11 @@ fn trace_unread_declaration(read: bool, target: u64, operands: impl FnOnce() -> 
 fn result_agrees(read: Option<&CTypeLike>, declared: &CTypeLike) -> bool {
     match (read, declared) {
         (Some(read), declared) if read == declared => true,
-        (Some(CTypeLike::Int { bits: read, .. }), CTypeLike::Int { bits, .. }) => read < bits,
-        _ => false,
+        (Some(read), declared) => match (read.unaliased(), declared.unaliased()) {
+            (CTypeLike::Int { bits: read, .. }, CTypeLike::Int { bits, .. }) => read < bits,
+            _ => false,
+        },
+        (None, _) => false,
     }
 }
 
@@ -839,22 +790,24 @@ fn site_declaration(
     let params = (certificate.argument_values.iter())
         .map(|value| {
             let class = crate::argument_class(source, certificate, *value)?;
-            Some(crate::unstated_class(&crate::class_type(&class)?))
+            Some(crate::PrintedType::undeclared(&crate::class_type(&class)?).into_ty())
         })
         .collect::<Option<Vec<_>>>()?;
+    let carrier = |class: r2ssa::MachineType| {
+        Some(crate::PrintedType::undeclared(&crate::class_type(&class)?).into_ty())
+    };
     let result = match source.call_site_interface(site) {
         Some(site) => site.result(),
         None => boundary.result_kind?,
     };
     let (return_type, unproven_bits) = match result {
         r2ssa::SourceCallResult::Void => (CTypeLike::Void, None),
-        r2ssa::SourceCallResult::Register { storage, .. } => (
-            crate::class_type(&crate::storage_class(source, storage)?)?,
-            None,
-        ),
+        r2ssa::SourceCallResult::Register { storage, .. } => {
+            (carrier(crate::storage_class(source, storage)?)?, None)
+        }
         r2ssa::SourceCallResult::Pair { low, high } => {
             let bits = (low.size + high.size) * 8;
-            (crate::class_type(&crate::c_types::integer(bits))?, None)
+            (carrier(crate::c_types::integer(bits))?, None)
         }
         r2ssa::SourceCallResult::Unproven { integer, .. }
         | r2ssa::SourceCallResult::Unstated { carrier: integer } => {
@@ -943,10 +896,11 @@ impl SourceOwnedCalleeSignature {
                 .or_else(|| call_result_type(&self.interface, result)),
             // The convention's float register read at a float's width is that float, whatever
             // carrier-width integer the callee's body spells (doc/adr-resolved-bodies.md).
-            (r2ssa::SourceCallResult::Register { storage, .. }, CTypeLike::Int { bits, .. })
-                if float_lane(float_slot, storage) && *bits == storage.size * 8 =>
+            (r2ssa::SourceCallResult::Register { storage, .. }, declared)
+                if float_lane(float_slot, storage)
+                    && matches!(declared.unaliased(), CTypeLike::Int { bits, .. } if *bits == storage.size * 8) =>
             {
-                Some(CTypeLike::Float(*bits))
+                Some(CTypeLike::Float(storage.size * 8))
             }
             (_, declared) => Some(declared.clone()),
         }
@@ -1359,8 +1313,7 @@ impl SolvedFunction {
         );
         let evidence =
             crate::evidence::solve_evidence_types(source, signatures, &signedness, ptr_bits);
-        let returns =
-            ReturnTypeFact::decide(source, signatures, &evidence).signed_by(source, &signedness);
+        let returns = ReturnTypeFact::decide(source, signatures, &evidence);
         let crate::records::ClassRecords {
             parameters: records,
             classes,
@@ -2066,11 +2019,12 @@ impl FunctionFacts {
             return false;
         };
         // A width-only slot takes a declared callee slot's pointer (D262), else a certified access's;
-        // the solver's own guesses at pointers and signedness are not proof.
+        // the solver's own guesses at pointers are not proof.
         let slot_basis = |index: usize| interface.parameters()[index].basis();
         let widths = (interface.parameters().iter()).any(|spec| !spec.basis().states_type());
         let certified_pointers =
             widths.then(|| crate::signature_infer::certified_parameter_pointers(source, records));
+        let declaration = crate::Declaration::of_interface(interface);
         let logical = interface.parameter_logical_values();
         if logical.len() != interface.parameters().len() {
             r2il::refusal_evidence!(
@@ -2127,9 +2081,10 @@ impl FunctionFacts {
             let declared = entry.and_then(|entry| evidence.declared_bound(entry));
             let handed = entry.and_then(|entry| evidence.handed_dereferenced(entry));
             let certified = (certified_pointers.as_ref()).and_then(|pointers| pointers.get(&index));
-            let integer = |basis| {
-                let sign = formal_sign(source, &solved.signedness, index, &ty);
-                crate::SlotType::of(&ty, basis, sign)
+            let stated = declaration.filter(|_| basis.states_type());
+            let own = || match stated {
+                Some(by) => crate::SlotType::declared(ty.clone(), by),
+                None => crate::SlotType::read(crate::PrintedType::undeclared(&ty), basis),
             };
             let doubt = entry.and_then(|entry| evidence.class_doubt(entry));
             let row = match (declared, certified) {
@@ -2139,7 +2094,8 @@ impl FunctionFacts {
                         && !(certified.is_some()
                             && crate::evidence::is_untyped_pointer(pointer)) =>
                 {
-                    crate::ParameterType::stated(crate::SlotType::Pointer(pointer.clone(), *by))
+                    let pointer = crate::PrintedType::undeclared(pointer);
+                    crate::ParameterType::stated(crate::SlotType::read(pointer, *by))
                 }
                 (Some(_), None) if !basis.states_type() => {
                     let refused = match declared {
@@ -2147,27 +2103,24 @@ impl FunctionFacts {
                         _ => crate::PointerRefusal::NotPointerWide,
                     };
                     r2il::refusal_evidence!("declared-pointer", "parameter {index}: {refused:?}");
-                    unless_doubted(
-                        crate::ParameterType::refused(integer(basis), refused),
-                        doubt,
-                    )
+                    crate::ParameterType::refused(own(), refused)
                 }
                 (_, Some(pointer)) if pointer_wide => crate::ParameterType::stated(
-                    crate::SlotType::Pointer(pointer.clone(), r2source::Basis::Dereferenced),
+                    crate::SlotType::read(pointer.clone(), r2source::Basis::Dereferenced),
                 ),
                 (_, Some(pointer)) => {
                     r2il::refusal_evidence!(
                         "exact-source-signature",
                         "parameter {index}: {pointer:?} is no pointer at {ty:?}'s width"
                     );
-                    unless_doubted(crate::ParameterType::stated(integer(basis)), doubt)
+                    unless_doubted(own(), doubt)
                 }
                 (_, None) => match handed.filter(|_| pointer_wide) {
                     Some(widths) => handed_pointer(widths, ptr_bits),
-                    None => unless_doubted(crate::ParameterType::stated(integer(basis)), doubt),
+                    None => unless_doubted(own(), doubt),
                 },
             };
-            let ty = row.ty.spelled();
+            let ty = row.ty.spelled().clone();
             rows.set(index, row);
             let name = names
                 .as_ref()
@@ -2288,8 +2241,7 @@ impl FunctionFacts {
     ///
     /// Boundary facts own the slot-to-`ValueId` mapping. A missing or
     /// contradictory solution leaves just that parameter unchanged, while a
-    /// pointer or operation-proven scalar signedness may replace the weak
-    /// machine-width declaration inferred for the same slot.
+    /// pointer may replace the machine width inferred for the same slot.
     fn apply_recovered_parameter_types(
         &mut self,
         source: &r2ssa::SsaArtifact,
@@ -2299,6 +2251,7 @@ impl FunctionFacts {
         let Some(signature) = self.types.merged_signature.as_mut() else {
             return;
         };
+        let declared = signature.basis == crate::SignatureBasis::Declared;
         let mut changed = false;
         if self.types.parameter_types.is_empty()
             && let Some(interface) = source.machine_context().function_interface()
@@ -2320,30 +2273,21 @@ impl FunctionFacts {
             let Some(param) = signature.params.get_mut(index) else {
                 continue;
             };
-            let replace = match param.ty.as_ref() {
-                None => true,
-                Some(existing) => {
-                    recovered_type_outranks(existing, candidate, ptr_bits)
-                        || recovered_scalar_signedness_outranks(existing, candidate, ptr_bits)
-                }
-            };
+            // A declared type stands; what the solve learned of the rest claims none (D884).
+            let replace = param.ty.as_ref().is_none_or(|existing| {
+                !declared && recovered_type_outranks(existing, candidate, ptr_bits)
+            });
+            let printed = crate::PrintedType::undeclared(candidate);
             // A doubted class's row names its cause even where the signature already spells it.
-            let doubted = doubt.filter(|_| param.ty.as_ref() == Some(candidate));
+            let doubted = doubt.filter(|_| param.ty.as_ref() == Some(printed.ty()));
             if replace {
-                param.ty = Some(candidate.clone());
+                param.ty = Some(printed.ty().clone());
                 changed = true;
             }
+            let row = crate::SlotType::read(printed, r2source::Basis::Solved);
             let row = match doubt.filter(|_| replace).or(doubted) {
-                Some(doubt) => {
-                    let carrier =
-                        crate::SlotType::Carrier(candidate.clone(), r2source::Basis::Solved);
-                    crate::ParameterType::refused(carrier, doubt.refusal())
-                }
-                None if replace => {
-                    let sign = crate::SignFact::Unstated;
-                    let row = crate::SlotType::of(candidate, r2source::Basis::Solved, sign);
-                    crate::ParameterType::stated(row)
-                }
+                Some(doubt) => crate::ParameterType::refused(row, doubt.refusal()),
+                None if replace => crate::ParameterType::stated(row),
                 None => continue,
             };
             self.types.parameter_types.set(index, row);
@@ -2359,41 +2303,30 @@ impl FunctionFacts {
     }
 }
 
-/// `row`, else its carrier unproven where it would spell the unstated word and its evidence class
-/// holds only doubt or met at bottom: the word would claim an integer nothing states (D862). O(1).
+/// `row`, refused with the cause its evidence class holds where that is only doubt or a meet at
+/// bottom and no declaration states the row (D862). O(1).
 fn unless_doubted(
-    row: crate::ParameterType,
+    row: crate::SlotType,
     doubt: Option<crate::evidence::ClassDoubt>,
 ) -> crate::ParameterType {
-    let (crate::SlotType::Integer(integer), Some(doubt)) = (&row.ty, doubt) else {
-        return row;
-    };
-    if !matches!(
-        integer.sign,
-        crate::SignFact::Unstated | crate::SignFact::Conflict
-    ) {
-        return row;
+    match doubt.filter(|_| crate::is_width_only(row.spelled())) {
+        Some(doubt) => crate::ParameterType::refused(row, doubt.refusal()),
+        None => crate::ParameterType::stated(row),
     }
-    let refused = row.refused.unwrap_or(doubt.refusal());
-    r2il::refusal_evidence!("unproven-parameter", "{refused:?} at {} bits", integer.bits);
-    let carrier = crate::unproven_parameter(u32::from(integer.bits));
-    crate::ParameterType::refused(crate::SlotType::Carrier(carrier, integer.width), refused)
 }
 
-/// A parameter handed whole to callees that load or store through it (D610): a pointer to the
-/// one width they all access at, its sign unstated, else unproven with the cause named.
+/// A parameter handed whole to callees that load or store through it (D610): a pointer where they
+/// all access one width, else unproven with the cause named.
 fn handed_pointer(widths: r2ssa::AccessWidths, ptr_bits: u32) -> crate::ParameterType {
-    let basis = r2source::Basis::Dereferenced;
-    match widths.only().map(|bytes| bytes * 8) {
-        Some(bits @ (8 | 16 | 32 | 64)) => {
-            let pointee = crate::unstated_word(bits);
-            let pointer = CTypeLike::Pointer(Box::new(pointee));
-            crate::ParameterType::stated(crate::SlotType::Pointer(pointer, basis))
-        }
+    let read = |ty: &CTypeLike| {
+        let printed = crate::PrintedType::undeclared(ty);
+        crate::SlotType::read(printed, r2source::Basis::Dereferenced)
+    };
+    match widths.only() {
+        Some(1 | 2 | 4 | 8) => crate::ParameterType::stated(read(&CTypeLike::ptr(CTypeLike::Void))),
         _ => {
-            let carrier = crate::unproven_parameter(ptr_bits);
             r2il::refusal_evidence!("handed-pointer", "{widths:?}: no one pointee width");
-            let row = crate::SlotType::Carrier(carrier, basis);
+            let row = read(&CTypeLike::uint(ptr_bits));
             crate::ParameterType::refused(row, crate::PointerRefusal::PointeeWidths)
         }
     }

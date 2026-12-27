@@ -5,7 +5,7 @@ use r2source::Basis;
 use r2ssa::body_boundary::SlotId;
 use r2ssa::dense::IdVec;
 
-use crate::{CTypeLike, Signedness};
+use crate::{CTypeLike, Declaration, PrintedType};
 
 /// Why a width-only slot handed to a declared pointer keeps its width (D262, D71 A2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,118 +36,48 @@ impl PointerRefusal {
     }
 }
 
-/// What the body states of an integer's sign: every sign-seeding use of the lane agrees, none
-/// seeds, or two disagree. Only the first two kinds spell a C sign (D265, RULING 2.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignFact {
-    Signed(Basis),
-    Unsigned(Basis),
-    Unstated,
-    Conflict,
-}
-
-impl SignFact {
-    /// The sign the lane's seeds state, given which kinds seed it; a body reading is `Decoded`.
-    pub fn of(signed: bool, unsigned: bool) -> Self {
-        match (signed, unsigned) {
-            (true, true) => Self::Conflict,
-            (true, false) => Self::Signed(Basis::Decoded),
-            (false, true) => Self::Unsigned(Basis::Decoded),
-            (false, false) => Self::Unstated,
-        }
-    }
-
-    /// The C sign stated, where one is.
-    pub const fn signedness(self) -> Option<Signedness> {
-        match self {
-            Self::Signed(_) => Some(Signedness::Signed),
-            Self::Unsigned(_) => Some(Signedness::Unsigned),
-            Self::Unstated | Self::Conflict => None,
-        }
-    }
-}
-
-/// An integer read at `bits`, its width resting on `width` and its sign on `sign`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IntegerDecl {
-    pub bits: u8,
-    pub width: Basis,
-    pub sign: SignFact,
-}
-
-impl IntegerDecl {
-    /// The type C spells: `intN_t` or `uintN_t` where the sign is stated, else the unstated word;
-    /// an integer of no standard width (a 128-bit pair) keeps its unsigned spelling.
-    pub fn spelled(self) -> CTypeLike {
-        let bits = u32::from(self.bits);
-        match self.sign.signedness() {
-            Some(signedness) => CTypeLike::Int { bits, signedness },
-            None if matches!(bits, 8 | 16 | 32 | 64) => unstated_word(bits),
-            None => CTypeLike::Int {
-                bits,
-                signedness: Signedness::Unsigned,
-            },
-        }
-    }
-}
-
-/// A slot's type: stated by a declaration, or read from the body (D265, D266).
+/// A slot's printed type and what it rests on (D265, D266, D884).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SlotType {
-    /// Debug information or a library's prototype states it.
-    Declared(CTypeLike, Basis),
-    Integer(IntegerDecl),
-    Float {
-        bits: u8,
-        basis: Basis,
-    },
-    Pointer(CTypeLike, Basis),
-    /// A width-only type no other row states (a bit vector): the storage it is read as.
-    Carrier(CTypeLike, Basis),
+pub struct SlotType {
+    printed: PrintedType,
+    basis: Basis,
 }
 
 impl SlotType {
-    /// The row a type at `basis` gives: the declaration's own where the basis states a type, else
-    /// what the body reads it as, an integer's sign from `sign`.
-    pub fn of(ty: &CTypeLike, basis: Basis, sign: SignFact) -> Self {
-        if basis.states_type() {
-            return Self::Declared(ty.clone(), basis);
-        }
-        match ty.unaliased() {
-            CTypeLike::Pointer(_) => Self::Pointer(ty.clone(), basis),
-            CTypeLike::Float(bits) => Self::Float {
-                bits: u8::try_from(*bits).unwrap_or(u8::MAX),
-                basis,
-            },
-            CTypeLike::Int { bits, .. } if u8::try_from(*bits).is_ok() => {
-                Self::Integer(IntegerDecl {
-                    bits: u8::try_from(*bits).unwrap_or(u8::MAX),
-                    width: basis,
-                    sign,
-                })
-            }
-            _ => Self::Carrier(ty.clone(), basis),
+    /// The type the function's own declaration states.
+    pub const fn declared(ty: CTypeLike, by: Declaration) -> Self {
+        Self {
+            printed: PrintedType::declared(ty, by),
+            basis: by.basis(),
         }
     }
 
-    /// The basis the type rests on: an integer's on its width.
+    /// What the body reads the slot as. A basis that states a type states another variable's, so
+    /// this row rests on the solve that carried it here.
+    pub fn read(printed: PrintedType, basis: Basis) -> Self {
+        let basis = match basis.states_type() {
+            true => Basis::Solved,
+            false => basis,
+        };
+        Self { printed, basis }
+    }
+
+    /// The basis the type rests on: an undeclared scalar's on its width.
     pub const fn basis(&self) -> Basis {
-        match self {
-            Self::Declared(_, basis)
-            | Self::Pointer(_, basis)
-            | Self::Carrier(_, basis)
-            | Self::Float { basis, .. } => *basis,
-            Self::Integer(integer) => integer.width,
-        }
+        self.basis
+    }
+
+    pub const fn printed(&self) -> &PrintedType {
+        &self.printed
+    }
+
+    pub const fn is_declared(&self) -> bool {
+        self.printed.declaration().is_some()
     }
 
     /// The one C spelling `pdd`, `pddj` and `afi` give the slot.
-    pub fn spelled(&self) -> CTypeLike {
-        match self {
-            Self::Declared(ty, _) | Self::Pointer(ty, _) | Self::Carrier(ty, _) => ty.clone(),
-            Self::Integer(integer) => integer.spelled(),
-            Self::Float { bits, .. } => CTypeLike::Float(u32::from(*bits)),
-        }
+    pub const fn spelled(&self) -> &CTypeLike {
+        self.printed.ty()
     }
 }
 
@@ -168,117 +98,6 @@ pub(crate) fn at_slot_class(
             r2source::confidence::Confidence::of(Basis::Convention),
         ),
         _ => (ty, confidence),
-    }
-}
-
-/// The prelude typedef an integer of no stated sign spells: `r2sleigh_word_uN` over `uintN_t`,
-/// which keeps wraparound defined and claims no C sign (D265, as D165's hole typedef).
-pub fn unstated_word(bits: u32) -> CTypeLike {
-    CTypeLike::Typedef {
-        prelude: Some(crate::PreludeTypedef::UnstatedWord),
-        name: format!("{UNSTATED_WORD}{bits}"),
-        ty: Box::new(CTypeLike::Int {
-            bits,
-            signedness: Signedness::Unsigned,
-        }),
-    }
-}
-
-/// The unstated word typedef's prefix.
-const UNSTATED_WORD: &str = "r2sleigh_word_u";
-
-/// The prelude typedef a parameter or a local of no proven type spells: its carrier's width, which
-/// claims no C type, as D201's result carrier (D610, D779).
-pub fn unproven_parameter(bits: u32) -> CTypeLike {
-    CTypeLike::Typedef {
-        prelude: Some(crate::PreludeTypedef::UnprovenParameter),
-        name: format!("{UNPROVEN_PARAMETER}{bits}"),
-        ty: Box::new(CTypeLike::Int {
-            bits,
-            signedness: Signedness::Unsigned,
-        }),
-    }
-}
-
-/// The unproven parameter typedef's prefix.
-const UNPROVEN_PARAMETER: &str = "r2sleigh_unproven_u";
-
-/// An unproven result's header type: the prelude typedef over its carrier, which claims no C type
-/// (doc/adr-scratch-result.md, "Rendering of Unproven").
-pub fn unproven_result(bits: u32) -> CTypeLike {
-    CTypeLike::Typedef {
-        prelude: Some(crate::PreludeTypedef::ResultCarrier),
-        name: format!("{UNPROVEN_RESULT}{bits}"),
-        ty: Box::new(CTypeLike::uint(bits)),
-    }
-}
-
-/// The unproven result typedef's prefix.
-const UNPROVEN_RESULT: &str = "r2sleigh_result_u";
-
-/// An unsigned integer no evidence types as the carrier over it; a 128-bit one, which has no
-/// carrier, and any other type as it is (D779).
-pub fn unproven_integer(ty: &CTypeLike) -> CTypeLike {
-    match ty {
-        CTypeLike::Int {
-            bits: bits @ (8 | 16 | 32 | 64),
-            signedness: Signedness::Unsigned,
-        } => unproven_parameter(*bits),
-        ty => ty.clone(),
-    }
-}
-
-/// An unsigned integer class as the unstated word over it; any other type as it is (D265).
-pub fn unstated_class(ty: &CTypeLike) -> CTypeLike {
-    match ty {
-        CTypeLike::Int {
-            bits: bits @ (8 | 16 | 32 | 64),
-            signedness: Signedness::Unsigned,
-        } => unstated_word(*bits),
-        ty => ty.clone(),
-    }
-}
-
-/// `ty`, the unstated word as the integer it is: a merge of evidence reads it as a weak scalar.
-pub fn word_free(ty: &CTypeLike) -> &CTypeLike {
-    match ty {
-        CTypeLike::Typedef { ty: inner, .. } if is_unstated_word(ty) => inner,
-        ty => ty,
-    }
-}
-
-/// Whether `ty` is the unstated word typedef.
-pub fn is_unstated_word(ty: &CTypeLike) -> bool {
-    matches!(ty.prelude(), Some(crate::PreludeTypedef::UnstatedWord))
-}
-
-/// Whether `ty` is a typedef that states a width and no C type: the unstated word or an unproven
-/// parameter's carrier, each read as its integer.
-pub fn is_width_only(ty: &CTypeLike) -> bool {
-    matches!(
-        ty.prelude(),
-        Some(crate::PreludeTypedef::UnstatedWord | crate::PreludeTypedef::UnprovenParameter)
-    )
-}
-
-/// The width a typedef doubts: an unproven parameter's or result's carrier, which claims no type
-/// and so bounds none, a top of its width (D862).
-pub(crate) fn doubted_width(ty: &CTypeLike) -> Option<u32> {
-    match ty {
-        CTypeLike::Typedef { ty: inner, .. }
-            if matches!(
-                ty.prelude(),
-                Some(
-                    crate::PreludeTypedef::UnprovenParameter | crate::PreludeTypedef::ResultCarrier
-                )
-            ) =>
-        {
-            match inner.as_ref() {
-                CTypeLike::Int { bits, .. } => Some(*bits),
-                _ => None,
-            }
-        }
-        _ => None,
     }
 }
 
@@ -371,20 +190,9 @@ impl ParameterTypes {
 mod tests {
     use super::*;
 
-    /// Only an unproven parameter or result doubts a width; the unstated word and a named integer
-    /// state one (D862, D265); each refusal is named as it is spelled.
+    /// Each refusal is named as it is spelled.
     #[test]
-    fn only_an_unproven_carrier_doubts_its_width() {
-        assert_eq!(doubted_width(&unproven_parameter(64)), Some(64));
-        assert_eq!(doubted_width(&unproven_result(32)), Some(32));
-        let size_t = CTypeLike::Typedef {
-            name: "size_t".into(),
-            ty: Box::new(CTypeLike::uint(64)),
-            prelude: None,
-        };
-        for stated in [unstated_word(64), size_t, CTypeLike::uint(64)] {
-            assert_eq!(doubted_width(&stated), None, "{stated:?}");
-        }
+    fn a_refusal_is_named_as_it_is_spelled() {
         for refusal in [
             PointerRefusal::IntegerBound,
             PointerRefusal::NotPointerWide,
@@ -394,5 +202,18 @@ mod tests {
         ] {
             assert_eq!(refusal.name(), format!("{refusal:?}"));
         }
+    }
+
+    /// A callee's declared slot is no declaration of the variable passed to it, so a row read from
+    /// it rests on the solve (D884).
+    #[test]
+    fn a_read_row_never_rests_on_a_declaration() {
+        let pointer = PrintedType::undeclared(&CTypeLike::ptr(CTypeLike::Void));
+        let read = |basis| SlotType::read(pointer.clone(), basis);
+        for basis in [Basis::Declared, Basis::DebugInfo] {
+            assert_eq!(read(basis).basis(), Basis::Solved);
+        }
+        assert_eq!(read(Basis::Dereferenced).basis(), Basis::Dereferenced);
+        assert!(!read(Basis::Declared).is_declared());
     }
 }

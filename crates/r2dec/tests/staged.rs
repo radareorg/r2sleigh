@@ -202,7 +202,7 @@ fn returned_to_a_sum() -> SsaArtifact {
 fn a_switch_spells_the_selector_its_certificate_states() {
     let (text, closure) = render(switch());
     let expected = "\
-r2sleigh_result_u64 sym_staged(r2sleigh_word_u64 arg0)
+r2sleigh_result_u64 sym_staged(r2sleigh_unproven_u64 arg0)
 {
     /* r2dec proof: no individual construct is marked; 11 source obligations: 10 rendered, 1 elided, 0 refused; 4 statements rendered; the result is unproven (Written): 3 unproven-return carried */
     {
@@ -1328,12 +1328,12 @@ fn an_unread_result_of_an_unstated_callee_is_the_carrier_typedef() {
     };
     let (text, _) = render_calling(unread(false).artifact(), []);
     assert!(
-        text.contains("r2sleigh_result_u64 fcn_2000(r2sleigh_word_u64);"),
+        text.contains("r2sleigh_result_u64 fcn_2000(r2sleigh_unproven_u64);"),
         "{text}"
     );
     let (text, _) = render_calling(unread(true).artifact(), []);
     assert!(
-        text.contains("r2sleigh_result_u64 fcn_2000(r2sleigh_word_u64);"),
+        text.contains("r2sleigh_result_u64 fcn_2000(r2sleigh_unproven_u64);"),
         "{text}"
     );
     assert!(text.contains("fcn_2000(arg0);\n        return;"), "{text}");
@@ -1420,7 +1420,7 @@ fn stores_through_a_struct_pointer() -> SsaArtifact {
 #[test]
 fn an_undeclared_parameter_is_spelled_through_its_own_record() {
     let (text, _) = render(stores_through_a_struct_pointer());
-    assert!(text.contains("uint32_t f_4;"), "{text}");
+    assert!(text.contains("r2sleigh_unproven_u32 f_4;"), "{text}");
     assert!(
         text.contains("r2sleigh_store_u32((void*)&arg0->f_4, (uint32_t)1U);"),
         "{text}"
@@ -1458,7 +1458,7 @@ fn in_rax(tail: bool, own: r2ssa::SourceFunctionInterface) -> Calling {
 fn a_call_passes_and_returns_at_the_convention_s_classes() {
     let (text, _) = render(calling(0x2000, false));
     assert!(
-        text.contains("uint64_t fcn_2000(r2sleigh_word_u64);"),
+        text.contains("r2sleigh_unproven_u64 fcn_2000(r2sleigh_unproven_u64);"),
         "{text}"
     );
     assert!(text.contains("rax_1 = fcn_2000(arg0);"), "{text}");
@@ -1560,7 +1560,7 @@ fn a_call_whose_result_is_a_low_lane_is_declared_at_the_lane() {
     };
     let (text, _) = render_calling(lane.artifact(), []);
     assert!(
-        text.contains("uint32_t fcn_2000(r2sleigh_word_u64);"),
+        text.contains("r2sleigh_unproven_u32 fcn_2000(r2sleigh_unproven_u64);"),
         "{text}"
     );
     assert!(
@@ -1730,7 +1730,7 @@ fn calls_of_one_name_declare_one_callee_and_two_callees_refuse() {
         "{text}"
     );
     assert_eq!(
-        text.matches("= fcn_2000(").count() + text.matches(" fcn_2000(arg0);").count(),
+        text.matches("= fcn_2000(").count() + text.matches(" fcn_2000((int64_t)arg0);").count(),
         2,
         "{text}"
     );
@@ -1982,10 +1982,10 @@ fn an_ignored_slot_is_declared_at_its_typed_residual() {
     );
 }
 
-/// A parameter handed only to a callee slot that proves no type is unproven, its cause on the
-/// proof line; the doubt bounds it at no integer (D862).
+/// A parameter handed only to a callee slot that proves no type is unproven as any undeclared
+/// scalar is: its spelling says so, and no proof line repeats it (D862, D884).
 #[test]
-fn a_parameter_handed_only_to_an_unproven_slot_is_unproven_with_its_cause() {
+fn a_parameter_handed_only_to_an_unproven_slot_is_unproven_by_its_spelling() {
     let signature = r2types::FunctionType {
         return_type: r2types::CTypeLike::Void,
         params: vec![r2types::unproven_parameter(64)],
@@ -2014,10 +2014,8 @@ fn a_parameter_handed_only_to_an_unproven_slot_is_unproven_with_its_cause() {
         text.contains("sym_staged(r2sleigh_unproven_u64 arg0)"),
         "{text}"
     );
-    assert!(
-        text.contains("parameter 0 is unproven (HandedUnproven)"),
-        "{text}"
-    );
+    // Its own type is what no declaration states: the callee's slot is not its cause.
+    assert!(!text.contains("parameter 0 is unproven"), "{text}");
 }
 
 /// A tail no call-site interface reads is `Refused`: the header is the carrier typedef, never a

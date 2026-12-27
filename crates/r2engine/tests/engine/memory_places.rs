@@ -70,7 +70,10 @@ fn a_copy_over_members_leaves_the_members() {
     let text = rendered(SPAN, 0xd);
     assert!(text.contains("&arg0->f_0"), "{text}");
     assert!(text.contains("&arg0->f_8"), "{text}");
-    assert!(text.contains("uint8_t _pad_4[4];"), "{text}");
+    assert!(
+        text.contains("    r2sleigh_unproven_u8 _pad_4[4];"),
+        "{text}"
+    );
 }
 
 /// ADR test 2: an access that starts before a member is refused alone; the member stands.

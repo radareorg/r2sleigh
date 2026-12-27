@@ -213,7 +213,10 @@ pub(crate) fn variables(session: &mut Session, argument: &str) -> Result<String,
     let array = info.frame.as_ref().and_then(|frame| frame.array);
     let array = array.map(|frame| {
         let at = spell_offset(frame.offset);
-        let line = format!("var uint8_t frame[{}] @ entry.sp{at}", frame.bytes);
+        let line = format!(
+            "var r2sleigh_unproven_u8 frame[{}] @ entry.sp{at}",
+            frame.bytes
+        );
         (frame.offset, line)
     });
     let locals =

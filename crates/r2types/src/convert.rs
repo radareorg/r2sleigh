@@ -15,9 +15,7 @@ pub fn bit_vector_tag(bits: u32) -> String {
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum PreludeTypedef {
-    /// An integer of no stated sign: `r2sleigh_word_uN`.
-    UnstatedWord,
-    /// A parameter or a local of no proven type: `r2sleigh_unproven_uN`.
+    /// A scalar no declaration types: `r2sleigh_unproven_uN`.
     UnprovenParameter,
     /// An argument slot the callee does not read: `r2sleigh_unread_uN` or `_fN`.
     UnreadSlot,
@@ -401,12 +399,17 @@ pub(crate) fn render_c_type_like(ty: &CTypeLike) -> String {
         } => "int64_t".to_string(),
         CTypeLike::Int {
             bits: 128,
-            signedness: Signedness::Signed | Signedness::Unknown,
+            signedness: Signedness::Signed,
         } => "__int128_t".to_string(),
         CTypeLike::Int {
             bits,
-            signedness: Signedness::Signed | Signedness::Unknown,
+            signedness: Signedness::Signed,
         } => format!("int{bits}_t"),
+        // C has no integer of an unstated sign, so the unproven carrier's name stands (D884).
+        CTypeLike::Int {
+            bits,
+            signedness: Signedness::Unknown,
+        } => format!("r2sleigh_unproven_u{bits}"),
         CTypeLike::Int {
             bits: 8,
             signedness: Signedness::Unsigned,
@@ -478,7 +481,7 @@ pub(crate) fn render_c_type_like(ty: &CTypeLike) -> String {
 /// unknown.
 pub fn spellable_c_type_like(ty: &CTypeLike, machine_bits: u32) -> CTypeLike {
     match ty {
-        CTypeLike::Unknown => CTypeLike::machine_bits(machine_bits),
+        CTypeLike::Unknown => crate::unproven_parameter(machine_bits),
         CTypeLike::Pointer(inner) => CTypeLike::Pointer(Box::new(match inner.as_ref() {
             CTypeLike::Unknown => CTypeLike::Void,
             other => spellable_c_type_like(other, machine_bits),
@@ -1108,25 +1111,21 @@ mod tests {
     /// The prelude typedefs carry their mark; a source typedef of the same spelling carries none.
     #[test]
     fn a_prelude_typedef_is_its_mark_never_its_spelling() {
-        use crate::{is_unstated_word, is_width_only, unproven_parameter, unstated_word};
-        let word = unstated_word(64);
-        let unproven = unproven_parameter(32);
-        assert_eq!(word.prelude(), Some(PreludeTypedef::UnstatedWord));
+        use crate::{is_width_only, unproven_parameter};
+        let unproven = unproven_parameter(64);
         assert_eq!(unproven.prelude(), Some(PreludeTypedef::UnprovenParameter));
-        assert!(is_unstated_word(&word) && !is_unstated_word(&unproven));
-        assert!(is_width_only(&word) && is_width_only(&unproven));
         let unread = crate::unread_slot(r2source::convention::SlotClass::Integer, 64);
         assert_eq!(
             unread.as_ref().and_then(CTypeLike::prelude),
             Some(PreludeTypedef::UnreadSlot)
         );
         assert!(!is_width_only(unread.as_ref().expect("a hole")));
-        let spelled = CTypeLike::named("r2sleigh_word_u64", CTypeLike::machine_bits(64));
+        let spelled = CTypeLike::named("r2sleigh_unproven_u64", CTypeLike::machine_bits(64));
         assert_eq!(spelled.prelude(), None);
-        assert!(!is_unstated_word(&spelled) && !is_width_only(&spelled));
+        assert!(!is_width_only(&spelled));
         assert_eq!(CTypeLike::machine_bits(64).prelude(), None);
-        let resolved = crate::signature_infer::resolve_builtin_typedefs(word.clone(), 64);
-        assert_eq!(resolved, word, "folding typedefs keeps the mark");
+        let resolved = crate::signature_infer::resolve_builtin_typedefs(unproven.clone(), 64);
+        assert_eq!(resolved, unproven, "folding typedefs keeps the mark");
     }
 
     /// `typedef int callback(int);` and a `callback *`: one pointer, to the code.
@@ -1425,20 +1424,14 @@ mod tests {
         }
     }
 
-    /// A width whose signedness is unknown cannot survive a spelling.
-    ///
-    /// C has no way to write "thirty-two bits, signedness not established", so
-    /// the renderer has to pick one and picks signed. That is not a bug in the
-    /// renderer -- it is the reason a type must be carried as a type across the
-    /// type boundary rather than as the string it renders to, because the
-    /// boundary is exactly where the distinction is still live.
+    /// C has no integer of an unstated sign, so it spells as the unproven carrier, never signed.
     #[test]
-    fn unknown_signedness_is_the_one_thing_a_spelling_cannot_carry() {
+    fn an_unstated_sign_spells_no_sign() {
         let unknown = CTypeLike::Int {
             bits: 32,
             signedness: Signedness::Unknown,
         };
-        assert_eq!(render_c_type_like(&unknown), "int32_t");
+        assert_eq!(render_c_type_like(&unknown), "r2sleigh_unproven_u32");
         assert_eq!(
             parse_c_type_like("int32_t", 64),
             Some(CTypeLike::Int {

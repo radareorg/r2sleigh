@@ -191,7 +191,9 @@ fn a_wrapper_that_computes_the_stub_s_argument_is_a_body_not_the_stub() {
     assert!(!text.contains("import stub at"), "{text}");
     // zlib's `zcalloc(opaque, items, size)`: `opaque` is a hole, the product its two read slots.
     assert!(
-        text.contains("(r2sleigh_unread_u64 arg0, r2sleigh_word_u32 arg1, r2sleigh_word_u32 arg2)"),
+        text.contains(
+            "(r2sleigh_unread_u64 arg0, r2sleigh_unproven_u32 arg1, r2sleigh_unproven_u32 arg2)"
+        ),
         "{text}"
     );
     assert!(
@@ -212,8 +214,8 @@ fn a_function_that_only_jumps_to_a_stub_is_a_body_not_the_stub() {
         .output
         .into_text();
     assert!(!text.contains("import stub at"), "{text}");
-    // The parameter handed to `free` is its `void *` (D262).
-    assert!(text.contains("free(arg0);"), "{text}");
+    // `free` declares its slot `void *`, which states no pointee of the parameter (D262, D884).
+    assert!(text.contains("free((void*)(uint64_t)arg0);"), "{text}");
 }
 
 /// The container states a stub of `free` whose jump goes through the slot bound to `malloc`: a body, not a

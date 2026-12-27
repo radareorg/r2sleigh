@@ -109,7 +109,7 @@ NAME=0x00401070
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401070
 EXPECT=<<EOF
-r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
+r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r2sleigh_unproven_u8* arg2)
 {
     r2sleigh_unproven_u64 tmp_401079_0_2;
 
@@ -242,7 +242,7 @@ NAME=0x00401156
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401156
 EXPECT=<<EOF
-r2sleigh_word_u32 gate_one(r2sleigh_word_u32 arg0)
+r2sleigh_unproven_u32 gate_one(r2sleigh_unproven_u32 arg0)
 {
     r2sleigh_unproven_u64 rax_3;
 
@@ -267,7 +267,7 @@ NAME=0x00401178
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401178
 EXPECT=<<EOF
-r2sleigh_word_u32 gate_three(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1, r2sleigh_word_u32 arg2)
+r2sleigh_unproven_u32 gate_three(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1, r2sleigh_unproven_u32 arg2)
 {
     r2sleigh_unproven_u64 rax_3;
 
@@ -294,7 +294,7 @@ NAME=0x004011a9
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004011a9
 EXPECT=<<EOF
-r2sleigh_word_u32 affine_probe(r2sleigh_word_u32 arg0)
+r2sleigh_unproven_u32 affine_probe(r2sleigh_unproven_u32 arg0)
 {
     r2sleigh_unproven_u64 rax_7;
 
@@ -319,7 +319,7 @@ NAME=0x004011d7
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004011d7
 EXPECT=<<EOF
-r2sleigh_word_u32 paired_sum_diff(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
+r2sleigh_unproven_u32 paired_sum_diff(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)
 {
     r2sleigh_unproven_u64 rax_7;
 
@@ -346,7 +346,7 @@ NAME=0x00401216
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401216
 EXPECT=<<EOF
-r2sleigh_word_u32 mask_probe(r2sleigh_word_u32 arg0)
+r2sleigh_unproven_u32 mask_probe(r2sleigh_unproven_u32 arg0)
 {
     r2sleigh_unproven_u64 rax_7;
 
@@ -373,7 +373,7 @@ NAME=0x00401247
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401247
 EXPECT=<<EOF
-r2sleigh_word_u32 bounded_fetch(r2sleigh_word_u32* arg0, int32_t arg1, int32_t arg2)
+r2sleigh_unproven_u32 bounded_fetch(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1, r2sleigh_unproven_u32 arg2)
 {
     r2sleigh_unproven_u32 tmp_401282_0_1;
     r2sleigh_unproven_u64 rax_8;
@@ -402,7 +402,7 @@ NAME=0x00401286
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401286
 EXPECT=<<EOF
-r2sleigh_word_u64 narrow64(r2sleigh_word_u64 arg0)
+r2sleigh_unproven_u64 narrow64(r2sleigh_unproven_u64 arg0)
 {
     /* r2dec proof: no individual construct is marked; 10 source obligations: 3 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -419,7 +419,7 @@ NAME=0x00401298
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401298
 EXPECT=<<EOF
-r2sleigh_word_u64 widen_pair(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
+r2sleigh_unproven_u64 widen_pair(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)
 {
     /* r2dec proof: no individual construct is marked; 13 source obligations: 6 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -436,7 +436,7 @@ NAME=0x004012b8
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004012b8
 EXPECT=<<EOF
-r2sleigh_word_u32 sign_xor(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
+r2sleigh_unproven_u32 sign_xor(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)
 {
     /* r2dec proof: no individual construct is marked; 14 source obligations: 7 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -453,7 +453,7 @@ NAME=0x004012de
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004012de
 EXPECT=<<EOF
-r2sleigh_word_u32 opaque_self_xor(r2sleigh_word_u32 arg0)
+r2sleigh_unproven_u32 opaque_self_xor(r2sleigh_unproven_u32 arg0)
 {
     extern char g_opaque[];
 
@@ -485,7 +485,7 @@ NAME=0x00401310
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401310
 EXPECT=<<EOF
-r2sleigh_word_u32 zero_of(void)
+r2sleigh_unproven_u32 zero_of(void)
 {
     /* r2dec proof: no individual construct is marked; 10 source obligations: 3 rendered, 7 elided, 0 refused; 1 statements rendered; the parameters are a floor: at least 0 (a register past them is only homed); a call reads the result (assuming ub-free) */
     {
@@ -502,9 +502,9 @@ NAME=0x00401322
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401322
 EXPECT=<<EOF
-r2sleigh_word_u32 pure_zero_guard(void)
+r2sleigh_unproven_u32 pure_zero_guard(void)
 {
-    r2sleigh_word_u32 zero_of(void);
+    r2sleigh_unproven_u32 zero_of(void);
 
     r2sleigh_unproven_u64 rax_2;
     r2sleigh_unproven_u64 rax_5;
@@ -531,7 +531,7 @@ NAME=0x0040134d
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x0040134d
 EXPECT=<<EOF
-r2sleigh_word_u32 global_eq_guard(r2sleigh_word_u32 arg0)
+r2sleigh_unproven_u32 global_eq_guard(r2sleigh_unproven_u32 arg0)
 {
     extern char g_opaque[];
 
@@ -561,7 +561,7 @@ NAME=0x0040137a
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x0040137a
 EXPECT=<<EOF
-r2sleigh_word_u32 slot_eq_guard(r2sleigh_word_u32 arg0)
+r2sleigh_unproven_u32 slot_eq_guard(r2sleigh_unproven_u32 arg0)
 {
     r2sleigh_unproven_u64 rax_9;
 
@@ -585,7 +585,7 @@ NAME=0x004013d3
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004013d3
 EXPECT=<<EOF
-r2sleigh_word_u32 elem_at(r2sleigh_word_u32* arg0, int32_t arg1)
+r2sleigh_unproven_u32 elem_at(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1)
 {
     /* r2dec proof: no individual construct is marked; 14 source obligations: 7 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -602,7 +602,7 @@ NAME=0x004013fa
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004013fa
 EXPECT=<<EOF
-r2sleigh_word_u32 elem_before(r2sleigh_word_u32* arg0, int32_t arg1)
+r2sleigh_unproven_u32 elem_before(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1)
 {
     /* r2dec proof: no individual construct is marked; 15 source obligations: 8 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -619,7 +619,7 @@ NAME=0x00401421
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401421
 EXPECT=<<EOF
-r2sleigh_word_u32 narrow8(r2sleigh_word_u32 arg0)
+r2sleigh_unproven_u32 narrow8(r2sleigh_unproven_u32 arg0)
 {
     /* r2dec proof: no individual construct is marked; 9 source obligations: 2 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -636,7 +636,7 @@ NAME=0x00401431
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401431
 EXPECT=<<EOF
-r2sleigh_word_u32 rec_write(r2sleigh_word_u32* arg0, r2sleigh_word_u32 arg1)
+r2sleigh_unproven_u32 rec_write(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1)
 {
     /* r2dec proof: no individual construct is marked; 14 source obligations: 7 rendered, 7 elided, 0 refused; 2 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -654,7 +654,7 @@ NAME=0x00401453
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401453
 EXPECT=<<EOF
-r2sleigh_word_u32 triple_temp(r2sleigh_word_u32 arg0)
+r2sleigh_unproven_u32 triple_temp(r2sleigh_unproven_u32 arg0)
 {
     /* r2dec proof: no individual construct is marked; 12 source obligations: 5 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -672,12 +672,12 @@ FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401472
 EXPECT=<<EOF
 struct fcn_401472_arg0 {
-    uint32_t f_0;
-    uint8_t _pad_4[4];
-    uint64_t f_8;
+    r2sleigh_unproven_u32 f_0;
+    r2sleigh_unproven_u8 _pad_4[4];
+    r2sleigh_unproven_u64 f_8;
 };
 
-r2sleigh_word_u32 rec_spread(struct fcn_401472_arg0* arg0, r2sleigh_word_u32 arg1)
+r2sleigh_unproven_u32 rec_spread(struct fcn_401472_arg0* arg0, r2sleigh_unproven_u32 arg1)
 {
     r2sleigh_unproven_u64 tmp_40149f_8_1;
     r2sleigh_unproven_u32 tmp_4014a9_0_1;
@@ -701,9 +701,9 @@ NAME=0x004014af
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004014af
 EXPECT=<<EOF
-r2sleigh_word_u32 half_stride(r2sleigh_word_u16* arg0, int32_t arg1)
+r2sleigh_unproven_u32 half_stride(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1)
 {
-    uint16_t tmp_4014ce_0_1;
+    r2sleigh_unproven_u16 tmp_4014ce_0_1;
 
     /* r2dec proof: no individual construct is marked; 15 source obligations: 8 rendered, 7 elided, 0 refused; 2 statements rendered; a call reads the result (assuming ub-free); source local count unknown */
     {
@@ -721,7 +721,7 @@ NAME=0x004014d3
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004014d3
 EXPECT=<<EOF
-r2sleigh_word_u32 rec_index(r2sleigh_word_u32* arg0, int32_t arg1, r2sleigh_word_u32 arg2)
+r2sleigh_unproven_u32 rec_index(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1, r2sleigh_unproven_u32 arg2)
 {
     r2sleigh_unproven_u32 tmp_401511_8_1;
     r2sleigh_unproven_u32 tmp_401527_0_1;
@@ -744,7 +744,7 @@ NAME=0x0040152d
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x0040152d
 EXPECT=<<EOF
-r2sleigh_word_u32 wide_tail(r2sleigh_word_u32* arg0, r2sleigh_word_u32 arg1)
+r2sleigh_unproven_u32 wide_tail(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u32 arg1)
 {
     r2sleigh_unproven_u32 tmp_40154d_8_1;
 
@@ -765,7 +765,7 @@ NAME=0x00401558
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401558
 EXPECT=<<EOF
-r2sleigh_word_u32 constant_branch(r2sleigh_word_u32 arg0)
+r2sleigh_unproven_u32 constant_branch(r2sleigh_unproven_u32 arg0)
 {
     r2sleigh_unproven_u64 rax_7;
 
@@ -789,7 +789,7 @@ NAME=0x00401590
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401590
 EXPECT=<<EOF
-r2sleigh_word_u32 and_chain(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
+r2sleigh_unproven_u32 and_chain(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)
 {
     r2sleigh_unproven_u64 rax_3;
 
@@ -816,7 +816,7 @@ NAME=0x004015b8
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004015b8
 EXPECT=<<EOF
-r2sleigh_word_u64 inverted_guard(int32_t arg0)
+r2sleigh_unproven_u64 inverted_guard(r2sleigh_unproven_u32 arg0)
 {
     extern char g_sink[];
     extern char g_note[];
@@ -846,7 +846,7 @@ NAME=0x004015f1
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004015f1
 EXPECT=<<EOF
-r2sleigh_result_u32 and_chain_effect(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
+r2sleigh_result_u32 and_chain_effect(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)
 {
     extern char g_sink[];
 
@@ -879,7 +879,7 @@ NAME=0x0040161c
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x0040161c
 EXPECT=<<EOF
-r2sleigh_result_u32 inverted_void(int32_t arg0)
+r2sleigh_result_u32 inverted_void(r2sleigh_unproven_u32 arg0)
 {
     extern char g_sink[];
     extern char g_note[];
@@ -909,7 +909,7 @@ NAME=0x00401647
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401647
 EXPECT=<<EOF
-r2sleigh_word_u64 inverted_goto(int32_t arg0)
+r2sleigh_unproven_u64 inverted_goto(r2sleigh_unproven_u32 arg0)
 {
     extern char g_sink[];
     extern char g_note[];
@@ -936,7 +936,7 @@ NAME=0x00401679
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401679
 EXPECT=<<EOF
-r2sleigh_word_u32 tail_guard(int32_t arg0)
+r2sleigh_unproven_u32 tail_guard(r2sleigh_unproven_u32 arg0)
 {
     extern char g_sink[];
     extern char g_note[];
@@ -963,7 +963,7 @@ NAME=0x004016ac
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004016ac
 EXPECT=<<EOF
-r2sleigh_word_u32 addr_chain(void)
+r2sleigh_unproven_u32 addr_chain(void)
 {
     /* r2dec proof: no individual construct is marked; 10 source obligations: 3 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -980,7 +980,7 @@ NAME=0x004016dc
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004016dc
 EXPECT=<<EOF
-r2sleigh_word_u32 typed_compete(int32_t arg0)
+r2sleigh_unproven_u32 typed_compete(r2sleigh_unproven_u32 arg0)
 {
     extern char g_sink[];
     extern char g_note[];
@@ -1007,7 +1007,7 @@ NAME=0x0040170f
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x0040170f
 EXPECT=<<EOF
-r2sleigh_word_u32 bool_relay(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
+r2sleigh_unproven_u32 bool_relay(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)
 {
     r2sleigh_unproven_u64 rax_8;
 
@@ -1045,42 +1045,42 @@ CMDS=aa; pdd @ 0x00401764
 EXPECT=<<EOF
 struct fcn_401472_arg0;
 
-r2sleigh_word_u32 fcn_401764(void)
+r2sleigh_unproven_u32 fcn_401764(void)
 {
     __attribute__((noreturn)) void __stack_chk_fail(void);
-    r2sleigh_word_u32 addr_chain(void);
-    r2sleigh_word_u32 affine_probe(r2sleigh_word_u32);
-    r2sleigh_word_u32 and_chain(r2sleigh_word_u32, r2sleigh_word_u32);
-    r2sleigh_result_u32 and_chain_effect(r2sleigh_word_u32, r2sleigh_word_u32);
-    r2sleigh_word_u32 bool_relay(r2sleigh_word_u32, r2sleigh_word_u32);
-    r2sleigh_word_u32 bounded_fetch(r2sleigh_word_u32*, int32_t, int32_t);
-    r2sleigh_word_u32 constant_branch(r2sleigh_word_u32);
-    r2sleigh_word_u32 elem_at(r2sleigh_word_u32*, int32_t);
-    r2sleigh_word_u32 elem_before(r2sleigh_word_u32*, int32_t);
-    r2sleigh_word_u32 gate_one(r2sleigh_word_u32);
-    r2sleigh_word_u32 gate_three(r2sleigh_word_u32, r2sleigh_word_u32, r2sleigh_word_u32);
-    r2sleigh_word_u32 global_eq_guard(r2sleigh_word_u32);
-    r2sleigh_word_u32 half_stride(r2sleigh_word_u16*, int32_t);
-    r2sleigh_word_u64 inverted_goto(int32_t);
-    r2sleigh_word_u64 inverted_guard(int32_t);
-    r2sleigh_result_u32 inverted_void(int32_t);
-    r2sleigh_word_u32 mask_probe(r2sleigh_word_u32);
-    r2sleigh_word_u64 narrow64(r2sleigh_word_u64);
-    r2sleigh_word_u32 narrow8(r2sleigh_word_u32);
-    r2sleigh_word_u32 opaque_self_xor(r2sleigh_word_u32);
-    r2sleigh_word_u32 paired_sum_diff(r2sleigh_word_u32, r2sleigh_word_u32);
+    r2sleigh_unproven_u32 addr_chain(void);
+    r2sleigh_unproven_u32 affine_probe(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 and_chain(r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_result_u32 and_chain_effect(r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 bool_relay(r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 bounded_fetch(r2sleigh_unproven_u8*, r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 constant_branch(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 elem_at(r2sleigh_unproven_u8*, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 elem_before(r2sleigh_unproven_u8*, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 gate_one(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 gate_three(r2sleigh_unproven_u32, r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 global_eq_guard(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 half_stride(r2sleigh_unproven_u8*, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u64 inverted_goto(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u64 inverted_guard(r2sleigh_unproven_u32);
+    r2sleigh_result_u32 inverted_void(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 mask_probe(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u64 narrow64(r2sleigh_unproven_u64);
+    r2sleigh_unproven_u32 narrow8(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 opaque_self_xor(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 paired_sum_diff(r2sleigh_unproven_u32, r2sleigh_unproven_u32);
     int32_t printf(const char*, ...);
-    r2sleigh_word_u32 pure_zero_guard(void);
-    r2sleigh_word_u32 rec_index(r2sleigh_word_u32*, int32_t, r2sleigh_word_u32);
-    r2sleigh_word_u32 rec_spread(struct fcn_401472_arg0*, r2sleigh_word_u32);
-    r2sleigh_word_u32 rec_write(r2sleigh_word_u32*, r2sleigh_word_u32);
-    r2sleigh_word_u32 sign_xor(r2sleigh_word_u32, r2sleigh_word_u32);
-    r2sleigh_word_u32 slot_eq_guard(r2sleigh_word_u32);
-    r2sleigh_word_u32 tail_guard(int32_t);
-    r2sleigh_word_u32 triple_temp(r2sleigh_word_u32);
-    r2sleigh_word_u32 typed_compete(int32_t);
-    r2sleigh_word_u32 wide_tail(r2sleigh_word_u32*, r2sleigh_word_u32);
-    r2sleigh_word_u64 widen_pair(r2sleigh_word_u32, r2sleigh_word_u32);
+    r2sleigh_unproven_u32 pure_zero_guard(void);
+    r2sleigh_unproven_u32 rec_index(r2sleigh_unproven_u8*, r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 rec_spread(struct fcn_401472_arg0*, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 rec_write(r2sleigh_unproven_u8*, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 sign_xor(r2sleigh_unproven_u32, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 slot_eq_guard(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 tail_guard(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 triple_temp(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 typed_compete(r2sleigh_unproven_u32);
+    r2sleigh_unproven_u32 wide_tail(r2sleigh_unproven_u8*, r2sleigh_unproven_u32);
+    r2sleigh_unproven_u64 widen_pair(r2sleigh_unproven_u32, r2sleigh_unproven_u32);
 
     r2sleigh_unproven_u64 rax_6;
     r2sleigh_unproven_u64 rbx_1;
@@ -1124,7 +1124,7 @@ r2sleigh_word_u32 fcn_401764(void)
     r2sleigh_unproven_u64 rax_62;
     r2sleigh_unproven_u64 tmp_401b46_8_1;
     r2sleigh_unproven_u64 tmp_401b4a_8_1;
-    _Alignas(16) uint8_t frame[568];
+    _Alignas(16) r2sleigh_unproven_u8 frame[568];
 
     /* r2dec proof: 2 constructs are marked below; 559 source obligations: 369 rendered, 175 elided, 0 refused, 12 assumed (frame extent unproven), 3 residual; 84 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 7 callee prototypes supplied by the source; a call reads the result (assuming ub-free); source local count unknown */
     /* symbol `main`; C allows that name no other prototype */
@@ -1160,7 +1160,7 @@ r2sleigh_word_u32 fcn_401764(void)
         r2sleigh_store_u16((void*)((uint64_t)(frame + 48U) + (uint64_t)28U), (uint16_t)3U);
         r2sleigh_store_u16((void*)((uint64_t)(frame + 48U) + (uint64_t)30U), (uint16_t)2U);
         r2sleigh_store_u32((void*)(uint64_t)(frame + 44U), (uint32_t)5U); /* r2dec assumed: frame extent (escaped address) */
-        rax_6 = (uint64_t)bounded_fetch((r2sleigh_word_u32*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)32U), 3, 8);
+        rax_6 = (uint64_t)bounded_fetch((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)32U), 3, 8);
         rbx_1 = (uint64_t)(uint32_t)rax_6;
         rax_7 = (uint64_t)mask_probe(69);
         rax_8 = (uint64_t)paired_sum_diff(140, 110);
@@ -1182,19 +1182,19 @@ r2sleigh_word_u32 fcn_401764(void)
         rax_23 = narrow64((uint64_t)0x1122334455667788U);
         printf("%u %llu %d %d %d\n", (uint64_t)(uint32_t)rax_23, rax_21, (uint64_t)(uint32_t)rax_20, (uint64_t)(uint32_t)rax_19, (uint64_t)(uint32_t)rax_17);
         rax_26 = (uint64_t)narrow8(0x1234);
-        rax_28 = (uint64_t)elem_before((r2sleigh_word_u32*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)32U), 2);
-        rax_30 = (uint64_t)elem_at((r2sleigh_word_u32*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)32U), 2);
+        rax_28 = (uint64_t)elem_before((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)32U), 2);
+        rax_30 = (uint64_t)elem_at((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)32U), 2);
         rax_31 = (uint64_t)slot_eq_guard(11);
         rax_32 = (uint64_t)global_eq_guard(11);
         printf("%d %d %d %d %u\n", (uint64_t)(uint32_t)rax_32, (uint64_t)(uint32_t)rax_31, (uint64_t)(uint32_t)rax_30, (uint64_t)(uint32_t)rax_28, (uint64_t)(uint8_t)rax_26);
-        rax_36 = (uint64_t)wide_tail((r2sleigh_word_u32*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)64U), 8);
+        rax_36 = (uint64_t)wide_tail((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)64U), 8);
         rbx_4 = (uint64_t)(uint32_t)rax_36;
-        rax_38 = (uint64_t)rec_index((r2sleigh_word_u32*)(uint64_t)(frame + 48U), 0, 6);
-        rax_40 = (uint64_t)half_stride((r2sleigh_word_u16*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)16U), 1);
+        rax_38 = (uint64_t)rec_index((r2sleigh_unproven_u8*)(uint64_t)(frame + 48U), 0, 6);
+        rax_40 = (uint64_t)half_stride((r2sleigh_unproven_u8*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)16U), 1);
         rax_42 = (uint64_t)rec_spread((struct fcn_401472_arg0*)(uint64_t)(frame + 48U), 3);
         tmp_401a41_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U)); /* r2dec assumed: frame extent (escaped address) */
         rax_44 = (uint64_t)triple_temp((uint32_t)tmp_401a41_8_1);
-        rax_46 = (uint64_t)rec_write((r2sleigh_word_u32*)(uint64_t)(frame + 48U), 4);
+        rax_46 = (uint64_t)rec_write((r2sleigh_unproven_u8*)(uint64_t)(frame + 48U), 4);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)rbx_4); /* r2dec assumed: frame extent (escaped address) */
         printf("%d %d %d %u %d %d\n", (uint64_t)(uint32_t)rax_46, (uint64_t)(uint32_t)rax_44, (uint64_t)(uint32_t)rax_42, (uint64_t)(uint16_t)rax_40, (uint64_t)(uint32_t)rax_38, rbx_4);
         rax_49 = (uint64_t)tail_guard(20);
@@ -1208,7 +1208,7 @@ r2sleigh_word_u32 fcn_401764(void)
         and_chain_effect(1, 1);
         rax_59 = (uint64_t)bool_relay(1, 1);
         tmp_401b17_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U)); /* r2dec assumed: frame extent (escaped address) */
-        rax_61 = (uint64_t)typed_compete((int32_t)tmp_401b17_8_1);
+        rax_61 = (uint64_t)typed_compete((uint32_t)tmp_401b17_8_1);
         rax_62 = (uint64_t)addr_chain();
         printf("%d %d %d\n", (uint64_t)(uint32_t)rax_62, (uint64_t)(uint32_t)rax_61, (uint64_t)(uint32_t)rax_59);
         tmp_401b46_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)0x1c8U));

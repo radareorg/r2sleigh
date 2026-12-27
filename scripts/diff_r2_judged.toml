@@ -1922,7 +1922,7 @@ binaries = "libc.so.6"
 corpus = "elf"
 function = '^0x00110080 '
 lacking = "r2"
-r2s = '^arg r2sleigh_word_u64 arg[12] @ r(si|dx)$'
+r2s = '^arg r2sleigh_unproven_u64 arg[12] @ r(si|dx)$'
 verdict = "unfilled"
 reason = "class F: libc.so.6 0x110080 getprotobynumber (C: `int proto`) hands its entry rsi and rdx to __lll_lock_wait_private (0x109110 `push r10; push rdx; ...; syscall; pop rdx; pop r10`) and __lll_lock_wake_private (0x109140 `push rsi; push rdx; ...`), whose saves cross a futex `syscall` that may write what the lift does not state, so no restore is stated and r2s floors at least 3, as at e8c66085; radare2 lists rdi. Owner ROADMAP D771 (a supervisor call's stated memory effect)"
 
@@ -2059,7 +2059,7 @@ binaries = ["dwarf_rust_bubble", "ld-2.27.so", "server-zigrefs", "upxtest"]
 corpus = "elf"
 function = '^(0x00005660|0x00005854|0x00017ed0|0x0001b790|0x0047e9c0) '
 lacking = "r2"
-r2s = '^(var r2sleigh_unproven_u64 stack_m1016 @ entry\.sp\-0x3f8|var r2sleigh_unproven_u64 stack_m1024 @ entry\.sp\-0x400|var r2sleigh_unproven_u64 stack_m1032 @ entry\.sp\-0x408|var r2sleigh_unproven_u64 stack_m16 @ entry\.sp\-0x10|var r2sleigh_unproven_u64 stack_m24 @ entry\.sp\-0x18|var r2sleigh_unproven_u64 stack_m240 @ entry\.sp\-0xf0|var r2sleigh_unproven_u64 stack_m248 @ entry\.sp\-0xf8|var r2sleigh_unproven_u64 stack_m32 @ entry\.sp\-0x20|var r2sleigh_unproven_u64 stack_m40 @ entry\.sp\-0x28|var r2sleigh_unproven_u64 stack_m48 @ entry\.sp\-0x30|var r2sleigh_unproven_u64 stack_m56 @ entry\.sp\-0x38|var r2sleigh_unproven_u64 stack_m8 @ entry\.sp\-0x8|var r2sleigh_word_u64 stack_m24 @ entry\.sp\-0x18)$'
+r2s = '^(var r2sleigh_unproven_u64 stack_m1016 @ entry\.sp\-0x3f8|var r2sleigh_unproven_u64 stack_m1024 @ entry\.sp\-0x400|var r2sleigh_unproven_u64 stack_m1032 @ entry\.sp\-0x408|var r2sleigh_unproven_u64 stack_m16 @ entry\.sp\-0x10|var r2sleigh_unproven_u64 stack_m24 @ entry\.sp\-0x18|var r2sleigh_unproven_u64 stack_m240 @ entry\.sp\-0xf0|var r2sleigh_unproven_u64 stack_m248 @ entry\.sp\-0xf8|var r2sleigh_unproven_u64 stack_m32 @ entry\.sp\-0x20|var r2sleigh_unproven_u64 stack_m40 @ entry\.sp\-0x28|var r2sleigh_unproven_u64 stack_m48 @ entry\.sp\-0x30|var r2sleigh_unproven_u64 stack_m56 @ entry\.sp\-0x38|var r2sleigh_unproven_u64 stack_m8 @ entry\.sp\-0x8|var r2sleigh_unproven_u64 stack_m24 @ entry\.sp\-0x18)$'
 verdict = "deliberate"
 reason = "class E, definitional: data a push puts on the stack (an outgoing stack argument, or the UPX stub's pushed registers its callee reads); r2s states each pushed slot as memory, radare2 makes no var for a push or pop (var.c:1361). upxtest 0x5660 `push rax; push rdx; call 0x58d0`; server-zigrefs 0x47eb3c `sub rsp, 8; push rbp; push rax` before a call; dwarf_rust_bubble 0x17f68 `push rdx`, 0x17f7a `push qword [rdi]` before the error call, where radare2's pdr depth reads -8; ld-2.27.so 0x1b7ac `push rdi` before `call 0x11660`"
 
@@ -2130,7 +2130,7 @@ binaries = ["libstdc++.so.6"]
 corpus = "elf"
 function = '^(0x00089020) '
 lacking = "r2"
-r2s = '^(arg r2sleigh_word_u64 arg0 @ rdi|arg r2sleigh_word_u64 arg1 @ rsi)$'
+r2s = '^(arg r2sleigh_unproven_u64 arg0 @ rdi|arg r2sleigh_unproven_u64 arg1 @ rsi)$'
 verdict = "r2-right"
 reason = "class F: an entry register an instruction reads and r2s states no formal for. dwarf_rust_bubble 0xe0d0 CString::_new reads `mov rbx, rsi; mov r14, rdi` (0xe0d9) while afv lists no argument and pdd declares `(void)`; static-glibc-2.27 0x410214 `mov r12, rdi`; libtool-checker.so 0x9d8 `strb w2, [sp, 0xf]` reloaded at 0x9dc; libstdc++.so.6 0x10f6d0 spills rsi, rdx, rcx, r8 and reads its stack formals at rsp+0xf0, 0xf8 while r2s states `this` alone. The converse: libstdc++.so.6 0x89020 .cold.34 states arg0 @ rdi and arg1 @ rsi, whose first instructions write them (`mov rdi, rbx` 0x89076, `mov rsi, [rax-0x18]` 0x8904c). Owner ROADMAP D512"
 
@@ -2286,7 +2286,7 @@ binaries = ["0pack", "libstdc++.so.6", "ls-silent", "true"]
 corpus = "elf"
 function = '^(0x00004070|0x00004960|0x000b49e0|0x0010f6d0|0x00491b20) '
 lacking = "r2"
-r2s = '^(arg const void\* this @ rdi|arg r2sleigh_word_u64 arg0 @ rdi|arg r2sleigh_word_u64 arg1 @ rsi|arg r2sleigh_word_u64 arg2 @ rdx|arg r2sleigh_word_u64 arg3 @ rcx|arg state_type\* arg1 @ rsi|arg void\* arg0 @ rdi)$'
+r2s = '^(arg const void\* this @ rdi|arg r2sleigh_unproven_u64 arg0 @ rdi|arg r2sleigh_unproven_u64 arg1 @ rsi|arg r2sleigh_unproven_u64 arg2 @ rdx|arg r2sleigh_unproven_u64 arg3 @ rcx|arg state_type\* arg1 @ rsi|arg void\* arg0 @ rdi)$'
 verdict = "deliberate"
 reason = "class F, definitional: r2s states the formals the interface declares or hands on (a demangled C++ `this`, DWARF's state_type* parameter, a register a tail call forwards), where no instruction of the body reads them; radare2 lists registers an instruction reads. 0pack 0x491b20 spdlog color_stop_formatter deleting destructor forwards rdi to `jmp operator delete`; libstdc++ 0xb49e0 do_out's `state_type* arg1` first written (`mov esi, r9d`)"
 
@@ -2296,7 +2296,7 @@ binaries = ["switch-hello-world.elf", "truechin.so", "upxtest"]
 corpus = "elf"
 function = '^(0x00000120|0x00000d78|0x000056d5) '
 lacking = "r2"
-r2s = '^(arg r2sleigh_word_u64 arg0 @ x0|arg r2sleigh_word_u64 arg1 @ x1|arg r2sleigh_word_u64 arg2 @ rdx)$'
+r2s = '^(arg r2sleigh_unproven_u64 arg0 @ x0|arg r2sleigh_unproven_u64 arg1 @ x1|arg r2sleigh_unproven_u64 arg2 @ rdx)$'
 verdict = "r2s-right"
 upstream = "afva lists no argument for a register a cbz, a br or an 8-bit store reads first (truechin.so 0xd80 `cbz x0`, switch-hello-world.elf 0x12c `br x1`, upxtest 0x56e7 `mov byte [rdi], dl`)"
 reason = "class F: truechin.so 0xd78 __atexit_handler_wrapper reads x0 first at 0xd80 `cbz x0, 0xd88`; switch-hello-world.elf 0x120 __nx_exit branches to x1 (`br x1`); upxtest 0x56d5 stores dl. r2s states each formal, radare2 none"

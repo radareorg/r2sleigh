@@ -1591,6 +1591,12 @@ impl<'c> CodeGenerator<'c> {
                     self.emit_expr(e, my_prec + 1);
                 }
             }
+            CExpr::Noted { expr, note } => {
+                self.emit_expr(expr, my_prec);
+                self.output.push(' ');
+                let text = format!("/* {} */", escape_comment_text(note));
+                self.token(CRole::Comment, &text);
+            }
             CExpr::Paren(inner) => {
                 self.open('(');
                 self.emit_expr(inner, 0);
@@ -2283,7 +2289,7 @@ mod tests {
         func.locals = vec![
             local("a", CType::ptr(size.clone())),
             local("b", CType::named("char", CType::i8())),
-            local("c", r2types::unstated_word(32)),
+            local("c", r2types::unproven_parameter(32)),
             local("d", CType::named("flag", CType::Bool)),
             local("e", CType::named("handle", CType::ptr(CType::Void))),
         ];
@@ -2291,7 +2297,13 @@ mod tests {
         let types = (ready.function.locals.iter()).map(|local| local.ty.to_string());
         assert_eq!(
             types.collect::<Vec<_>>(),
-            ["uint64_t*", "char", "r2sleigh_word_u32", "_Bool", "handle"]
+            [
+                "uint64_t*",
+                "char",
+                "r2sleigh_unproven_u32",
+                "_Bool",
+                "handle"
+            ]
         );
         assert_eq!(ready.function.ret_type.to_string(), "r2sleigh_result_u64");
         let mut plain = CFunction::new("g", size);
