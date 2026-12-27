@@ -1138,15 +1138,15 @@ mod tests {
             val: value.clone(),
             ordering: r2il::AccessOrdering::Plain,
         };
-        // The header, a way back that steps, and one that does what `other` does.
-        let counted = |enters: u64, other: R2ILOp| {
+        // The header and its two ways back, each with its one operation.
+        let counted = |enters: u64, back: R2ILOp, other: R2ILOp| {
             let blocks = [
                 (
                     0x1000,
                     vec![set(to(enters)), R2ILOp::Branch { target: to(0x1004) }],
                 ),
                 (0x1004, vec![store(), test(to(0x100c))]),
-                (0x1008, vec![add(), R2ILOp::Branch { target: to(0x1004) }]),
+                (0x1008, vec![back, R2ILOp::Branch { target: to(0x1004) }]),
                 (0x100c, vec![other, test(to(0x1004))]),
                 (
                     0x1010,
@@ -1170,8 +1170,10 @@ mod tests {
                 .expect("the store");
             artifact.counts().contains(graph.copied_from(stored))
         };
-        assert!(counted(0, add()));
-        assert!(!counted(1, add()));
-        assert!(!counted(0, set(Varnode::register(0x20, 8))));
+        assert!(counted(0, add(), add()));
+        assert!(!counted(1, add(), add()));
+        assert!(!counted(0, add(), set(Varnode::register(0x20, 8))));
+        // A value that is only ever 0 may be a null pointer.
+        assert!(!counted(0, set(to(0)), set(to(0))));
     }
 }
