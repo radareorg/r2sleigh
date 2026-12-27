@@ -170,7 +170,7 @@ struct vtable {
 int32_t ops_virtual(struct ops* o)
 {
     r2sleigh_unproven_u64 tmp_401488_0_1;
-    uint64_t tmp_40148b_8_1;
+    r2sleigh_unproven_u64 tmp_40148b_8_1;
     r2sleigh_unproven_u64 tmp_40148f_0_1;
 
     /* r2dec proof: no individual construct is marked; 25 source obligations: 15 rendered, 10 elided, 0 refused; 5 statements rendered; 1 structure laid out from a parameter's accesses */

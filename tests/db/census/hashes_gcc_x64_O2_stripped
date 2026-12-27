@@ -269,7 +269,7 @@ r2sleigh_word_u32 fcn_401330(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 a
 {
     r2sleigh_unproven_u64 rsi_1;
     r2sleigh_unproven_u64 rax_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     uint8_t tmp_401348_0_1;
     r2sleigh_unproven_u32 tmp_lane_401351_3_0_1;
 
@@ -307,7 +307,7 @@ r2sleigh_word_u64 fcn_401370(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 a
 {
     r2sleigh_unproven_u64 rsi_1;
     r2sleigh_unproven_u64 rax_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     uint8_t tmp_401390_0_1;
 
     /* r2dec proof: no individual construct is marked; 32 source obligations: 28 rendered, 4 elided, 0 refused; 10 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (PointerUncertified); parameter 1 is unproven (NoClassEvidence) */
@@ -381,7 +381,7 @@ r2sleigh_word_u32 fcn_4013f0(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 a
 {
     r2sleigh_unproven_u64 rsi_1;
     r2sleigh_unproven_u64 rax_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     uint8_t tmp_401406_0_1;
     r2sleigh_unproven_u32 tmp_lane_40140d_6_0_1;
 
@@ -419,7 +419,7 @@ r2sleigh_word_u32 fcn_401420(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 a
 {
     r2sleigh_unproven_u64 rsi_1;
     r2sleigh_unproven_u64 rax_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u64 rdx_2;
     uint8_t tmp_401440_0_1;
     r2sleigh_unproven_u64 rdx_3;
@@ -466,7 +466,7 @@ r2sleigh_word_u32 fcn_4014a0(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 a
 {
     r2sleigh_unproven_u64 tmp_4014a9_8_1;
     r2sleigh_unproven_u64 rax_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u64 rdx_2;
     uint16_t tmp_4014c0_0_1;
     r2sleigh_unproven_u64 r8_1;
@@ -517,7 +517,7 @@ r2sleigh_word_u32 fcn_401530(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 a
 {
     r2sleigh_unproven_u64 rsi_1;
     r2sleigh_unproven_u64 rax_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     uint8_t tmp_401548_0_1;
     r2sleigh_unproven_u64 rdx_3;
     r2sleigh_unproven_u32 tmp_lane_401566_2_2_1;
@@ -776,7 +776,7 @@ r2sleigh_word_u32 fcn_401630(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 a
 {
     r2sleigh_unproven_u64 rsi_1;
     r2sleigh_unproven_u64 rax_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     uint8_t tmp_401648_0_1;
     r2sleigh_unproven_u32 tmp_401657_10_1;
     r2sleigh_unproven_u32 tmp_lane_401657_5_1_1;
@@ -818,11 +818,11 @@ r2sleigh_word_u32 fcn_401680(r2sleigh_word_u8* arg0, r2sleigh_unproven_u64 arg1,
     r2sleigh_unproven_u64 rax_2;
     r2sleigh_unproven_u64 tmp_401695_8_1;
     uint64_t rdx_2;
-    uint32_t tmp_4016a0_0_1;
+    r2sleigh_unproven_u32 tmp_4016a0_0_1;
     r2sleigh_unproven_u32 tmp_lane_4016a0_4_0_1;
     r2sleigh_unproven_u32 tmp_lane_4016b3_2_2_1;
     r2sleigh_unproven_u64 rax_7;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u64 rax_11;
     uint8_t tmp_401728_8_1;
     r2sleigh_unproven_u64 rax_26;
@@ -913,16 +913,16 @@ r2sleigh_word_u32 fcn_401750(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 a
     r2sleigh_unproven_u64 r9_2;
     r2sleigh_unproven_u64 rax_2;
     uint64_t rdx_2;
-    uint32_t tmp_401788_0_1;
+    r2sleigh_unproven_u32 tmp_401788_0_1;
     r2sleigh_unproven_u32 tmp_lane_401792_6_0_1;
     r2sleigh_unproven_u32 tmp_lane_401798_3_0_1;
-    uint32_t tmp_40179f_8_1;
+    r2sleigh_unproven_u32 tmp_40179f_8_1;
     r2sleigh_unproven_u32 tmp_lane_4017a6_6_0_1;
-    uint32_t tmp_4017a8_8_1;
+    r2sleigh_unproven_u32 tmp_4017a8_8_1;
     r2sleigh_unproven_u32 tmp_lane_4017b2_3_0_1;
     r2sleigh_unproven_u32 tmp_lane_4017b8_6_0_1;
     r2sleigh_unproven_u32 tmp_lane_4017be_3_0_1;
-    uint32_t tmp_4017c5_8_1;
+    r2sleigh_unproven_u32 tmp_4017c5_8_1;
     r2sleigh_unproven_u32 tmp_lane_4017cc_6_0_1;
     r2sleigh_unproven_u32 tmp_lane_4017d2_3_0_1;
     uint64_t rdi_2;
@@ -930,7 +930,7 @@ r2sleigh_word_u32 fcn_401750(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 a
     r2sleigh_unproven_u64 rdx_12;
     uint64_t tmp_40181c_0_1;
     uint64_t rcx_14;
-    uint32_t tmp_401830_8_1;
+    r2sleigh_unproven_u32 tmp_401830_8_1;
     r2sleigh_unproven_u32 tmp_lane_40183b_6_0_1;
     uint8_t tmp_40185f_0_1;
     r2sleigh_unproven_u32 tmp_lane_40186c_6_0_1;
@@ -1026,7 +1026,7 @@ r2sleigh_word_u64 fcn_4018b0(r2sleigh_word_u8* arg0, r2sleigh_unproven_u64 arg1,
     r2sleigh_unproven_u64 rdx_1;
     r2sleigh_unproven_u64 r11_2;
     r2sleigh_unproven_u64 rcx_1;
-    uint64_t r10_3;
+    r2sleigh_unproven_u64 r10_3;
     r2sleigh_unproven_u64 rsi_4;
     uint64_t rdi_1;
     r2sleigh_unproven_u64 tmp_401908_0_1;
@@ -1261,7 +1261,7 @@ r2sleigh_word_u32 fcn_401b10(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 a
 {
     r2sleigh_unproven_u64 rsi_1;
     r2sleigh_unproven_u64 rax_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u8 tmp_401b20_0_1;
     uint8_t tmp_401b29_8_1;
     r2sleigh_unproven_u32 tmp_lane_401b29_2_0_1;

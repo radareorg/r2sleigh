@@ -136,7 +136,7 @@ r2sleigh_word_u32 find_then_choose(r2sleigh_unproven_u64 arg0, r2sleigh_unproven
 {
     extern char sink[];
 
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     uint8_t tmp_40105e_0_1;
     r2sleigh_unproven_u32 tmp_lane_40105e_1_0_1;
 
@@ -175,10 +175,10 @@ r2sleigh_word_u32 skip_then_find(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u
     extern char sink[];
 
     r2sleigh_unproven_u64 rcx_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     uint8_t tmp_4010bb_0_1;
     r2sleigh_unproven_u64 rax_1;
-    uint64_t rdx_2;
+    r2sleigh_unproven_u64 rdx_2;
     r2sleigh_unproven_u32 tmp_lane_4010e2_2_0_1;
     uint8_t tmp_4010d0_8_1;
     uint32_t tmp_lane_4010b0_6_0_1;

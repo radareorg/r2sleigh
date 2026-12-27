@@ -179,7 +179,7 @@ double loop_sum(const double* v, int32_t n)
     struct r2sleigh_bits_256 z0_19;
     struct r2sleigh_bits_256 z0_20;
     r2sleigh_unproven_u64 x9_3;
-    uint64_t x10_5;
+    r2sleigh_unproven_u64 x10_5;
     r2sleigh_unproven_u64 x8_3;
     r2sleigh_unproven_u64 tmp_lane_10105d0_2_0_1;
     r2sleigh_unproven_u64 tmp_10105d4_8_1;

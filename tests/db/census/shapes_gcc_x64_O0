@@ -380,8 +380,8 @@ r2sleigh_word_u64 vfold(uint32_t arg0, ...)
     r2sleigh_unproven_u64 tmp_40149e_8_1;
     r2sleigh_unproven_u32 tmp_4014a5_8_1;
     r2sleigh_unproven_u32 tmp_4014b0_8_1;
-    uint64_t tmp_4014c1_8_1;
-    uint64_t rax_13;
+    r2sleigh_unproven_u64 tmp_4014c1_8_1;
+    r2sleigh_unproven_u64 rax_13;
     r2sleigh_unproven_u64 tmp_4014d3_0_1;
     r2sleigh_unproven_u32 tmp_4014e0_8_1;
     _Alignas(16) uint8_t frame[264];
@@ -664,7 +664,7 @@ r2sleigh_result_u64 mixed_touch(struct fcn_4017ac_arg0* arg0)
 {
     uint8_t tmp_4017bc_0_1;
     r2sleigh_unproven_u16 tmp_4017cc_8_1;
-    uint32_t tmp_4017e2_8_1;
+    r2sleigh_unproven_u32 tmp_4017e2_8_1;
     r2sleigh_unproven_u64 tmp_4017f6_8_1;
     r2sleigh_unproven_u32 tmp_4017fe_8_1;
     uint16_t tmp_40180a_8_1;
@@ -855,7 +855,7 @@ r2sleigh_word_u64 shape_struct_array(r2sleigh_unproven_u32 arg0, r2sleigh_unprov
 
     r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u64 rsi_1;
-    r2sleigh_unproven_u32 stack_m104_1;
+    uint32_t stack_m104_1;
     uint32_t stack_m100_1;
     r2sleigh_unproven_u64 stack_m96_1;
     r2sleigh_unproven_u64 rax_23;
@@ -912,7 +912,7 @@ r2sleigh_word_u64 shape_stack_buffer(r2sleigh_unproven_u64 arg0, r2sleigh_unprov
     __attribute__((noreturn)) void __stack_chk_fail(void);
 
     r2sleigh_unproven_u64 rsi_1;
-    r2sleigh_unproven_u32 stack_m104_1;
+    uint32_t stack_m104_1;
     uint32_t stack_m100_1;
     r2sleigh_unproven_u64 stack_m96_1;
     r2sleigh_unproven_u64 rax_21;
@@ -1231,7 +1231,7 @@ CMDS=aa; pdd @ 0x00401ec1
 EXPECT=<<EOF
 r2sleigh_word_u64 indirect_load(r2sleigh_word_u64* arg0, r2sleigh_unproven_u32 arg1)
 {
-    uint64_t tmp_401ee2_0_1;
+    r2sleigh_unproven_u64 tmp_401ee2_0_1;
     r2sleigh_unproven_u64 tmp_401ee5_0_1;
 
     /* r2dec proof: no individual construct is marked; 17 source obligations: 10 rendered, 7 elided, 0 refused; 3 statements rendered; a call reads the result (assuming ub-free); parameter 1 is unproven (NoClassEvidence) */
@@ -1253,7 +1253,7 @@ CMDS=aa; pdd @ 0x00401eea
 EXPECT=<<EOF
 r2sleigh_result_u64 indirect_store(r2sleigh_word_u64* arg0, r2sleigh_unproven_u32 arg1, r2sleigh_unproven_u64 arg2)
 {
-    uint64_t tmp_401f0f_0_1;
+    r2sleigh_unproven_u64 tmp_401f0f_0_1;
 
     /* r2dec proof: no individual construct is marked; 17 source obligations: 9 rendered, 8 elided, 0 refused; 3 statements rendered; no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried; parameter 1 is unproven (NoClassEvidence); parameter 2 is unproven (NoClassEvidence) */
     {
@@ -1284,24 +1284,24 @@ r2sleigh_word_u64 shape_pointer_to_pointer(r2sleigh_unproven_u64 arg0, r2sleigh_
     r2sleigh_unproven_u64 tmp_401f78_8_1;
     uint32_t tmp_401fe6_8_1;
     r2sleigh_unproven_u64 tmp_401fec_8_1;
-    uint64_t tmp_401ff0_8_1;
+    r2sleigh_unproven_u64 tmp_401ff0_8_1;
     r2sleigh_unproven_u64 tmp_402001_8_1;
     r2sleigh_unproven_u64 tmp_402005_8_1;
-    uint64_t tmp_40200c_8_1;
+    r2sleigh_unproven_u64 tmp_40200c_8_1;
     uint32_t tmp_402053_8_1;
     r2sleigh_unproven_u64 tmp_402059_8_1;
     r2sleigh_unproven_u64 rax_30;
     r2sleigh_unproven_u64 tmp_40205d_8_1;
     r2sleigh_unproven_u64 tmp_402061_8_1;
     r2sleigh_unproven_u32 tmp_402026_8_1;
-    uint64_t tmp_402029_8_1;
+    r2sleigh_unproven_u64 tmp_402029_8_1;
     r2sleigh_unproven_u64 rax_25;
     r2sleigh_unproven_u32 tmp_40203a_8_1;
     r2sleigh_unproven_u64 tmp_40204b_8_1;
     r2sleigh_unproven_u32 tmp_40204f_8_1;
     r2sleigh_unproven_u64 tmp_401fbf_8_1;
     r2sleigh_unproven_u32 tmp_401fca_8_1;
-    uint64_t tmp_401fcd_8_1;
+    r2sleigh_unproven_u64 tmp_401fcd_8_1;
     r2sleigh_unproven_u64 rax_16;
     r2sleigh_unproven_u32 tmp_401fe2_8_1;
     _Alignas(16) uint8_t frame[168];

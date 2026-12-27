@@ -734,7 +734,7 @@ r2sleigh_word_u32 fcn_1549(int32_t arg0, r2sleigh_unproven_u64 arg1)
     r2sleigh_unproven_u32 tmp_1665_8_1;
     r2sleigh_unproven_u64 rax_13;
     r2sleigh_unproven_u32 tmp_1677_8_1;
-    uint32_t tmp_167d_8_1;
+    r2sleigh_unproven_u32 tmp_167d_8_1;
     r2sleigh_unproven_u64 rax_17;
     r2sleigh_unproven_u32 tmp_1695_8_1;
     __uint128_t xmm0_7;
@@ -748,8 +748,8 @@ r2sleigh_word_u32 fcn_1549(int32_t arg0, r2sleigh_unproven_u64 arg1)
     r2sleigh_unproven_u32 tmp_16c6_8_1;
     uint32_t tmp_16d3_8_1;
     r2sleigh_unproven_u64 tmp_16dc_8_1;
-    uint64_t tmp_16e3_8_1;
-    uint64_t rax_27;
+    r2sleigh_unproven_u64 tmp_16e3_8_1;
+    r2sleigh_unproven_u64 rax_27;
     r2sleigh_unproven_u64 rax_28;
     r2sleigh_unproven_u32 tmp_1704_8_1;
     r2sleigh_unproven_u32 tmp_170a_8_1;

@@ -164,8 +164,8 @@ r2sleigh_word_u32 fcn_10c0(int32_t arg0, r2sleigh_word_u64* arg1)
     double tmp_11a4_1b_1;
     r2sleigh_unproven_u64 tmp_11a4_13_2;
     r2sleigh_unproven_u64 rbx_3;
-    uint64_t rsi_5;
-    uint64_t tmp_11c0_8_1;
+    r2sleigh_unproven_u64 rsi_5;
+    r2sleigh_unproven_u64 tmp_11c0_8_1;
     r2sleigh_unproven_u64 rax_14;
     r2sleigh_unproven_u32 tmp_lane_11e2_2_0_1;
     r2sleigh_unproven_u64 rax_15;
@@ -397,7 +397,7 @@ r2sleigh_word_u32 sum_array(r2sleigh_unproven_u64 arg0, int32_t arg1)
     uint32_t tmp_1384_0_1;
     r2sleigh_unproven_u64 tmp_138d_8_1;
     r2sleigh_unproven_u64 rax_2;
-    uint64_t rdi_1;
+    r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u32 tmp_1398_0_1;
     r2sleigh_unproven_u32 tmp_lane_1398_7_0_1;
 
@@ -632,8 +632,8 @@ r2sleigh_word_u32 fact(int32_t arg0)
 {
     r2sleigh_unproven_u64 rdi_1;
     r2sleigh_unproven_u64 rax_2;
-    uint32_t tmp_lane_14a2_5_0_1;
-    uint32_t tmp_lane_14a5_3_0_1;
+    r2sleigh_unproven_u32 tmp_lane_14a2_5_0_1;
+    r2sleigh_unproven_u32 tmp_lane_14a5_3_0_1;
 
     /* r2dec proof: no individual construct is marked; 38 source obligations: 30 rendered, 8 elided, 0 refused; 10 statements rendered; a call reads the result (assuming ub-free) */
     {

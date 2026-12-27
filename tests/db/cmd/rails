@@ -12,7 +12,7 @@ EXPECT=<<EOF
            {
            │   r2sleigh_unproven_u64 rsi_1;
            │   r2sleigh_unproven_u64 rax_2;
-           │   uint64_t rdi_1;
+           │   r2sleigh_unproven_u64 rdi_1;
            │   uint8_t tmp_401348_0_1;
            │   r2sleigh_unproven_u32 tmp_lane_401351_3_0_1;
 

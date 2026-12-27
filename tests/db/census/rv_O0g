@@ -862,8 +862,8 @@ int32_t main(int32_t argc, char** argv)
     uint32_t tmp_16c6_8_1;
     uint32_t tmp_16d3_8_1;
     uint64_t tmp_16dc_8_1;
-    uint64_t tmp_16e3_8_1;
-    uint64_t rax_27;
+    r2sleigh_unproven_u64 tmp_16e3_8_1;
+    r2sleigh_unproven_u64 rax_27;
     uint64_t rax_28;
     r2sleigh_unproven_u32 tmp_1704_8_1;
     uint32_t tmp_170a_8_1;
