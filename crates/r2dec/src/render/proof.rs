@@ -1347,6 +1347,26 @@ mod tests {
         }
     }
 
+    /// The verdict carries the local count's doubt: none without a local, one where r2dec made it (D886).
+    #[test]
+    fn the_verdict_states_whether_the_local_count_is_known() {
+        let unknown = |func: &crate::ast::CFunction| {
+            ProofClauses::of(func, &[], no_parameters(), void_result(), None)
+                .source_local_count_unknown()
+        };
+        let mut func = crate::ast::CFunction::new("f", crate::ast::CType::Void);
+        assert!(!unknown(&func));
+        let role = crate::symbol::SymbolRole::Carrier;
+        let name = (func.symbols.borrow_mut()).declare("rax_1", crate::ast::CType::uint(32), role);
+        let ty = crate::ast::CType::uint(32);
+        func.body.push(crate::ast::CStmt::Decl {
+            ty,
+            name,
+            init: None,
+        });
+        assert!(unknown(&func));
+    }
+
     /// Each premise in its own clause: a check's own among the compiler-inserted columns, header
     /// linkage apart (D701), a premise of the function alone no check's (D800).
     #[test]
