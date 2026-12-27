@@ -382,22 +382,6 @@ pub(crate) fn render_c_type_like(ty: &CTypeLike) -> String {
         // both spellings back, so nothing that consumes this text loses.
         CTypeLike::Bool => "_Bool".to_string(),
         CTypeLike::Int {
-            bits: 8,
-            signedness: Signedness::Signed,
-        } => "int8_t".to_string(),
-        CTypeLike::Int {
-            bits: 16,
-            signedness: Signedness::Signed,
-        } => "int16_t".to_string(),
-        CTypeLike::Int {
-            bits: 32,
-            signedness: Signedness::Signed,
-        } => "int32_t".to_string(),
-        CTypeLike::Int {
-            bits: 64,
-            signedness: Signedness::Signed,
-        } => "int64_t".to_string(),
-        CTypeLike::Int {
             bits: 128,
             signedness: Signedness::Signed,
         } => "__int128_t".to_string(),
@@ -410,22 +394,6 @@ pub(crate) fn render_c_type_like(ty: &CTypeLike) -> String {
             bits,
             signedness: Signedness::Unknown,
         } => format!("r2sleigh_unproven_u{bits}"),
-        CTypeLike::Int {
-            bits: 8,
-            signedness: Signedness::Unsigned,
-        } => "uint8_t".to_string(),
-        CTypeLike::Int {
-            bits: 16,
-            signedness: Signedness::Unsigned,
-        } => "uint16_t".to_string(),
-        CTypeLike::Int {
-            bits: 32,
-            signedness: Signedness::Unsigned,
-        } => "uint32_t".to_string(),
-        CTypeLike::Int {
-            bits: 64,
-            signedness: Signedness::Unsigned,
-        } => "uint64_t".to_string(),
         // A 128-bit integer has exactly one spelling a C compiler accepts, and
         // `uint128_t` is not it. `r2dec` already knew this for the C it emits;
         // this renderer feeds radare2's type database, which had been getting a
