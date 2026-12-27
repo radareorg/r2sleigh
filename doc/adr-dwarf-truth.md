@@ -272,24 +272,45 @@ where the values lie in two groups, are one switch. With `T` the switches so fou
 | `0 < T < S` | the count is at least that of `T` and at most that of `S`: r2s may print the compares as a switch or not |
 | `T = 0 < S` | not graded, except that a count past the source's is a wrong claim (outside the fact count, as a spurious global is) |
 
-`control.cases` is judged the same way over the `case` labels of those switches. The lower bound is a count, so in a
-mixed function a compare switch r2s prints can stand for a table it misses.
+Where `0 < T < S`, `control.cases` equals the cases of `T`'s switches plus those of some compare switches, as many as
+r2s printed beside the tables (`facts.admitted_counts`). A count between two such sums is of no set of source switches
+and is wrong: x86-64/O0/sqlite `idxRemFunc` has a table of 5 cases beside 5 compares, and r2s prints one switch of 6. A
+switch count outside its own range is wrong as that fact, and the cases are then judged over every choice of compare
+switches. Only counts are compared, so a compare switch r2s prints can stand for a table it misses where the sums agree.
 
 - **Unread evidence** keeps every switch graded by equality: an indirect jump at no line, or at a line no `switch` stands
   on (a computed `goto`), two switches on one line, or a switch whose body has no braces, whose labels are not known.
 - **A lookup table** (gcc's `CSWTCH`, a switch that only selects a value) and **a bit test** (`bt`) hold no indirect
   jump, so they count as compares. Neither occurs in the 64 -O0 builds, and control is graded at -O0 only.
 
-Measured 2026-12-27 on the same answers: every move is at -O0 and in the three control classes.
+Measured 2026-12-27 on the same answers: every move is at -O0 and in the three control classes. 32 functions of the 64
+-O0 builds hold both kinds of switch.
 
 | Fact | Silent before | Silent after | Silent to correct | Silent to not graded | Correct to not graded |
 |---|---|---|---|---|---|
 | `control.loops` | 901 | 107 | 795 | 0 | 0 |
 | `control.switches` | 581 | 118 | 26 | 437 | 58 |
-| `control.cases` | 759 | 259 | 11 | 489 | 0 |
+| `control.cases` | 759 | 265 | 5 | 489 | 0 |
 
 One loop count turns from correct to silent: x86-64/O0/zstd `ZSTD_CCtxParams_init_internal` (external), whose source has
 only a logging macro's `do { } while (0)` and where r2s prints one loop. The two had matched by coincidence.
+
+### Recording a harness change
+
+A changed harness is recorded as the committed baseline plus only the moves the harness makes on one r2s, so a
+regression the engine already had stays one. D881, D883, D886 and D887 were recorded so on 2026-12-27, the engine's part
+of D886 separated by grading its answers with `source_local_count_unknown` left out:
+
+| Moves | Cause | In the baseline |
+|---|---|---|
+| `globals.referenced` in 8 -O2 and -O3 cells | harness, D881 | yes |
+| `control.*` in the -O0 cells | harness, D887 | yes |
+| none | harness, D883 and D886 | |
+| 15,885 `locals.count` from silent to marked | engine, D886's field | no: each is a gain against the baseline |
+
+Of the 503 regressions standing at 32bfe0bfb none is absorbed. 497 stand under the new harness alone. The other 6 are
+x86-64/O0/zstd loop counts that D887 grades correct. At D886's engine 97 of the 497, all `locals.count`, are marked and
+so no longer silent, which leaves 400.
 
 ### Ratchet
 
