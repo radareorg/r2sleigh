@@ -252,6 +252,10 @@ a wrong count beside no stated doubt stays silently wrong. A missing field is no
 type (`locals.slot_type`) is graded as before. A function r2s declares no local in states no doubt, so a source local it
 does not show there is silently wrong.
 
+Measured 2026-12-27 on all 192 cells, the same r2s answers under both graders: 15,885 wrong counts move from silent to
+marked, 1,713 stay correct, and the 75 still silent are the functions r2s declares no local in. The field, the proof line
+and the origins agree in all 33,473 rendered functions. No `locals.slot_type` fact moves.
+
 ### Switches
 
 A compiler turns a small or sparse switch into compares, and then the binary holds no switch to recover. Such a switch is
@@ -275,6 +279,17 @@ mixed function a compare switch r2s prints can stand for a table it misses.
   on (a computed `goto`), two switches on one line, or a switch whose body has no braces, whose labels are not known.
 - **A lookup table** (gcc's `CSWTCH`, a switch that only selects a value) and **a bit test** (`bt`) hold no indirect
   jump, so they count as compares. Neither occurs in the 64 -O0 builds, and control is graded at -O0 only.
+
+Measured 2026-12-27 on the same answers: every move is at -O0 and in the three control classes.
+
+| Fact | Silent before | Silent after | Silent to correct | Silent to not graded | Correct to not graded |
+|---|---|---|---|---|---|
+| `control.loops` | 901 | 107 | 795 | 0 | 0 |
+| `control.switches` | 581 | 118 | 26 | 437 | 58 |
+| `control.cases` | 759 | 259 | 11 | 489 | 0 |
+
+One loop count turns from correct to silent: x86-64/O0/zstd `ZSTD_CCtxParams_init_internal` (external), whose source has
+only a logging macro's `do { } while (0)` and where r2s prints one loop. The two had matched by coincidence.
 
 ### Ratchet
 
