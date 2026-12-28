@@ -142,7 +142,7 @@ Ten fact classes:
 | `signature.param_type` | every parameter integer class | type equal, by position |
 | `locals.count` | -O0 | r2s's local count equals DWARF's |
 | `locals.slot_type` | scalar local with a frame slot | r2s names that slot (`stack_mN`, `stack:` location) with the type |
-| `struct.member` | pointer-to-struct parameter or local | r2s's `struct` at that position lays a member at the offset with the size and type |
+| `struct.member` | pointer-to-struct parameter or local | the record r2s names at that position, by tag or typedef ("A record's name"), lays a member at the offset with the size and type |
 | `globals.referenced` | each object the code addresses | r2s's code names an address inside it; one it names that the code does not is silently wrong |
 | `control.loops` | -O0 | count equal |
 | `control.switches`, `.cases` | -O0, a switch the binary jumps through a table for | count equal ("Switches") |
@@ -210,7 +210,7 @@ prints: a scalar aligned to its size, an array to its element, a struct to its s
 multiple of it; `source_verdict.layouts`, checked against `cc`'s and clang's `offsetof` by
 `test_differential_truth.AbiLayout`), its nested structs flattened alike, and each member it states is compared at its
 offset. A member the gate cannot lay out (a union, an enum, an unknown typedef, a bit-field), an attribute after the
-brace or two different definitions of one tag leave the bytes from there unknown: what precedes is graded, the rest is
+brace or two different definitions of one name leave the bytes from there unknown: what precedes is graded, the rest is
 marked, and `struct.member` counts DWARF's members past it missing. A `union` spelling is never graded by a `struct`
 of its tag:
 
@@ -241,6 +241,40 @@ at every level, because they stay facts of the code (an `-O2` local in a registe
 A function is ungradable, and named under its reason, where source-gold's predicate refuses it (`declared`), or
 where two DIEs share its entry. Every fact is counted per build cell (`<arch>/<opt>/<program>`) and class, and the
 report gives per program, per level, per arch and overall totals.
+
+### A record's name
+
+r2s prints a record under its tag (`struct T`) or, where the source gives an untagged struct only a typedef's name,
+under that name (`T`; [declared types](adr-declared-types.md), "The name of a record"). `struct.member` reads the members
+of both and compares each as before (ROADMAP D889, ruling 2026-12-28, "Read both spellings"). Before it only `struct T`
+was looked up, so every member of `typedef struct {...} T;` counted missing, right or wrong.
+
+`source_verdict.layouts` keys each layout by the type as C spells it, so `struct T` and `T` are two records (C17
+6.2.3), and neither is ever read for the other. A name states a layout only where every definition of it is one
+readable struct:
+
+| r2s prints | Members under `T*` |
+|---|---|
+| `typedef struct {...} T;` | compared, so a wrong one is silently wrong |
+| only `struct T {...};` | missing: `T` is another name |
+| `typedef struct r2sleigh_incomplete_T T;`, a typedef of a scalar, a pointer, a function or an array | missing: no layout |
+| `typedef union {...} T;`, an attribute after the brace, a tag and a typedef in one definition, two declarators | missing: not read |
+| a readable `T` beside any of these or beside a different `T`, in either order | missing: the two disagree |
+
+A typedef's record held by value is flattened in its holder, as a tag's is. A recovered record is always a tag, so
+`recovered_verdict` reads `struct fcn_...` alone. The verdict on the type itself does not change: `T*` and `struct T*`
+differ, and `size_align` sizes a typedef only where the C gives it a readable struct.
+
+The same answers under both harnesses (192 debug cells; correct, marked, silently wrong, missing over all classes):
+
+| Engine | Before D889 | After |
+|---|---|---|
+| e54266b38, which prints every record as a tag | 309,644 / 16,106 / 5,966 / 1,092,343 | the same, fact by fact |
+| 5b27e9906 (D888) | 297,613 / 16,106 / 1,749 / 1,108,591 | 313,761 / 16,106 / 1,849 / 1,092,343 |
+
+The 100 members that turn silent are silent at e54266b38 too. 70 are the engine's: sdb's `bool` members print as
+`uint8_t`. 30 are the grader's: zstd's `const BYTE *ip[4]` prints right, but the element of an array member is read
+with every qualifier dropped (`truth.expressible`), so `const uint8_t*` is compared with `uint8_t*`. That stands.
 
 ### A local's origin
 
@@ -310,13 +344,14 @@ only a logging macro's `do { } while (0)` and where r2s prints one loop. The two
 
 A changed harness is recorded as the committed baseline plus only the moves the harness makes on one r2s, so a
 regression the engine already had stays one. D881, D883, D886 and D887 were recorded so on 2026-12-27, the engine's part
-of D886 separated by grading its answers with `source_local_count_unknown` left out:
+of D886 separated by grading its answers with `source_local_count_unknown` left out. D889 moves none on the stripped
+cells and is the fingerprint alone:
 
 | Moves | Cause | In the baseline |
 |---|---|---|
 | `globals.referenced` in 8 -O2 and -O3 cells | harness, D881 | yes |
 | `control.*` in the -O0 cells | harness, D887 | yes |
-| none | harness, D883 and D886 | |
+| none | harness, D883, D886 and D889 | |
 | 15,885 `locals.count` from silent to marked | engine, D886's field | no: each is a gain against the baseline |
 
 Of the 503 regressions standing at 32bfe0bfb none is absorbed. 497 stand under the new harness alone. The other 6 are
@@ -479,6 +514,6 @@ Verdicts on hashes.c at gcc 13.3 -O0, 13 silent errors:
 ## Validation
 
 `tests/dwarf_truth/test_dwarf_truth.py` tests the shape counter, the reading of r2s's struct layouts and slot names,
-the verdicts, which doubt marks which fact, which switches a table proves, the members of an unreported struct local, the spurious-global claim and
+the names a record is read under, the verdicts, which doubt marks which fact, which switches a table proves, the members of an unreported struct local, the spurious-global claim and
 the per-fact ratchet without a compiler or r2s; the quality gate runs it. The harness changes no r2s
 behaviour.
