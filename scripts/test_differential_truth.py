@@ -1060,7 +1060,8 @@ class AbiLayout(unittest.TestCase):
 
     def test_a_typedefs_name_is_no_layout_unless_one_untagged_struct_states_it(self) -> None:
         # Each names `T` without stating a layout the gate reads; beside a readable `T`, in either order, none is left.
-        for other in ("typedef struct r2sleigh_incomplete_T T;\n", "typedef uint64_t T;\n",
+        for other in ("typedef struct r2sleigh_incomplete_T T;\n", "typedef uint64_t T;\n", "typedef struct U *T;\n",
+                      "typedef int32_t (*T)(int32_t);\n", "typedef int32_t T[2][3];\n",
                       "typedef uint64_t T; /* no applied declaration states the type */\n",
                       "typedef union {\n    int32_t a;\n    uint8_t b;\n} T;\n",
                       "typedef struct {\n    int32_t a;\n} __attribute__((packed)) T;\n",

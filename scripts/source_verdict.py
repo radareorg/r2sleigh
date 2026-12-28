@@ -140,8 +140,8 @@ RECOVERED_TAG = re.compile(r"(?:struct|union) (fcn_[0-9a-f]+_(?:arg\d+|at_[0-9a-
 # A record r2s prints: member lines up to the first line that opens with `}`; what follows the brace (a typedef's name,
 # an attribute) is kept.
 _RECORD = re.compile(r"^(typedef )?(struct|union) (?:(\w+) )?\{\n((?:(?!\}).*\n)*)\}(.*);$", re.MULTILINE)
-# A typedef with no body: of a scalar, or of a record the C leaves incomplete.
-_ALIAS = re.compile(r"^typedef [^{\n;]*\b(\w+);", re.MULTILINE)
+# A typedef with no body: of a scalar, a pointer, a function, an array, or a record the C leaves incomplete.
+_ALIAS = re.compile(r"^typedef [^{\n;]*\b([A-Za-z_]\w*)(?:\)?(?:\(.*\)|\[\d*\]))*;", re.MULTILINE)
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _MEMBER = re.compile(r"^\s*(.+?)\s*\b([A-Za-z_]\w*)\s*(?:\[(\d+)\])?;$")
 # The rest of a struct from a member the gate cannot lay out: its bytes, and every later member's offset, are unknown.
