@@ -404,8 +404,7 @@ pub(super) fn untagged_pointer(ty: &CType) -> Option<CType> {
 }
 
 /// A pointer to a record only a typedef names, where the unit can declare no such name: C takes no
-/// undeclared typedef name, so the pointee is marked unproven (doc/adr-declared-types.md). A call
-/// whose prototype needs one is refused instead.
+/// undeclared typedef name, so the pointee is marked unproven (doc/adr-declared-types.md).
 pub(super) fn undefined_record_pointer(ty: &CType) -> Option<CType> {
     fn names_one(ty: &CType) -> bool {
         match ty {
