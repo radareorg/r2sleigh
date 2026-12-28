@@ -735,6 +735,15 @@ class RecoveredTag(unittest.TestCase):
         self.assertEqual(self.judge("struct fcn_10_arg0*", members[0], "int32_t f_8", pointer=text), "silent")
         self.assertEqual(self.judge("struct fcn_10_arg0*", "uint64_t f_0", "r2sleigh_unproven_u8* f_8", pointer=text), "silent")
 
+    def test_a_recovered_tag_is_never_read_from_a_typedef_of_its_name(self) -> None:
+        dw, spelled = self.graph.dwarf(), ct.parse_type("struct fcn_10_arg0*")
+        body = "    int32_t f_0;\n    uint64_t f_8;\n"
+        for code, how in ((f"struct fcn_10_arg0 {{\n{body}}};\n", "correct"),
+                          (f"typedef struct {{\n{body}}} fcn_10_arg0;\n", "marked")):
+            graded = sv.verdict(ct.from_dwarf(dw, self.pointer), spelled, False,
+                                sv.Pointee(dw, self.pointer, sv.layouts(code)))
+            self.assertEqual(graded[0], how, code)
+
     def test_a_member_past_the_pointee_is_silent(self) -> None:
         self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint64_t f_8", "uint64_t f_10"), "silent")
 
@@ -945,7 +954,7 @@ class RecoveredTag(unittest.TestCase):
         said = ct.parse_type("struct fcn_10_arg0*")
         for d, how in (("uint8_t", "correct"), ("uint16_t", "silent")):
             structs = sv.layouts(code.replace("{d}", d))
-            self.assertEqual([o for o, _, _ in structs["fcn_10_arg0"]], [0, 4, 8], "the inner members in its place")
+            self.assertEqual([o for o, _, _ in structs["struct fcn_10_arg0"]], [0, 4, 8], "the inner members in its place")
             self.assertEqual(sv.verdict(ct.from_dwarf(dw, outer), said, False, sv.Pointee(dw, outer, structs))[0], how)
 
     def test_a_union_spelling_is_never_graded_by_a_struct_of_its_tag(self) -> None:
@@ -980,23 +989,24 @@ class AbiLayout(unittest.TestCase):
     def agree(self, code: str) -> None:
         """Every member the gate lays out of every struct in ``code`` is at the offset each compiler states."""
         laid, checks, names = sv.layouts(code), [], {}
-        for found in sv._STRUCT.finditer(code):
+        for found in sv._RECORD.finditer(code):
             # Each member's designator, a nested struct's members (each element's, of an array) in its place.
-            names[found.group(1)] = []
-            for m in map(sv._MEMBER.match, found.group(2).splitlines()):
-                inner = m.group(1).removeprefix("struct ")
+            spelled = found.group(5).strip() if found.group(1) else f"struct {found.group(3)}"
+            names[spelled] = []
+            for m in map(sv._MEMBER.match, found.group(4).splitlines()):
                 if m.group(2).startswith("_pad"):
                     continue
-                if inner in names:
-                    names[found.group(1)] += [f"{m.group(2)}{f'[{k}]' if m.group(3) else ''}.{n}"
-                                              for k in range(int(m.group(3) or 1)) for n in names[inner]]
+                if m.group(1) in names:
+                    names[spelled] += [f"{m.group(2)}{f'[{k}]' if m.group(3) else ''}.{n}"
+                                       for k in range(int(m.group(3) or 1)) for n in names[m.group(1)]]
                 else:
-                    names[found.group(1)].append(m.group(2))
-        for tag, layout in laid.items():
-            self.assertNotIn(sv.UNKNOWN, layout, tag)
-            self.assertEqual(len(layout), len(names[tag]), tag)
-            for (offset, _, _), name in zip(layout, names[tag]):
-                checks.append(f"_Static_assert(offsetof(struct {tag}, {name}) == {offset}, \"{tag}.{name}\");\n")
+                    names[spelled].append(m.group(2))
+        self.assertEqual(set(laid), set(names))
+        for spelled, layout in laid.items():
+            self.assertNotIn(sv.UNKNOWN, layout, spelled)
+            self.assertEqual(len(layout), len(names[spelled]), spelled)
+            for (offset, _, _), name in zip(layout, names[spelled]):
+                checks.append(f"_Static_assert(offsetof({spelled}, {name}) == {offset}, \"{spelled}.{name}\");\n")
         text = self.PRELUDE + code + "".join(checks)
         for compiler in self.COMPILERS:
             done = subprocess.run([*compiler, "-std=c11", "-fsyntax-only", "-x", "c", "-"], input=text,
@@ -1010,24 +1020,27 @@ class AbiLayout(unittest.TestCase):
                 "struct fcn_1_at_5 {\n    int32_t f_0;\n    uint8_t f_4;\n};\n"
                 "struct fcn_1_at_6 {\n    struct fcn_1_at_5 f_0;\n    uint8_t f_8;\n};\n")
         laid = sv.layouts(code)
-        self.assertEqual([o for o, _, _ in laid["fcn_1_at_2"]], [0, 4])
-        self.assertEqual([o for o, _, _ in laid["fcn_1_at_4"]], [0, 4, 8, 12])
-        self.assertEqual([o for o, _, _ in laid["fcn_1_at_6"]], [0, 4, 8])
+        self.assertEqual([o for o, _, _ in laid["struct fcn_1_at_2"]], [0, 4])
+        self.assertEqual([o for o, _, _ in laid["struct fcn_1_at_4"]], [0, 4, 8, 12])
+        self.assertEqual([o for o, _, _ in laid["struct fcn_1_at_6"]], [0, 4, 8])
         self.agree(code)
 
     def test_generated_structs_are_laid_out_as_cc_does(self) -> None:
         import random
-        rng, code, tags, flat = random.Random(20261224), "", [], {}
+        rng, code, spelled, flat = random.Random(20261224), "", [], {}
         for index in range(160):
             body = []
             for at in range(rng.randint(1, 6)):
-                small = tuple(f"struct {t}" for t in tags[-6:] if len(flat[t]) <= 6)
+                small = tuple(name for name in spelled[-6:] if len(flat[name]) <= 6)
                 ty = rng.choice(self.SCALARS + small)
                 count = f"[{rng.randint(1, 4)}]" if rng.random() < 0.3 else ""
                 name = f"_pad_{at}" if rng.random() < 0.15 else f"f_{at}"
                 body.append(f"    {'uint8_t' if name.startswith('_pad') else ty} {name}{count};\n")
-            tags.append(f"fcn_9_at_{index:x}")
-            code += f"struct {tags[-1]} {{\n{''.join(body)}}};\n"
+            # Every third is a typedef's record, and one in six takes the tag before it: C keeps the names apart.
+            alias = index % 3 == 2
+            spelled.append(f"fcn_9_at_{index - index % 2 * alias:x}" if alias else f"struct fcn_9_at_{index:x}")
+            opened, closed = ("typedef struct", f" {spelled[-1]}") if alias else (spelled[-1], "")
+            code += f"{opened} {{\n{''.join(body)}}}{closed};\n"
             flat = sv.layouts(code)
         self.assertEqual(len(sv.layouts(code)), 160)
         self.agree(code)
@@ -1039,9 +1052,39 @@ class AbiLayout(unittest.TestCase):
                 "struct fcn_1_at_5 {\n    uint32_t f_0;\n};\nstruct fcn_1_at_5 {\n    uint64_t f_0;\n};\n"
                 "struct fcn_1_at_6 {\n    r2sleigh_word_u24 f_0;\n};\n")
         laid = sv.layouts(code)
-        self.assertEqual(laid["fcn_1_at_2"], [(0, 4, ct.parse_type("uint32_t")), sv.UNKNOWN])
+        self.assertEqual(laid["struct fcn_1_at_2"], [(0, 4, ct.parse_type("uint32_t")), sv.UNKNOWN])
         for tag in ("fcn_1_at_3", "fcn_1_at_4", "fcn_1_at_5", "fcn_1_at_6"):
-            self.assertEqual(laid[tag], [sv.UNKNOWN], tag)
+            self.assertEqual(laid[f"struct {tag}"], [sv.UNKNOWN], tag)
+
+    RIGHT = "typedef struct {\n    int32_t a;\n} T;\n"
+
+    def test_a_typedefs_name_is_no_layout_unless_one_untagged_struct_states_it(self) -> None:
+        # Each names `T` without stating a layout the gate reads; beside a readable `T`, in either order, none is left.
+        for other in ("typedef struct r2sleigh_incomplete_T T;\n", "typedef uint64_t T;\n",
+                      "typedef uint64_t T; /* no applied declaration states the type */\n",
+                      "typedef union {\n    int32_t a;\n    uint8_t b;\n} T;\n",
+                      "typedef struct {\n    int32_t a;\n} __attribute__((packed)) T;\n",
+                      "typedef struct {\n    int32_t a;\n} *T;\n", "typedef struct {\n    int32_t a;\n} U, T;\n",
+                      "typedef struct {\n    int32_t a : 3;\n} T;\n", "typedef struct T {\n    int32_t a;\n} T;\n"):
+            for code in (other, self.RIGHT + other, other + self.RIGHT):
+                with self.subTest(code=code):
+                    self.assertEqual(sv.layouts(code)["T"], [sv.UNKNOWN])
+                    holder = "typedef struct {\n    uint8_t x;\n    T t;\n} H;\n"
+                    self.assertEqual(sv.layouts(code + holder)["H"][1:], [sv.UNKNOWN])
+        self.assertEqual(sv.layouts(self.RIGHT + self.RIGHT), {"T": [(0, 4, ct.parse_type("int32_t"))]})
+        self.assertEqual(sv.layouts(self.RIGHT + "typedef struct {\n    uint32_t a;\n} T;\n"), {"T": [sv.UNKNOWN]})
+
+    def test_a_tag_and_a_typedef_of_one_name_are_two_records(self) -> None:
+        self.assertEqual(sv.layouts("struct T {\n    uint8_t b;\n};\n" + self.RIGHT),
+                         {"struct T": [(0, 1, ct.parse_type("uint8_t"))], "T": [(0, 4, ct.parse_type("int32_t"))]})
+        self.assertEqual(set(sv.layouts("struct T {\n    uint8_t b;\n};\n")), {"struct T"})
+
+    def test_a_union_states_no_struct_layout(self) -> None:
+        self.assertEqual(sv.layouts("union T {\n    uint8_t b;\n};\n"), {"union T": [sv.UNKNOWN]})
+
+    def test_a_prelude_typedef_still_sizes_its_member(self) -> None:
+        code = "typedef uint64_t r2sleigh_word_u64;\ntypedef struct {\n    r2sleigh_word_u64 a;\n    uint8_t b;\n} T;\n"
+        self.assertEqual([(o, s) for o, s, _ in sv.layouts(code)["T"]], [(0, 8), (8, 1)])
 
 
 class Buckets(unittest.TestCase):

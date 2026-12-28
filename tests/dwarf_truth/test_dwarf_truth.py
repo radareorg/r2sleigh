@@ -246,12 +246,12 @@ class SwitchTest(unittest.TestCase):
 class LayoutTest(unittest.TestCase):
     def test_members_are_laid_out_naturally_and_padding_states_nothing(self) -> None:
         code = "struct fcn_1_arg0 {\n    uint32_t f_0;\n    uint8_t _pad_4[4];\n    uint64_t f_8;\n};\n"
-        layout = graded.layouts(code)["fcn_1_arg0"]
+        layout = graded.layouts(code)["struct fcn_1_arg0"]
         self.assertEqual([(offset, size) for offset, size, _ in layout], [(0, 4), (8, 8)])
         self.assertEqual(c_types.spell(layout[1][2]), "uint64_t")
 
     def test_an_unreadable_member_ends_the_layout_unknown(self) -> None:
-        self.assertEqual(graded.layouts("struct s {\n    int (*f)(int);\n};\n"), {"s": [graded.source_verdict.UNKNOWN]})
+        self.assertEqual(graded.layouts("struct s {\n    int (*f)(int);\n};\n"), {"struct s": [graded.source_verdict.UNKNOWN]})
 
 
 class SlotTest(unittest.TestCase):
@@ -487,7 +487,7 @@ class MemberTest(unittest.TestCase):
         fn = function(locals=[truths.Local("p", pointer, 0x40, -24)])
         unreported = {k: v for k, v in verdicts(fn, said()).items() if k.startswith("struct.member")}
         self.assertEqual(unreported, {"struct.member: f local p->a": "missing", "struct.member: f local p->b": "missing"})
-        layout = {"s": [(0, 4, INT), (8, 8, WIDE)]}
+        layout = {"struct s": [(0, 4, INT), (8, 8, WIDE)]}
         reported = said(locals=[("stack_m24", "struct s*", "carrier")], structs=layout)
         members = {k: v for k, v in verdicts(fn, reported).items() if k.startswith("struct.member")}
         self.assertEqual(members, {"struct.member: f local p->a": "correct", "struct.member: f local p->b": "correct"})
@@ -572,6 +572,70 @@ class ArrayMemberTest(unittest.TestCase):
 
     def test_a_part_of_an_array_of_structs_stays_wrong_where_it_disagrees(self) -> None:
         self.assertEqual(self.members("uint8_t _pad_0[38]", "int32_t f_26")["f p->t"], "silently_wrong")
+
+
+class TypedefRecordTest(unittest.TestCase):
+    """A record's members are read under its tag or its typedef's name, and each is compared (ruling 2026-12-28)."""
+
+    T = "typedef struct {\n    int32_t a;\n    uint64_t b;\n} T;\n"
+    TAG = "struct T {\n    int64_t c;\n};\n"
+    MISSING = {"f p->a": "missing", "f p->b": "missing"}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        source = ("typedef struct { int a; unsigned long b; } T;\nstruct T { long c; };\n"
+                  "typedef struct { short s; T in; } Outer;\ntypedef unsigned long Word;\n"
+                  "int f(T *p) { return p->a; }\nlong g(struct T *p) { return p->c; }\n"
+                  "int h(Outer *p) { return p->in.a; }\nlong w(Word *p) { return *p; }\n")
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "s.c").write_text(source)
+            subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
+            cls.dwarf = truths.Dwarf.read(Path(directory) / "s.o")
+        cls.pointers = {s.name: s.parameters[0].type_offset for s in cls.dwarf.subprograms()}
+
+    def members(self, name: str, spelled: str, code: str) -> dict[str, str]:
+        found = graded.member_facts(self.dwarf, name, "p", self.pointers[name], c_types.parse_type(spelled),
+                                    said(structs=graded.layouts(code)))
+        return {fact.label: fact.verdict for fact in found}
+
+    def test_a_typedefs_record_is_graded_member_by_member(self) -> None:
+        self.assertEqual(self.members("f", "T*", self.T), {"f p->a": "correct", "f p->b": "correct"})
+        self.assertEqual(self.members("f", "const T*", self.T), {"f p->a": "correct", "f p->b": "correct"})
+
+    def test_a_wrong_member_under_a_typedef_is_silently_wrong(self) -> None:
+        for old, new in (("int32_t a", "uint32_t a"), ("int32_t a", "int64_t a"), ("int32_t a", "float a")):
+            with self.subTest(new=new):
+                self.assertEqual(self.members("f", "T*", self.T.replace(old, new)),
+                                 {"f p->a": "silently_wrong", "f p->b": "correct"})
+        self.assertEqual(self.members("f", "T*", self.T.replace("    int32_t a", "    uint8_t x[4];\n    int32_t a")),
+                         {"f p->a": "silently_wrong", "f p->b": "correct"})
+
+    def test_a_tag_and_a_typedef_of_one_name_are_never_exchanged(self) -> None:
+        for code in (self.T + self.TAG, self.TAG + self.T):
+            self.assertEqual(self.members("f", "T*", code), {"f p->a": "correct", "f p->b": "correct"})
+            self.assertEqual(self.members("g", "struct T*", code), {"g p->c": "correct"})
+            self.assertEqual(self.members("f", "struct T*", code), {"f p->a": "silently_wrong", "f p->b": "missing"})
+            self.assertEqual(self.members("g", "T*", code), {"g p->c": "silently_wrong"})
+        self.assertEqual(self.members("f", "T*", self.TAG), self.MISSING)
+        self.assertEqual(self.members("f", "struct T*", self.T), self.MISSING)
+
+    def test_a_name_with_no_layout_leaves_every_member_missing(self) -> None:
+        for other in ("typedef struct r2sleigh_incomplete_T T;\n", "typedef uint64_t T;\n",
+                      self.T.replace("struct", "union"), self.T.replace("int32_t", "int64_t")):
+            with self.subTest(other=other):
+                self.assertEqual(self.members("f", "T*", self.T + other), self.MISSING)
+        self.assertEqual(self.members("f", "T*", "typedef struct r2sleigh_incomplete_T T;\n"), self.MISSING)
+        self.assertEqual(self.members("f", "uint64_t*", self.T), self.MISSING)
+
+    def test_a_scalars_typedef_is_no_record(self) -> None:
+        self.assertEqual(self.members("w", "Word*", self.T.replace(" T;", " Word;")), {})
+
+    def test_a_typedefs_record_held_by_value_is_graded_in_place(self) -> None:
+        outer = "typedef struct {\n    int16_t s;\n    T in;\n} Outer;\n"
+        self.assertEqual(self.members("h", "Outer*", self.T + outer),
+                         {"h p->s": "correct", "h p->in.a": "correct", "h p->in.b": "correct"})
+        self.assertEqual(self.members("h", "Outer*", self.T.replace("int32_t", "uint32_t") + outer),
+                         {"h p->s": "correct", "h p->in.a": "silently_wrong", "h p->in.b": "correct"})
 
 
 class RecoveredTagTest(unittest.TestCase):
