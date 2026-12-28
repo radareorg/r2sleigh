@@ -328,7 +328,7 @@ result or slot, a machine sign and a load state nothing of it.
 
 - **Frame slots.** A slot's type is read from the interface's type graph only where its types are declared: a
   recovered graph's integer node is a width.
-- **Pointees.** A pointee no declaration states is `r2sleigh_unproven_u8*` (D884). The solver's
+- **Pointees.** A pointee no applied declaration states is `r2sleigh_unproven_u8*` (D884). The solver's
   `pointee_with_loaded_signedness` still types record fields for its own meets; no printed type reads it.
 
 ## S2 as built

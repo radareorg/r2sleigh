@@ -219,24 +219,20 @@ fn counted(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
-/// What the text leaves open, as one statement: its residuals, then the types and the local count
-/// no declaration states (D884, D886).
+/// What the text leaves open, as one statement: its residuals, the types no applied declaration
+/// states and the unknown local count. A declaration r2s did not apply may exist (D884, D886).
 fn marked(residuals: usize, types: &UnprovenTypes, local_count_unknown: bool) -> String {
     let constructs = (residuals > 0).then(|| {
         let verb = if residuals == 1 { "is" } else { "are" };
         format!("{} {verb} marked below", counted(residuals, "construct"))
     });
-    let count = "how many locals the source has";
-    let undeclared = match (types.spelled(), local_count_unknown) {
-        (None, false) => None,
-        (None, true) => Some(format!("no declaration states {count}")),
-        (Some(types), false) => Some(format!("no declaration states the {types}")),
-        (Some(types), true) => Some(format!("no declaration states the {types}, nor {count}")),
-    };
-    match (constructs, undeclared) {
-        (None, None) => "no individual construct is marked".to_owned(),
-        (Some(only), None) | (None, Some(only)) => only,
-        (Some(constructs), Some(undeclared)) => format!("{constructs}, and {undeclared}"),
+    let types = (types.spelled()).map(|types| format!("no applied declaration states the {types}"));
+    let count = local_count_unknown.then(|| "the source local count is unknown".to_owned());
+    let mut open: Vec<_> = [constructs, types, count].into_iter().flatten().collect();
+    match open.pop() {
+        None => "no individual construct is marked".to_owned(),
+        Some(only) if open.is_empty() => only,
+        Some(last) => format!("{}, and {last}", open.join(", ")),
     }
 }
 
@@ -791,7 +787,7 @@ impl ResultVerdict {
     }
 }
 
-/// The function's own subjects printed at a width or as a pointer because no declaration types them
+/// The function's own subjects printed at a width or as a pointer because no applied declaration types them
 /// (ROADMAP D884), by formal index and by count.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnprovenTypes {
@@ -961,7 +957,7 @@ impl ProofClauses {
         self.marked
     }
 
-    /// The function's own subjects no declaration types.
+    /// The function's own subjects no applied declaration types.
     pub const fn unproven_types(&self) -> &UnprovenTypes {
         &self.unproven_types
     }
@@ -1032,13 +1028,13 @@ fn count_body_statements(stmts: &[CStmt]) -> usize {
 mod tests {
     use super::*;
 
-    /// The lead clause counts the residuals and names what no declaration states.
+    /// The lead clause counts the residuals and names what no applied declaration states.
     #[test]
     fn the_lead_clause_names_what_is_unproven() {
         let none = UnprovenTypes::default();
         assert_eq!(marked(0, &none, false), "no individual construct is marked");
         assert_eq!(marked(2, &none, false), "2 constructs are marked below");
-        let count = "no declaration states how many locals the source has";
+        let count = "the source local count is unknown";
         assert_eq!(marked(0, &none, true), count);
         let both = format!("1 construct is marked below, and {count}");
         assert_eq!(marked(1, &none, true), both);
@@ -1063,13 +1059,13 @@ mod tests {
         for (types, spelled) in cases {
             assert_eq!(
                 stated(types),
-                format!("no declaration states the {spelled}")
+                format!("no applied declaration states the {spelled}")
             );
         }
         assert_eq!(
             marked(2, &types(true, vec![0, 2], 1, 3), true),
-            "2 constructs are marked below, and no declaration states the types of 3 members, \
-             the result, parameters 0 2 and 1 local, nor how many locals the source has"
+            "2 constructs are marked below, no applied declaration states the types of 3 members, \
+             the result, parameters 0 2 and 1 local, and the source local count is unknown"
         );
     }
     use r2ssa::ValueId;

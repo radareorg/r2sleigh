@@ -25,7 +25,7 @@ CMDS=aa; pdd @ 0x010104e8
 EXPECT=<<EOF
 r2sleigh_result_u64 _start(r2sleigh_unproven_u64 arg0)
 {
-    /* r2dec proof: 2 constructs are marked below, and no declaration states the type of parameter 0; 22 source obligations: 0 rendered, 3 elided, 0 refused, 19 residual; 0 statements rendered; 1 callee prototype supplied by the source; the parameters are a floor: at least 1 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
+    /* r2dec proof: 2 constructs are marked below, and no applied declaration states the type of parameter 0; 22 source obligations: 0 rendered, 3 elided, 0 refused, 19 residual; 0 statements rendered; 1 callee prototype supplied by the source; the parameters are a floor: at least 1 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
     {
         r2sleigh_residual_void(1); /* r2dec gap: CallNotRendered at 0x10104e8:24 covering 1 op (render::values): call to __libc_start_main: an argument has no C spelling */
         r2sleigh_residual_void(2); /* r2dec gap: TransferNotFollowed at 0x10104e8 (render::control) */
@@ -108,7 +108,7 @@ int32_t main(int32_t argc, char** argv)
     r2sleigh_unproven_u64 tmp_lane_101058c_1_0_1;
     _Alignas(16) r2sleigh_unproven_u8 frame[32];
 
-    /* r2dec proof: 1 construct is marked below, and no declaration states the types of 2 locals, nor how many locals the source has; 25 source obligations: 16 rendered, 7 elided, 0 refused, 2 residual; 4 statements rendered; 2 callee prototypes supplied by the source */
+    /* r2dec proof: 1 construct is marked below, no applied declaration states the types of 2 locals, and the source local count is unknown; 25 source obligations: 16 rendered, 7 elided, 0 refused, 2 residual; 4 statements rendered; 2 callee prototypes supplied by the source */
     {
         call_store((double*)(uint64_t)(frame + 8U));
         forward(r2sleigh_float_from_bits_64(r2sleigh_load_u64((void*)(uint64_t)(frame + 8U))), (double*)(uint64_t)(frame + 8U));

@@ -26,7 +26,7 @@ r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r
 {
     r2sleigh_unproven_u64 tmp_1001525_0_2;
 
-    /* r2dec proof: 5 constructs are marked below, and no declaration states the types of parameter 2 and 1 local, nor how many locals the source has; 28 source obligations: 0 rendered, 5 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
+    /* r2dec proof: 5 constructs are marked below, no applied declaration states the types of parameter 2 and 1 local, and the source local count is unknown; 28 source obligations: 0 rendered, 5 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
     {
         tmp_1001525_0_2 = r2sleigh_residual_u64(1);
         r2sleigh_residual_void(2); /* r2dec gap: StoreNotSpelled at 0x1001520:29 covering 1 op (render::values) */
@@ -94,7 +94,7 @@ double floor_at(double x, double lo)
     r2sleigh_unproven_u64 tmp_lane_1001591_3_1_1;
     r2sleigh_unproven_u128 xmm2_5;
 
-    /* r2dec proof: 3 constructs are marked below, and no declaration states the types of 12 locals, nor how many locals the source has; 25 source obligations: 16 rendered, 6 elided, 0 refused, 3 residual; 13 statements rendered; 2 held from entry, read as residuals (XMM0_0, XMM1_0) */
+    /* r2dec proof: 3 constructs are marked below, no applied declaration states the types of 12 locals, and the source local count is unknown; 25 source obligations: 16 rendered, 6 elided, 0 refused, 3 residual; 13 statements rendered; 2 held from entry, read as residuals (XMM0_0, XMM1_0) */
     {
         tmp_lane_1001584_1_0_1 = (uint64_t)((__uint128_t)r2sleigh_residual_u128(1) >> 64U);
         xmmtmp1_qa_2 = (uint64_t)((uint64_t)(uint8_t)(lo <= x) * (uint64_t)-0x1);
@@ -155,7 +155,7 @@ int32_t main(int32_t argc, char** argv)
     r2sleigh_unproven_u64 tmp_10015fd_13_2;
     r2sleigh_unproven_u64 rax_3;
 
-    /* r2dec proof: 1 construct is marked below, and no declaration states the types of 7 locals, nor how many locals the source has; 68 source obligations: 40 rendered, 26 elided, 0 refused, 2 residual; 10 statements rendered; 4 callee prototypes supplied by the source */
+    /* r2dec proof: 1 construct is marked below, no applied declaration states the types of 7 locals, and the source local count is unknown; 68 source obligations: 40 rendered, 26 elided, 0 refused, 2 residual; 10 statements rendered; 4 callee prototypes supplied by the source */
     {
         tmp_lane_10015bb_0_1_1 = (double)(int32_t)argc;
         rax_1 = (uint64_t)(uint32_t)below(tmp_lane_10015bb_0_1_1, r2sleigh_float_from_bits_64((uint64_t)0x4000000000000000U));

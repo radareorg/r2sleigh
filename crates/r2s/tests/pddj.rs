@@ -181,7 +181,7 @@ fn check_origins(label: &str, answer: &Value, code: &str) {
         assert_eq!(variable["origin"].as_str(), expected, "{label}: {variable}");
         unknown |= expected.is_some();
     }
-    let stated = code.matches("how many locals the source has").count();
+    let stated = code.matches("source local count is unknown").count();
     assert_eq!(stated, usize::from(unknown), "{label}: {code}");
     if answer["refused"].is_null() {
         let verdict = &answer["verdict"]["source_local_count_unknown"];

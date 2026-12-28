@@ -696,7 +696,7 @@ pub(crate) fn typedefs_within(ty: &CType, out: &mut std::collections::BTreeSet<S
 }
 
 /// Why a rendering spells the unproven typedef (ROADMAP D884).
-const UNDECLARED: &str = " /* no declaration states the type */";
+const UNDECLARED: &str = " /* no applied declaration states the type */";
 
 /// The prelude's declaration of `ty`, where it is an unproven result's carrier typedef or a hole's.
 pub(crate) fn result_typedef(ty: &CType) -> Option<String> {
@@ -912,7 +912,7 @@ pub(crate) mod tests {
         }
         assert_eq!(
             declared(&r2types::unproven_parameter(128)),
-            "typedef __uint128_t r2sleigh_unproven_u128; /* no declaration states the type */\n"
+            "typedef __uint128_t r2sleigh_unproven_u128; /* no applied declaration states the type */\n"
         );
         for spelled in [
             "r2sleigh_unread_u32",

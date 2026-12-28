@@ -62,7 +62,7 @@ pub struct RenderedFunctionJson {
 pub struct VerdictJson {
     /// The constructs the body marks as residuals.
     marked: usize,
-    /// The function's own subjects printed unproven because no declaration types them (D884).
+    /// The function's own subjects printed unproven because no applied declaration types them (D884).
     #[serde(skip_serializing_if = "Option::is_none")]
     unproven_types: Option<UnprovenTypesJson>,
     arity: ArityJson,

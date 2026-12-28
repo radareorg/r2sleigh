@@ -25,7 +25,7 @@ r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, r
 {
     r2sleigh_unproven_u64 tmp_10014e5_0_2;
 
-    /* r2dec proof: 5 constructs are marked below, and no declaration states the types of parameter 2 and 1 local, nor how many locals the source has; 28 source obligations: 0 rendered, 5 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
+    /* r2dec proof: 5 constructs are marked below, no applied declaration states the types of parameter 2 and 1 local, and the source local count is unknown; 28 source obligations: 0 rendered, 5 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
     {
         tmp_10014e5_0_2 = r2sleigh_residual_u64(1);
         r2sleigh_residual_void(2); /* r2dec gap: StoreNotSpelled at 0x10014e0:29 covering 1 op (render::values) */
@@ -117,7 +117,7 @@ int32_t main(int32_t argc, char** argv)
     r2sleigh_unproven_u64 tmp_100158f_23_2;
     _Alignas(16) r2sleigh_unproven_u8 frame[40];
 
-    /* r2dec proof: 2 constructs are marked below, and no declaration states the types of 7 locals, nor how many locals the source has; 50 source obligations: 29 rendered, 18 elided, 0 refused, 3 residual; 11 statements rendered; 1 held from entry, read as residuals (RAX_0); 2 callee prototypes supplied by the source */
+    /* r2dec proof: 2 constructs are marked below, no applied declaration states the types of 7 locals, and the source local count is unknown; 50 source obligations: 29 rendered, 18 elided, 0 refused, 3 residual; 11 statements rendered; 1 held from entry, read as residuals (RAX_0); 2 callee prototypes supplied by the source */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)r2sleigh_residual_u64(1));
         call_store((double*)(uint64_t)(frame + 16U));

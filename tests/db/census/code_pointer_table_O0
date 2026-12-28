@@ -21,7 +21,7 @@ CMDS=aa; pdd @ 0x1000003c0
 EXPECT=<<EOF
 r2sleigh_result_u64 _table_op_add(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
-    /* r2dec proof: no declaration states the types of parameters 0 1; 7 source obligations: 4 rendered, 3 elided, 0 refused; 1 statements rendered; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: no applied declaration states the types of parameters 0 1; 7 source obligations: 4 rendered, 3 elided, 0 refused; 1 statements rendered; the result is unproven (Written): 1 unproven-return carried */
     {
         return r2sleigh_carrier_u64((uint64_t)((uint64_t)arg0 + (uint64_t)arg1));
     }
@@ -38,7 +38,7 @@ CMDS=aa; pdd @ 0x1000003e0
 EXPECT=<<EOF
 r2sleigh_result_u64 _table_op_xor(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
-    /* r2dec proof: no declaration states the types of parameters 0 1; 6 source obligations: 3 rendered, 3 elided, 0 refused; 1 statements rendered; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: no applied declaration states the types of parameters 0 1; 6 source obligations: 3 rendered, 3 elided, 0 refused; 1 statements rendered; the result is unproven (Written): 1 unproven-return carried */
     {
         return r2sleigh_carrier_u64((uint64_t)((uint64_t)arg0 ^ (uint64_t)arg1));
     }
@@ -55,7 +55,7 @@ CMDS=aa; pdd @ 0x100000400
 EXPECT=<<EOF
 r2sleigh_result_u64 _table_op_mul(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
-    /* r2dec proof: no declaration states the types of parameters 0 1; 6 source obligations: 3 rendered, 3 elided, 0 refused; 1 statements rendered; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: no applied declaration states the types of parameters 0 1; 6 source obligations: 3 rendered, 3 elided, 0 refused; 1 statements rendered; the result is unproven (Written): 1 unproven-return carried */
     {
         return r2sleigh_carrier_u64((uint64_t)((uint64_t)arg0 * (uint64_t)arg1));
     }
@@ -78,7 +78,7 @@ r2sleigh_unproven_u64 _table_dispatch(r2sleigh_unproven_u64 arg0, r2sleigh_unpro
     r2sleigh_unproven_u64 stack_m72_3;
     _Alignas(16) r2sleigh_unproven_u8 frame[64];
 
-    /* r2dec proof: 3 constructs are marked below, and no declaration states the types of the result, parameters 0 1 and 5 locals, nor how many locals the source has; 60 source obligations: 30 rendered, 11 elided, 0 refused, 19 residual; 12 statements rendered; 1 never assigned, read as residuals (X0_2 owed to a call gap); the parameters are a floor: at least 2 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); a call reads the result (assuming ub-free) */
+    /* r2dec proof: 3 constructs are marked below, no applied declaration states the types of the result, parameters 0 1 and 5 locals, and the source local count is unknown; 60 source obligations: 30 rendered, 11 elided, 0 refused, 19 residual; 12 statements rendered; 1 never assigned, read as residuals (X0_2 owed to a call gap); the parameters are a floor: at least 2 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 40U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 32U), (uint64_t)arg1);
@@ -119,7 +119,7 @@ r2sleigh_unproven_u64 _main(void)
 
     r2sleigh_unproven_u64 x0_2;
 
-    /* r2dec proof: no declaration states the types of the result and 1 local, nor how many locals the source has; 20 source obligations: 9 rendered, 11 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a register past them reaches the call to 0x100000420); a call reads the result (assuming ub-free) */
+    /* r2dec proof: no applied declaration states the types of the result and 1 local, and the source local count is unknown; 20 source obligations: 9 rendered, 11 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a register past them reaches the call to 0x100000420); a call reads the result (assuming ub-free) */
     {
         x0_2 = _table_dispatch(3, 5);
         return (uint64_t)x0_2;

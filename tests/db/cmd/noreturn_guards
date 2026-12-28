@@ -17,7 +17,7 @@ r2sleigh_result_u32 checked_sum(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u3
 
     r2sleigh_unproven_u32 tmp_11aa_0_1;
 
-    /* r2dec proof: no declaration states the types of parameters 0 1 2 and 1 local, nor how many locals the source has; 20 source obligations: 13 rendered, 7 elided, 0 refused; 5 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: no applied declaration states the types of parameters 0 1 2 and 1 local, and the source local count is unknown; 20 source obligations: 13 rendered, 7 elided, 0 refused; 5 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried */
     {
         if ((uint8_t)((int32_t)arg1 < (int32_t)0U)) {
             exit(2);
@@ -32,7 +32,7 @@ r2sleigh_result_u32 nested(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u8* arg
 {
     __attribute__((noreturn)) void exit(int32_t);
 
-    /* r2dec proof: no declaration states the types of parameters 0 1 2; 31 source obligations: 21 rendered, 10 elided, 0 refused; 7 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 2 unproven-return carried */
+    /* r2dec proof: no applied declaration states the types of parameters 0 1 2; 31 source obligations: 21 rendered, 10 elided, 0 refused; 7 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 2 unproven-return carried */
     {
         if ((uint8_t)((uint64_t)arg0 == (uint64_t)0U)) {
             r2sleigh_store_u32((void*)(uint64_t)arg2, (uint32_t)3U);
@@ -64,7 +64,7 @@ r2sleigh_result_u32 checked_sum(r2sleigh_unproven_u8* arg0, r2sleigh_unproven_u3
 
     r2sleigh_unproven_u32 tmp_7a8_8_1;
 
-    /* r2dec proof: no declaration states the types of parameters 0 1 2 and 1 local, nor how many locals the source has; 15 source obligations: 15 rendered, 0 elided, 0 refused; 5 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: no applied declaration states the types of parameters 0 1 2 and 1 local, and the source local count is unknown; 15 source obligations: 15 rendered, 0 elided, 0 refused; 5 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried */
     {
         if ((uint8_t)((uint32_t)((uint32_t)((uint32_t)arg1 >> (uint32_t)31U) & (uint32_t)1U) != (uint32_t)0U)) {
             exit(2);
@@ -81,7 +81,7 @@ r2sleigh_result_u32 first_or_die(r2sleigh_unproven_u8* arg0)
 
     r2sleigh_unproven_u32 tmp_7c8_8_1;
 
-    /* r2dec proof: no declaration states the types of parameter 0 and 1 local, nor how many locals the source has; 9 source obligations: 9 rendered, 0 elided, 0 refused; 4 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: no applied declaration states the types of parameter 0 and 1 local, and the source local count is unknown; 9 source obligations: 9 rendered, 0 elided, 0 refused; 4 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried */
     {
         if ((uint8_t)((uint64_t)arg0 == (uint64_t)0U)) {
             abort();
@@ -95,7 +95,7 @@ r2sleigh_result_u64 nested(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u8* arg
 {
     __attribute__((noreturn)) void exit(int32_t);
 
-    /* r2dec proof: no declaration states the types of parameters 0 1 2; 19 source obligations: 19 rendered, 0 elided, 0 refused; 7 statements rendered; 1 callee prototype supplied by the source; the result's second register is open: no call read decides it; the result is unproven (Written): 2 unproven-return carried */
+    /* r2dec proof: no applied declaration states the types of parameters 0 1 2; 19 source obligations: 19 rendered, 0 elided, 0 refused; 7 statements rendered; 1 callee prototype supplied by the source; the result's second register is open: no call read decides it; the result is unproven (Written): 2 unproven-return carried */
     {
         if ((uint8_t)((uint64_t)arg0 == (uint64_t)0U)) {
             r2sleigh_store_u32((void*)(uint64_t)arg2, (uint32_t)3U);

@@ -13,7 +13,7 @@ r2sleigh_unproven_u32 gate_one(r2sleigh_unproven_u32 arg0)
 {
     r2sleigh_unproven_u64 rax_3;
 
-    /* r2dec proof: no declaration states the types of the result, parameter 0 and 1 local, nor how many locals the source has; 18 source obligations: 11 rendered, 7 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no applied declaration states the types of the result, parameter 0 and 1 local, and the source local count is unknown; 18 source obligations: 11 rendered, 7 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         if ((uint8_t)((uint32_t)arg0 != (uint32_t)0xbeefU)) {
             rax_3 = 0;
@@ -32,7 +32,7 @@ r2sleigh_unproven_u64 inverted_guard(r2sleigh_unproven_u32 arg0)
 
     r2sleigh_unproven_u64 rax_5;
 
-    /* r2dec proof: no declaration states the types of the result, parameter 0 and 1 local, nor how many locals the source has; 21 source obligations: 14 rendered, 7 elided, 0 refused; 7 statements rendered; 2 data object types refused; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no applied declaration states the types of the result, parameter 0 and 1 local, and the source local count is unknown; 21 source obligations: 14 rendered, 7 elided, 0 refused; 7 statements rendered; 2 data object types refused; a call reads the result (assuming ub-free) */
     {
         if ((uint8_t)((int32_t)arg0 <= (int32_t)9U)) {
             rax_5 = (uint64_t)0xffffffffU;
@@ -63,7 +63,7 @@ int32_t classify(int32_t x)
 {
     r2sleigh_unproven_u64 rax_14;
 
-    /* r2dec proof: no declaration states the type of 1 local, nor how many locals the source has; 38 source obligations: 22 rendered, 16 elided, 0 refused; 18 statements rendered */
+    /* r2dec proof: no applied declaration states the type of 1 local, and the source local count is unknown; 38 source obligations: 22 rendered, 16 elided, 0 refused; 18 statements rendered */
     {
         if ((uint8_t)((uint32_t)7U < (uint32_t)x)) {
         } else {
@@ -140,7 +140,7 @@ r2sleigh_unproven_u32 find_then_choose(r2sleigh_unproven_u64 arg0, r2sleigh_unpr
     r2sleigh_unproven_u8 tmp_40105e_0_1;
     r2sleigh_unproven_u32 tmp_lane_40105e_1_0_1;
 
-    /* r2dec proof: no declaration states the types of the result, parameters 0 1 2 and 3 locals, nor how many locals the source has; 44 source obligations: 34 rendered, 10 elided, 0 refused; 16 statements rendered; 1 data object type refused; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no applied declaration states the types of the result, parameters 0 1 2 and 3 locals, and the source local count is unknown; 44 source obligations: 34 rendered, 10 elided, 0 refused; 16 statements rendered; 1 data object type refused; a call reads the result (assuming ub-free) */
     {
         rdi_1 = arg0;
         for (; ; ) {
@@ -183,7 +183,7 @@ r2sleigh_unproven_u32 skip_then_find(r2sleigh_unproven_u64 arg0, r2sleigh_unprov
     r2sleigh_unproven_u8 tmp_4010d0_8_1;
     r2sleigh_unproven_u32 tmp_lane_4010b0_6_0_1;
 
-    /* r2dec proof: no declaration states the types of the result, parameters 0 1 2 and 8 locals, nor how many locals the source has; 78 source obligations: 68 rendered, 10 elided, 0 refused; 25 statements rendered; 1 data object type refused; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no applied declaration states the types of the result, parameters 0 1 2 and 8 locals, and the source local count is unknown; 78 source obligations: 68 rendered, 10 elided, 0 refused; 25 statements rendered; 1 data object type refused; a call reads the result (assuming ub-free) */
     {
         rcx_2 = 0;
         rdi_1 = arg0;

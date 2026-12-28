@@ -151,7 +151,7 @@ fn the_proof_line_names_each_unproven_parameter() {
             let noun = ["parameters", "parameter"][usize::from(formals.len() == 1)];
             let expected = format!("{noun} {}", formals.join(" "));
             assert!(lead.contains(&expected), "{build}{declared}: {lead}");
-            assert!(lead.contains("no declaration states"), "{lead}");
+            assert!(lead.contains("no applied declaration states"), "{lead}");
         }
     }
 }
@@ -174,5 +174,29 @@ fn a_declaration_prints_its_sign_and_its_pointee() {
             let body = members.split('}').next().unwrap_or_default();
             assert!(body.contains(member), "{build}: no `{member}` in {body}");
         }
+    }
+}
+
+/// DWARF declares `total` and `i` here and `n` of `make`: r2s says its rendering applied no
+/// declaration, never that none exists.
+#[test]
+fn a_declaration_the_body_does_not_apply_is_not_called_absent() {
+    let cases = [
+        ("two_units_O0g", "0x117c", " total @ "),
+        (
+            "member_call_gcc_x64_O2g",
+            "sym.make",
+            "r2sleigh_unproven_u32 arg1)",
+        ),
+    ];
+    for (fixture, function, shown) in cases {
+        let text = run(fixture, &format!("s {function};afv;pdd"));
+        assert!(text.contains(shown), "{fixture}: {text}");
+        let lead = (text.lines())
+            .find_map(|line| line.split_once("r2dec proof: "))
+            .and_then(|(_, clauses)| clauses.split(';').next())
+            .expect("a proof line");
+        assert!(lead.contains("no applied declaration states"), "{lead}");
+        assert!(!text.contains("no declaration"), "{fixture}: {text}");
     }
 }

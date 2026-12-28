@@ -32,6 +32,8 @@ or a record of equal standing (a cited library row for the library function itse
 Open decision: a float is the one type a machine class still prints. C has no spelling for "a value in a float register of
 unknown type", and an integer carrier there would move the value to an integer register at every call. It is a
 class and not a sign. 103 of 21,804 graded parameters in the measurement below print `double` wrongly.
+With slice 1, 104 of 75,337 on all 192 stripped cells do, none newly: sqlite's `ctimestampFunc` (external) parameter 1
+is an `int32_t`.
 
 ## Why no operation proves a type
 
@@ -82,7 +84,17 @@ On the debug builds 0 facts are newly silent and no class's correct total falls.
 two cells: sdb `json_get` (external) parameter 1 (x86-64 O2 and O3). r2s recovers 3 parameters where DWARF declares 2,
 so the declaration is not applied, and the `const char*` it printed came from a callee's slot.
 
-A binary with debug information keeps its declared types.
+A binary with debug information keeps every declared type r2s applies. Where r2s does not apply a function's own
+DWARF, slice 1 removes the guess that stood in for it. In up to 300 functions of each of 22 debug binaries, 27 headers
+changed a definite type, and 4 of those only gained a `const`. `make` of `member_call_gcc_x64_O2g` declares `int n`
+and went from `int32_t` to `r2sleigh_unproven_u32`; sdb O2 `rangstr_new` (external) lost `const char*`. The missing
+application is older than slice 1: in the cases opened, the base printed `argN` names there too.
+
+Of the 26,832, 130 (126 members, 4 parameters, in 17 cell-and-class entries) are gains over the committed DWARF
+baseline that it never recorded, so recording slice 1's fall there takes 26,702.
+
+A stripped program still prints `extern char name[]` for a data symbol whose type nothing states, such as `sink` in
+`loop_exits_gcc_x64_O2`. That `char` is a claim this rule does not yet cover.
 
 ## Owner
 
@@ -100,9 +112,11 @@ the same rule on every subject r2s prints for the fixtures, stripped and with th
 
 ## What the text says of an unproven type
 
-- The proof line's first clause names what no declaration states: "no declaration states the types of parameters 0 1
-  and 3 locals, nor how many locals the source has". The count of locals is D886's ([DWARF truth](adr-dwarf-truth.md),
-  "A local's origin"). `pddj` carries the types as `verdict.unproven_types`.
+- The proof line's first clause names what no applied declaration states: "no applied declaration states the types of
+  parameters 0 1 and 3 locals, and the source local count is unknown". It says "applied" because DWARF may declare a
+  variable r2s did not match to the rendering, as in sdb's `Aindexof` (external) and `json_get` (external). The count
+  of locals is D886's ([DWARF truth](adr-dwarf-truth.md), "A local's origin"). `pddj` carries the types as
+  `verdict.unproven_types`.
 - `verdict.marked` stays the count of residuals, which trap; an unproven type does not.
 - Each unproven typedef in the prelude carries the reason as its comment.
 - A result spelled `r2sleigh_result_uN` is not in the clause: the line's own result clause names its cause.
