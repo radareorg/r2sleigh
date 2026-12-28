@@ -792,7 +792,6 @@ crates/r2types/src/callee.rs ResolvedCalleeIdentity 1
 crates/r2types/src/callee.rs ResolvedCalleeTarget 1
 crates/r2types/src/callee.rs arg_policy 1
 crates/r2types/src/callee.rs from_context 1
-crates/r2types/src/callee.rs from_name 1
 crates/r2types/src/callee.rs has_known_signature 1
 crates/r2types/src/callee.rs identity_for_direct_addr 1
 crates/r2types/src/callee.rs imported_or_modeled 1

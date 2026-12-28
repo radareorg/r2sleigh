@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{RenderInput, calls};
+use super::{RenderInput, calls, globals::c_identifier_for_data_symbol};
 use r2ssa::AggregateName;
 
 use crate::ast::{CAggregateDef, CFunction, CType};
@@ -35,11 +35,10 @@ impl Tags {
     pub(super) fn of(input: &RenderInput<'_>) -> Self {
         let callees = input.callee_type_graphs().collect::<Vec<_>>();
         let (graph, inferred) = (input.type_graph(), &input.records().definitions);
-        let ordinary = (input.name().into_iter())
-            .chain(input.function_names().values().map(String::as_str))
-            .chain(input.data_symbols().values().map(String::as_str))
-            .map(str::to_owned)
-            .collect();
+        let own = super::rendered_name_of(input.name(), input.function().cfg().entered_at());
+        let resolution = input.callee_resolution();
+        let named = resolution.map(|resolution| resolution.by_key.values());
+        let ordinary = ordinary_names(own, named, input.data_symbols().values());
         Self::of_parts(graph, inferred, &callees, ordinary, input.ptr_bits())
     }
 
@@ -350,6 +349,18 @@ fn unit_kinds<'g>(
         }
     }
     kinds
+}
+
+/// The names the unit's functions and objects take, as each prints: `tab.0` is `tab_0`.
+fn ordinary_names<'n>(
+    own: String,
+    callees: Option<impl Iterator<Item = &'n r2types::CalleeIdentity>>,
+    objects: impl Iterator<Item = &'n String>,
+) -> BTreeSet<String> {
+    std::iter::once(own)
+        .chain((callees.into_iter().flatten()).filter_map(calls::printed_name))
+        .chain(objects.map(|symbol| c_identifier_for_data_symbol(symbol)))
+        .collect()
 }
 
 /// Whether the unit can declare `name`: an identifier, and for a typedef one that no header, no
@@ -712,6 +723,16 @@ mod tests {
         for name in ["taken", "while", "uint32_t"] {
             assert!(tag(name) && !typedef(name), "{name:?}");
         }
+    }
+
+    /// A name is taken as it prints, whatever the binary's spelling of it.
+    #[test]
+    fn a_function_or_an_object_takes_the_name_it_prints() {
+        let callees = ["pick.isra.0", "sym.imp.item"].map(r2types::CalleeIdentity::from_name);
+        let objects = ["tab.0".to_owned(), "obj.tally".to_owned()];
+        let taken = super::ordinary_names("f".to_owned(), Some(callees.iter()), objects.iter());
+        let taken = taken.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(taken, ["f", "item", "pick_isra_0", "tab_0", "tally"]);
     }
 
     /// A typedef name one of the unit's functions or objects takes is not declared, so no pointer

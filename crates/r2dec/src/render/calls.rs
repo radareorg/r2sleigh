@@ -708,8 +708,13 @@ fn named(
         }
         _ => return None,
     };
+    Some((printed_name(identity)?, kind))
+}
+
+/// The C name `identity` prints by, where anything names it.
+pub(super) fn printed_name(identity: &r2types::CalleeIdentity) -> Option<String> {
     let name = (identity.display_name.as_ref()).or(identity.raw_name.as_ref())?;
-    Some((crate::ast::c_identifier(name.text()), kind))
+    Some(crate::ast::c_identifier(name.text()))
 }
 
 /// Who the call at `inst` reaches: the callee r2types names, or the value an indirect call's

@@ -57,9 +57,9 @@ C keeps tags and typedef names in two name spaces (C17 6.2.3). `typedef struct {
 - **Not laid out.** C cannot declare a typedef incomplete without a tag, so r2s prints
   `typedef struct r2sleigh_incomplete_ctx ctx;`. The prefix says the tag is r2s's.
 - **Taken names.** Functions, objects, parameters and locals share the typedefs' name space. Where a function or an
-  object the rendering names has the typedef's name, the pointee is marked `r2sleigh_unproven_u8*` in a header, a
-  member and a result, and a call whose prototype needs the name is refused. A parameter or a local that hides it from
-  a type in its scope is renamed (`ctx* ctx_`).
+  object the rendering names prints as the typedef's name (a static local `tab.0` prints as `tab_0`), the pointee is
+  marked `r2sleigh_unproven_u8*` in a header, a member and a result, and a call whose prototype needs the name is
+  refused. A parameter or a local that hides it from a type in its scope is renamed (`ctx* ctx_`).
 - **Enums.** An enum still prints as its integer, so its name reaches no output.
 - **C++.** A class has a tag. A derived class is refused, since the model has no base class: its pointer is `void*`.
   Its tag alone would not do: `Boxed<int>` is no C identifier, and a tag does not say its namespace.

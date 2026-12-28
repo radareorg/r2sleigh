@@ -211,6 +211,25 @@ fn a_typedef_whose_name_a_function_or_an_object_takes_is_not_declared() {
     states(fixture, "taken_member", header, &[shelf], never);
 }
 
+/// A static local `tab.0` and a clone `pick.isra.0` print as `tab_0` and `pick_isra_0`, so each
+/// takes the typedef of that name.
+#[test]
+fn a_typedef_named_as_a_dotted_symbol_prints_is_not_declared() {
+    let (local, clone) = ("typedef_dotted_gcc_x64_O0g", "typedef_dotted_gcc_x64_O2g");
+    let header = "int32_t by_static(r2sleigh_unproven_u8* p, int32_t n)";
+    let never = &["typedef struct", "tab_0*"];
+    states(local, "by_static", header, &[], never);
+    let text = decompiled(local, "by_static");
+    assert!(text.contains("extern int32_t tab_0[4];"), "{text}");
+    let header = "int32_t by_clone(picked* p, r2sleigh_unproven_u8* q, int32_t n)";
+    let picked = "typedef struct {\n    int32_t a;\n    int32_t b;\n    int64_t c;\n} picked;\n";
+    let never = &["} pick_isra_0;", "pick_isra_0*"];
+    states(clone, "by_clone", header, &[picked], never);
+    let text = decompiled(clone, "by_clone");
+    let callee = " pick_isra_0(r2sleigh_unproven_u8*, ";
+    assert!(text.contains(callee), "{text}");
+}
+
 /// Clang names one record by three typedefs, the first a pointer's: the first that names the
 /// record itself is its name, however a function reaches it. `<stdint.h>`'s names are taken.
 #[test]
