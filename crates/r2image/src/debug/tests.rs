@@ -19,8 +19,8 @@ const NOCALL: &[u8] = include_bytes!("../../tests/data/dwarf_nocall.elf");
 /// `tests/data/dwarf_ms_abi.c`; see its header.
 const MS_ABI: &[u8] = include_bytes!("../../tests/data/dwarf_ms_abi.elf");
 
-/// `tests/fixtures/src/typedef_names.c` at GCC 13.3.0 `-O0 -g`.
-const NAMES: &[u8] = include_bytes!("../../../../tests/fixtures/typedef_names_gcc_x64_O0g");
+/// `tests/fixtures/src/typedef_order.c` at clang `-O0 -g`, which states a function before its types.
+const ORDER: &[u8] = include_bytes!("../../../../tests/fixtures/typedef_order_clang_x64_O0g");
 
 fn declarations(bytes: &[u8]) -> Declarations {
     read(&object::File::parse(bytes).expect("the fixture parses"))
@@ -376,20 +376,20 @@ fn a_function_scope_static_and_a_two_dimensional_array_are_objects() {
     );
 }
 
-/// `typedef struct { ... } both, *both_pointer`: a `both_pointer` parameter reaches the record past
-/// `both`'s own entry, and the record is `both` all the same.
+/// `by_order`, the unit's first entry, reaches the record through `ordered_pointer` alone; the
+/// record is `ordered_again`, whose own entry only the scan has read by then.
 #[test]
 fn a_record_reached_before_its_typedef_is_read_is_named_by_it() {
-    let found = declarations(NAMES);
+    let found = declarations(ORDER);
     let graph = found.graph();
-    let (pointer, _) = graph.peel(only(&found, "by_both").parameters[0].ty);
+    let (pointer, _) = graph.peel(only(&found, "by_order").parameters[0].ty);
     let Some(Type::Pointer { target }) = graph.get(pointer) else {
-        panic!("`both_pointer` is a pointer");
+        panic!("`ordered_pointer` is a pointer");
     };
     let Some(Type::Record(record)) = graph.get(graph.peel(*target).0) else {
         panic!("it points at a record");
     };
-    let name = AggregateName::Typedef("both".to_owned());
+    let name = AggregateName::Typedef("ordered_again".to_owned());
     assert_eq!(record.name, Some(name));
 }
 

@@ -454,8 +454,9 @@ def native(args):
               "reload, patch, target switch, relocations, click targets, rebases and radare2's views")
         record = {}
         if sys.platform == "linux":
+            # Huge pages round this one process's resident set up by megabytes (ruling 2026-12-28).
             record.update(check_files(lambda flags, commands, target: r2_run(
-                args.r2, flags, load + commands, target,
+                args.r2, flags, load + commands, target, MIMALLOC_ALLOW_THP="0",
             )))
         if args.large:
             assert sys.platform == "linux", "--large reads radare2's /proc"

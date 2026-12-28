@@ -59,6 +59,11 @@ Invariants
    collect: a pass reopening the seven files then grows about 150 kB, 60 kB of it radare2's own
    with no request answered. Of the gate's remaining 3 MB, most is one file against another (the
    first pass's last file against the largest), not growth.
+   The gate's process runs with `MIMALLOC_ALLOW_THP=0` (ruling 2026-12-28). mimalloc asks for
+   2 MiB pages on its arena, so on CI's runners a change of placement raised `rv_O0g` by 3988 to
+   4588 kB once, on pass 3, and by nothing after; without them the largest growth of any file was
+   1020 kB in 12 runs. The limit and the rule stand. The gate no longer sees growth that huge pages
+   alone cause.
 
 Placement
 ---------

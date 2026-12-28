@@ -389,6 +389,7 @@ Rulings in force
 
 | Date | Ruling | Rows |
 |------|--------|------|
+| 2026-12-28 | The plugin's reopen gate measures with huge pages off (`MIMALLOC_ALLOW_THP=0` in that check's own process); its limit, its per-file rule and its self-test stand | D754 |
 | 2026-12-20 | Round 20's typed rows past D779's S3 (S4 to S6, D700, D156, D713, **T**, D261, D263, D83, D70, D71, D703, D728) move to round 21, their exit-gate clauses with them | D779 |
 | 2026-12-18 | The radare2 plugin's reopen gate is per file: each file's VmRSS on a reopen pass is compared with its own one pass earlier, under 4096 kB; the first pass is no baseline | D754 |
 | 2026-12-17 | Correctness first, no rewrite: round 20 opens with the honesty block (D797 to D802) before its remaining items; a call to a callee of unknown return renders the call, then a visible "may not return" marker, and the code after it stays; an assumed frame access carries its own marker, which r2ssa states and r2dec spells; a source-gold silent wrong that is the grader's fault goes to a judged list with its disassembly reason, counted apart; round 21 adds reasoning (D803 to D806), round 22 one bounded iteration seam (D807); the persistent cache and orbit lift move to round 24; rounds 20, 21 and 22 continue on autopilot | D797 to D807 |
