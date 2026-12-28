@@ -515,5 +515,5 @@ Verdicts on hashes.c at gcc 13.3 -O0, 13 silent errors:
 
 `tests/dwarf_truth/test_dwarf_truth.py` tests the shape counter, the reading of r2s's struct layouts and slot names,
 the names a record is read under, the verdicts, which doubt marks which fact, which switches a table proves, the members of an unreported struct local, the spurious-global claim and
-the per-fact ratchet without a compiler or r2s; the quality gate runs it. The harness changes no r2s
+the per-fact ratchet, with `cc` and `readelf` alone and no r2s; the quality gate runs it. The harness changes no r2s
 behaviour.

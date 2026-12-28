@@ -1,6 +1,6 @@
 """The DWARF-truth harness's own tests: the pinned fetch, the shape counter, r2s's struct layouts, slot names, the ratchet.
 
-They run no compiler and no r2s (doc/adr-dwarf-truth.md, "Validation").
+They run no r2s, and `cc` and `readelf` for the DWARF they grade by (doc/adr-dwarf-truth.md, "Validation").
 """
 
 from __future__ import annotations
