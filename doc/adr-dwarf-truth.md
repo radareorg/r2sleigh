@@ -266,6 +266,13 @@ since DWARF's array of structs is read whole. A recovered record is always a tag
 `recovered_verdict` reads `struct fcn_...` alone. The verdict on the type itself does not change: `T*` and `struct T*`
 differ, and `size_align` sizes a typedef only where the C gives it a readable struct.
 
+Three gaps stand, none of them new, and none grades a wrong member under a typedef that it would not under a tag:
+
+- A typedef's name says neither `struct` nor `union`, so a struct printed as `typedef union {...} T;` grades `T*`
+  correct and every member missing. A tag's keyword makes the parameter silently wrong.
+- A union member printed as an integer of its size grades correct, and a wrong member named `_pad...` grades missing.
+- A source record named as a `<stddef.h>` type (`size_t`) is read as that integer: its parameter grades silently wrong.
+
 The same answers under both harnesses (192 debug cells; correct, marked, silently wrong, missing over all classes):
 
 | Engine | Before D889 | After |
