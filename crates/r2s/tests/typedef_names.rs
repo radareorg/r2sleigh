@@ -141,18 +141,52 @@ fn a_parameter_does_not_hide_a_typedef_its_scope_names() {
     each_build("by_hidden", header, &[], &[]);
 }
 
-/// A C++ class has a tag, a derived one too; `typedef struct { ... } Plain` has none.
+/// A C++ class has a tag; `typedef struct { ... } Plain` has none.
 #[test]
 fn a_class_is_its_tag_and_an_untagged_record_its_typedef() {
     let fixture = "typedef_classes_gcc_x64_O0g";
     let shape = "struct Shape {\n    int32_t width;\n    int64_t height;\n};\n";
     let header = "int64_t by_class_alias(struct Shape* p)";
     states(fixture, "by_class_alias", header, &[shape], &[]);
-    let header = "int64_t by_derived(struct Square* p)";
-    states(fixture, "by_derived", header, &["struct Square;\n"], &[]);
     let plain = "typedef struct {\n    int32_t first;\n    int64_t second;\n} Plain;\n";
     let header = "int64_t by_plain(Plain* p)";
     states(fixture, "by_plain", header, &[plain], &["struct Plain"]);
+}
+
+/// A base class is layout r2s does not state, so a derived class prints no name. Its tag can be no
+/// identifier (`Boxed<int>`), or another namespace's (`one::Twin`, `two::Twin`).
+#[test]
+fn a_derived_class_costs_no_other_declared_type() {
+    let fixture = "typedef_classes_gcc_x64_O0g";
+    let header = "int64_t by_derived(void* p)";
+    states(fixture, "by_derived", header, &[], &["Square"]);
+    let plain = "typedef struct {\n    int32_t first;\n    int64_t second;\n} Plain;\n";
+    let header = "int64_t by_template(void* p, Plain* q, uint8_t c)";
+    states(fixture, "by_template", header, &[plain], &[]);
+    let twin = "struct Twin {\n    int32_t only;\n    int64_t other;\n};\n";
+    let header = "int32_t by_twins(void* p, struct Twin* q)";
+    states(fixture, "by_twins", header, &[twin], &["struct Twin* p"]);
+    let header = "int32_t by_twin_call(void* p, struct Twin* q)";
+    let never = &["CallNotRendered"];
+    states(fixture, "by_twin_call", header, &[twin], never);
+    let text = decompiled(fixture, "by_twin_call");
+    assert!(text.contains("by_twin(p)"), "{text}");
+}
+
+/// The new name hides nothing: `pin_` is a typedef, `cog_` a function and `rod_` an object.
+#[test]
+fn a_renamed_parameter_hides_no_other_name() {
+    let fixture = "typedef_hidden_gcc_x64_O2g";
+    let header = "int32_t by_typedef(pin* pin__, pin_* q)";
+    states(fixture, "by_typedef", header, &[], &[]);
+    let header = "int32_t by_both(pin* pin___, pin_* pin__)";
+    states(fixture, "by_both", header, &[], &[]);
+    let header = "int32_t by_function(cog* cog__)";
+    states(fixture, "by_function", header, &[], &[]);
+    let header = "int32_t by_object(rod* rod__)";
+    states(fixture, "by_object", header, &[], &[]);
+    let header = "int32_t wag_(wag* wag__)";
+    states(fixture, "wag_", header, &[], &[]);
 }
 
 /// Another unit's function `item` and object `tally` take the typedefs' names where a rendering

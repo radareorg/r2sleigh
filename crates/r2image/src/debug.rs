@@ -624,12 +624,9 @@ impl Reader<'_, '_, '_> {
                         members.push(member);
                     }
                 }
-                // A base class is layout the model does not state; the tag still names the class.
+                // A base class is layout the model does not state.
                 gimli::DW_TAG_inheritance => {
-                    return match tag {
-                        Some(tag) => Type::Opaque { keyword, tag },
-                        None => refused("an untagged record with a base class"),
-                    };
+                    return refused("a record with a base class");
                 }
                 _ => {}
             }

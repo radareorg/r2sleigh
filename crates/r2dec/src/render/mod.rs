@@ -318,9 +318,17 @@ fn unhide_typedefs(c: &CFunction) {
         }
         note(&param.ty, &mut spelled);
     }
+    // The new name hides nothing either: no typedef, function or object the rendering names.
+    let mut taken = spelled;
+    taken.insert(c.name.clone());
+    taken.extend(c.externs.iter().map(|decl| decl.name.clone()));
+    taken.extend(c.extern_objects.iter().map(|object| object.name.clone()));
     for id in hiding {
-        let name = symbols.name(id).to_owned();
-        symbols.rename(id, format!("{name}_"));
+        let mut name = format!("{}_", symbols.name(id));
+        while taken.contains(&name) || symbols.by_name(&name).is_some() {
+            name.push('_');
+        }
+        symbols.rename(id, name);
     }
 }
 

@@ -61,7 +61,8 @@ C keeps tags and typedef names in two name spaces (C17 6.2.3). `typedef struct {
   member and a result, and a call whose prototype needs the name is refused. A parameter or a local that hides it from
   a type in its scope is renamed (`ctx* ctx_`).
 - **Enums.** An enum still prints as its integer, so its name reaches no output.
-- **C++.** A class has a tag. A derived class is not laid out, since the model has no base class, and keeps its tag.
+- **C++.** A class has a tag. A derived class is refused, since the model has no base class: its pointer is `void*`.
+  Its tag alone would not do: `Boxed<int>` is no C identifier, and a tag does not say its namespace.
 
 ## Why no operation proves a type
 
