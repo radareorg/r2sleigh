@@ -47,7 +47,8 @@ pub enum Type {
         ret: TypeId,
         variadic: bool,
     },
-    UnknownAlias(String),
+    /// A tag or an unresolved name, equal only to itself.
+    Nominal(crate::CTypeLike),
 }
 
 #[derive(Debug, Clone)]
@@ -114,8 +115,8 @@ impl TypeArena {
         self.intern(Type::Array { elem, len, stride })
     }
 
-    pub fn unknown_alias(&mut self, name: impl Into<String>) -> TypeId {
-        self.intern(Type::UnknownAlias(name.into()))
+    pub(crate) fn nominal(&mut self, named: crate::CTypeLike) -> TypeId {
+        self.intern(Type::Nominal(named))
     }
 
     pub fn struct_named(&mut self, name: impl Into<String>) -> TypeId {

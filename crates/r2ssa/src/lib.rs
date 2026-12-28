@@ -205,7 +205,8 @@ pub use r2sleigh_lift::{
     TrustedLiftedFunction,
 };
 pub use r2source::{
-    CallRegisterEffect, ConventionId, ConventionModel, Conventions, OwnedFunctionSnapshot,
+    AggregateName, CallRegisterEffect, ConventionId, ConventionModel, Conventions,
+    OwnedFunctionSnapshot,
 };
 pub use semantic::{
     BlockAssumption, ByDirection, CallArgumentCertificate, CallArgumentLocation,

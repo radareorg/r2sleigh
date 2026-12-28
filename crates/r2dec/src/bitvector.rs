@@ -61,7 +61,7 @@ pub(crate) fn carrier_definition(width_bits: u32) -> Option<CAggregateDef> {
         .filter(|bytes| *bytes > 0)?;
     Some(CAggregateDef {
         is_union: false,
-        name: carrier_tag(width_bits),
+        name: r2ssa::AggregateName::Tag(carrier_tag(width_bits)),
         members: vec![(
             CType::Array(Box::new(CType::uint(8)), Some(bytes)),
             "bytes".to_string(),

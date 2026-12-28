@@ -5,17 +5,24 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{RenderInput, calls};
+use r2ssa::AggregateName;
+
 use crate::ast::{CAggregateDef, CFunction, CType};
+
+/// Each record the unit defines: whether it is a union, and its members as spelled.
+type Defined = BTreeMap<AggregateName, (bool, Vec<(CType, String)>)>;
 
 /// The tags one function's declared types let the unit define, with each one's members as spelled.
 pub(super) struct Tags {
     /// Each definable tag as r2types states it, which a callee's own graph must state alike.
-    stated: BTreeMap<String, r2types::AggregateDefinition>,
-    defined: BTreeMap<String, (bool, Vec<(CType, String)>)>,
+    stated: BTreeMap<AggregateName, r2types::AggregateDefinition>,
+    defined: Defined,
     /// Each tag the declared graph states, laid out or not, as a union or not: a pointer may name it.
-    declarable: BTreeMap<String, bool>,
+    declarable: BTreeMap<AggregateName, bool>,
     /// Each tag any graph of the unit states, as a union or not; `None` where two disagree.
-    kinds: BTreeMap<String, Option<bool>>,
+    kinds: BTreeMap<AggregateName, Option<bool>>,
+    /// The names the unit's functions and objects take, which no typedef may (C17 6.2.3).
+    ordinary: BTreeSet<String>,
     /// The tags a pointer asked for whose kinds disagree, so it was spelled at its class.
     refused: RefCell<BTreeSet<String>>,
     /// The pointer width a callee graph's layouts are read at.
@@ -28,12 +35,17 @@ impl Tags {
     pub(super) fn of(input: &RenderInput<'_>) -> Self {
         let callees = input.callee_type_graphs().collect::<Vec<_>>();
         let (graph, inferred) = (input.type_graph(), &input.records().definitions);
-        Self::of_parts(graph, inferred, &callees, input.ptr_bits())
+        let ordinary = (input.name().into_iter())
+            .chain(input.function_names().values().map(String::as_str))
+            .chain(input.data_symbols().values().map(String::as_str))
+            .map(str::to_owned)
+            .collect();
+        Self::of_parts(graph, inferred, &callees, (ordinary, input.ptr_bits()))
     }
 
     #[cfg(test)]
     fn of_graph(graph: Option<&r2ssa::SourceTypeGraph>) -> Self {
-        Self::of_parts(graph, &BTreeMap::new(), &[], 64)
+        Self::of_parts(graph, &BTreeMap::new(), &[], (BTreeSet::new(), 64))
     }
 
     /// The greatest set of laid-out aggregates whose members name only tags in the set or, behind a
@@ -42,16 +54,16 @@ impl Tags {
         graph: Option<&r2ssa::SourceTypeGraph>,
         inferred: &BTreeMap<String, r2types::AggregateDefinition>,
         callees: &[&r2ssa::SourceTypeGraph],
-        ptr_bits: u32,
+        (ordinary, ptr_bits): (BTreeSet<String>, u32),
     ) -> Self {
         let declared = (graph.iter())
             .flat_map(|graph| r2types::AggregateDefinitions::of(graph, ptr_bits).into_iter());
         // A declared tag of the same name wins: it comes last.
         let stated = (inferred.iter())
-            .map(|(name, definition)| (name.clone(), definition.clone()))
+            .map(|(tag, definition)| (AggregateName::Tag(tag.clone()), definition.clone()))
             .chain(declared)
             .collect::<BTreeMap<_, _>>();
-        let laid = (stated.iter()).map(|(name, definition)| (name.as_str(), definition.is_union));
+        let laid = (stated.iter()).map(|(name, definition)| (name, definition.is_union));
         let kinds = unit_kinds(
             (graph.iter().chain(callees))
                 .flat_map(|graph| stated_tags(graph))
@@ -62,14 +74,17 @@ impl Tags {
             .iter()
             .chain(callees)
             .flat_map(|graph| stated_tags(graph)))
-        .filter(|(name, is_union)| kinds.get(*name) == Some(&Some(*is_union)))
-        .map(|(name, is_union)| (name.to_owned(), is_union))
+        .filter(|(name, is_union)| {
+            spells(name, &ordinary) && kinds.get(*name) == Some(&Some(*is_union))
+        })
+        .map(|(name, is_union)| (name.clone(), is_union))
         .collect::<BTreeMap<_, _>>();
         let mut candidates = (stated.iter())
+            .filter(|(name, _)| spells(name, &ordinary))
             .map(|(name, definition)| (name.clone(), definition.is_union))
             .collect::<BTreeMap<_, _>>();
         loop {
-            let defined = (stated.iter())
+            let mut defined = (stated.iter())
                 .filter(|(name, _)| candidates.contains_key(*name))
                 .filter_map(|(name, definition)| {
                     let spelled = (&candidates, &declarable);
@@ -77,6 +92,7 @@ impl Tags {
                     Some((name.clone(), (definition.is_union, members)))
                 })
                 .collect::<BTreeMap<_, _>>();
+            keep_orderable(&mut defined);
             if defined.len() == candidates.len() {
                 trace_undefined(&stated, &defined);
                 return Self {
@@ -84,6 +100,7 @@ impl Tags {
                     defined,
                     declarable,
                     kinds,
+                    ordinary,
                     refused: RefCell::default(),
                     ptr_bits,
                 };
@@ -95,13 +112,13 @@ impl Tags {
     }
 
     /// Whether the unit defines tag `name` as a union (`is_union`) or a struct.
-    pub(super) fn defines(&self, name: &str, is_union: bool) -> bool {
+    pub(super) fn defines(&self, name: &AggregateName, is_union: bool) -> bool {
         (self.defined.get(name)).is_some_and(|(defined, _)| *defined == is_union)
     }
 
     /// Whether a pointer in this unit may name tag `name`: the unit defines it so, or defines no
     /// tag of that name and the declared graph states it, so [`Self::definitions`] declares it.
-    pub(super) fn names(&self, name: &str, is_union: bool) -> bool {
+    pub(super) fn names(&self, name: &AggregateName, is_union: bool) -> bool {
         match self.defined.get(name) {
             Some((defined, _)) => *defined == is_union,
             None => self.one_kind(name, is_union) && self.declarable.get(name) == Some(&is_union),
@@ -112,13 +129,12 @@ impl Tags {
     /// as `graph` does, or defines no tag of that name and `graph` states it. O(`graph`'s tags).
     pub(super) fn declares(
         &self,
-        name: &str,
+        name: &AggregateName,
         is_union: bool,
         graph: Option<&r2ssa::SourceTypeGraph>,
     ) -> bool {
         self.agrees(name, is_union, graph)
-            || (!self.defined.contains_key(name)
-                && self.one_kind(name, is_union)
+            || (self.may_declare(name, is_union)
                 && graph.is_some_and(|graph| {
                     stated_tags(graph).any(|stated| stated == (name, is_union))
                 }))
@@ -128,22 +144,30 @@ impl Tags {
     /// `graph` does, or defines no tag of that name, so a declaration of it names the callee's (W46).
     pub(super) fn admits(
         &self,
-        name: &str,
+        name: &AggregateName,
         is_union: bool,
         graph: Option<&r2ssa::SourceTypeGraph>,
     ) -> bool {
-        self.agrees(name, is_union, graph)
-            || (!self.defined.contains_key(name) && self.one_kind(name, is_union))
+        self.agrees(name, is_union, graph) || self.may_declare(name, is_union)
+    }
+
+    /// Whether the unit may declare `name` incomplete: a record it does not define, of one kind.
+    fn may_declare(&self, name: &AggregateName, is_union: bool) -> bool {
+        spells(name, &self.ordinary)
+            && !self.defined.contains_key(name)
+            && self.one_kind(name, is_union)
     }
 
     /// Whether every graph of the unit that states tag `name` states it as `is_union`; a tag two
     /// state as different kinds is recorded, since no one declaration of it is C.
-    fn one_kind(&self, name: &str, is_union: bool) -> bool {
+    fn one_kind(&self, name: &AggregateName, is_union: bool) -> bool {
         match self.kinds.get(name) {
             None => true,
             Some(Some(kind)) => *kind == is_union,
             Some(None) => {
-                self.refused.borrow_mut().insert(name.to_owned());
+                self.refused
+                    .borrow_mut()
+                    .insert(name.identifier().to_owned());
                 false
             }
         }
@@ -155,7 +179,12 @@ impl Tags {
     }
 
     /// Whether `graph`, a callee's own, lays tag `name` out as the unit defines it.
-    fn agrees(&self, name: &str, is_union: bool, graph: Option<&r2ssa::SourceTypeGraph>) -> bool {
+    fn agrees(
+        &self,
+        name: &AggregateName,
+        is_union: bool,
+        graph: Option<&r2ssa::SourceTypeGraph>,
+    ) -> bool {
         self.defines(name, is_union)
             && graph.is_some_and(|graph| {
                 r2types::AggregateDefinitions::one(graph, name, self.ptr_bits).as_ref()
@@ -203,27 +232,32 @@ impl Tags {
         ordered
     }
 
-    /// `name` after every tag its members hold by value; a by-value cycle has no layout, so the
-    /// walk ends.
+    /// `name` after every record its members need complete or declared by a typedef; `of_parts` left
+    /// no cycle of those, and a by-value cycle has no layout, so the walk ends.
     fn place(
         &self,
-        name: &str,
-        spelled: &BTreeMap<String, bool>,
-        placed: &mut BTreeSet<String>,
+        name: &AggregateName,
+        spelled: &BTreeMap<AggregateName, bool>,
+        placed: &mut BTreeSet<AggregateName>,
         ordered: &mut Vec<CAggregateDef>,
     ) {
-        if !placed.insert(name.to_owned()) {
+        // One the unit only declares stands ahead of every definition already.
+        let Some((_, members)) = self.defined.get(name) else {
+            return;
+        };
+        if !placed.insert(name.clone()) {
             return;
         }
-        let (_, members) = &self.defined[name];
         for (ty, _) in members {
-            if let Some(held) = held_by_value(ty) {
-                self.place(held, spelled, placed, ordered);
+            let mut before = Vec::new();
+            needed_before(ty, true, &mut before);
+            for needed in before {
+                self.place(needed, spelled, placed, ordered);
             }
         }
         ordered.push(CAggregateDef {
             is_union: spelled[name],
-            name: name.to_owned(),
+            name: name.clone(),
             members: members.clone(),
         });
     }
@@ -232,7 +266,10 @@ impl Tags {
 /// Each of `members` as the definition spells it, where every one is spelled.
 fn spelled_members(
     members: &[(r2types::PrintedType, String)],
-    (defined, declarable): (&BTreeMap<String, bool>, &BTreeMap<String, bool>),
+    (defined, declarable): (
+        &BTreeMap<AggregateName, bool>,
+        &BTreeMap<AggregateName, bool>,
+    ),
 ) -> Option<Vec<(CType, String)>> {
     (members.iter())
         .map(|(ty, member)| {
@@ -246,8 +283,8 @@ fn spelled_members(
 /// to tags defined or `declarable`, or `void *` for one to an opaque name (D332, D256).
 fn spelled_member(
     ty: &CType,
-    defined: &BTreeMap<String, bool>,
-    declarable: &BTreeMap<String, bool>,
+    defined: &BTreeMap<AggregateName, bool>,
+    declarable: &BTreeMap<AggregateName, bool>,
 ) -> Option<CType> {
     match ty {
         CType::Array(element, Some(length)) => Some(CType::Array(
@@ -260,14 +297,15 @@ fn spelled_member(
             Some(defined) => *defined == is_union,
             None => declarable.get(tag) == Some(&is_union),
         })
+        .or_else(|| calls::undefined_record_pointer(ty))
         .or_else(|| calls::untagged_pointer(ty)),
     }
 }
 
 /// Evidence for each laid-out tag the unit cannot define, a member of it being unspelled.
 fn trace_undefined<T>(
-    stated: &BTreeMap<String, r2types::AggregateDefinition>,
-    defined: &BTreeMap<String, T>,
+    stated: &BTreeMap<AggregateName, r2types::AggregateDefinition>,
+    defined: &BTreeMap<AggregateName, T>,
 ) {
     for (name, definition) in stated
         .iter()
@@ -276,14 +314,14 @@ fn trace_undefined<T>(
         let members = &definition.members;
         r2il::refusal_evidence!(
             "tag-undefined",
-            "{name}: a member is unspelled: {members:?}"
+            "{name:?}: a member is unspelled: {members:?}"
         );
     }
 }
 
 /// The struct and union tags `graph` states, laid out or not, whose name C spells, each as a union
 /// or not. O(types + tags).
-fn stated_tags(graph: &r2ssa::SourceTypeGraph) -> impl Iterator<Item = (&str, bool)> {
+fn stated_tags(graph: &r2ssa::SourceTypeGraph) -> impl Iterator<Item = (&AggregateName, bool)> {
     let laid_out = graph.aggregates().iter().filter_map(|layout| {
         let ty = (graph.types().get(usize::try_from(layout.type_id()).ok()?))
             .filter(|ty| ty.id() == layout.type_id())?;
@@ -298,14 +336,16 @@ fn stated_tags(graph: &r2ssa::SourceTypeGraph) -> impl Iterator<Item = (&str, bo
         r2ssa::SourceTagKeyword::Union => Some((tag.name(), true)),
         _ => None,
     });
-    (laid_out.chain(opaque)).filter(|(name, _)| spells_a_tag(name))
+    (laid_out.chain(opaque)).filter(|(name, _)| is_identifier(name.identifier()))
 }
 
 /// Each tag `stated` names, as a union or not; `None` where two statements disagree.
-fn unit_kinds<'g>(stated: impl Iterator<Item = (&'g str, bool)>) -> BTreeMap<String, Option<bool>> {
-    let mut kinds = BTreeMap::<String, Option<bool>>::new();
+fn unit_kinds<'g>(
+    stated: impl Iterator<Item = (&'g AggregateName, bool)>,
+) -> BTreeMap<AggregateName, Option<bool>> {
+    let mut kinds = BTreeMap::<AggregateName, Option<bool>>::new();
     for (name, is_union) in stated {
-        let kind = kinds.entry(name.to_owned()).or_insert(Some(is_union));
+        let kind = kinds.entry(name.clone()).or_insert(Some(is_union));
         if *kind != Some(is_union) {
             *kind = None;
         }
@@ -313,15 +353,29 @@ fn unit_kinds<'g>(stated: impl Iterator<Item = (&'g str, bool)>) -> BTreeMap<Str
     kinds
 }
 
+/// Whether the unit can declare `name`: an identifier, and for a typedef one that no header, no
+/// keyword and none of the unit's `ordinary` names takes.
+fn spells(name: &AggregateName, ordinary: &BTreeSet<String>) -> bool {
+    let free = |name: &String| {
+        !r2types::spells_its_structure(name)
+            && super::values::spells_an_identifier(name)
+            && !ordinary.contains(name)
+    };
+    match name {
+        AggregateName::Tag(tag) => is_identifier(tag),
+        AggregateName::Typedef(name) => is_identifier(name) && free(name),
+    }
+}
+
 /// Whether `name` is a C identifier: letters, digits and `_`, not led by a digit.
-fn spells_a_tag(name: &str) -> bool {
+fn is_identifier(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_ascii_digit())
         && !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && (name.chars()).all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// The tag `ty` names, if it is one; a type around one queues what it wraps.
-fn tag_of(ty: &CType, pending: &mut Vec<CType>) -> Option<(String, bool)> {
+pub(super) fn tag_of(ty: &CType, pending: &mut Vec<CType>) -> Option<(AggregateName, bool)> {
     match ty {
         CType::Struct(name) => Some((name.clone(), false)),
         CType::Union(name) => Some((name.clone(), true)),
@@ -342,19 +396,56 @@ fn tag_of(ty: &CType, pending: &mut Vec<CType>) -> Option<(String, bool)> {
     }
 }
 
-/// The tag a member of type `ty` holds by value, through arrays of it.
-fn held_by_value(ty: &CType) -> Option<&str> {
+/// The records `ty` needs placed before it: one held by value, and one a typedef names anywhere,
+/// since the name is undeclared until its definition.
+fn needed_before<'t>(ty: &'t CType, by_value: bool, out: &mut Vec<&'t AggregateName>) {
     match ty {
-        CType::Struct(name) | CType::Union(name) => Some(name),
-        CType::Array(element, _) => held_by_value(element),
-        _ => None,
+        CType::Struct(name) | CType::Union(name) => {
+            if by_value || matches!(name, AggregateName::Typedef(_)) {
+                out.push(name);
+            }
+        }
+        CType::Array(inner, _) | CType::Const(inner) => needed_before(inner, by_value, out),
+        CType::Pointer(inner) | CType::UnprototypedFunction(inner) => {
+            needed_before(inner, false, out)
+        }
+        CType::Function { ret, params } => {
+            needed_before(ret, false, out);
+            (params.iter()).for_each(|param| needed_before(param, false, out));
+        }
+        _ => {}
     }
+}
+
+/// Keeps the definitions that have an order, each after the ones it needs: two units' records can
+/// need each other first, and no such name is laid out. O(members) a round, one per nesting level.
+fn keep_orderable(defined: &mut Defined) {
+    let mut ordered = BTreeSet::new();
+    loop {
+        let next = (defined.iter())
+            .filter(|(name, (_, members))| {
+                let mut before = Vec::new();
+                (members.iter()).for_each(|(ty, _)| needed_before(ty, true, &mut before));
+                !ordered.contains(*name)
+                    && (before.iter())
+                        .all(|name| ordered.contains(*name) || !defined.contains_key(*name))
+            })
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        if next.is_empty() {
+            break;
+        }
+        ordered.extend(next);
+    }
+    defined.retain(|name, _| ordered.contains(name));
 }
 
 #[cfg(test)]
 mod tests {
     use super::Tags;
     use crate::ast::CType;
+    use r2ssa::AggregateName;
+    use std::collections::BTreeSet;
 
     /// `struct node` laid out as `{int32_t a; int32_t b;}` and, where `twice`, also as `{int64_t x;}`.
     fn nodes(twice: bool) -> r2ssa::SourceTypeGraph {
@@ -369,7 +460,7 @@ mod tests {
             0,
             64,
             32,
-            "node",
+            AggregateName::tag("node"),
             [
                 r2ssa::SourceAggregateMember::new(0, 1, 0, 32, "a"),
                 r2ssa::SourceAggregateMember::new(1, 1, 32, 32, "b"),
@@ -382,7 +473,7 @@ mod tests {
                 3,
                 64,
                 64,
-                "node",
+                AggregateName::tag("node"),
                 [r2ssa::SourceAggregateMember::new(0, 2, 0, 64, "x")],
             ));
         }
@@ -393,16 +484,16 @@ mod tests {
     #[test]
     fn a_tag_two_layouts_share_is_not_defined() {
         let once = nodes(false);
-        assert!(Tags::of_graph(Some(&once)).defines("node", false));
+        assert!(Tags::of_graph(Some(&once)).defines(&AggregateName::tag("node"), false));
         let twice = nodes(true);
         let tags = Tags::of_graph(Some(&twice));
-        assert!(!tags.defines("node", false));
-        assert!(!tags.agrees("node", false, Some(&twice)));
+        assert!(!tags.defines(&AggregateName::tag("node"), false));
+        assert!(!tags.agrees(&AggregateName::tag("node"), false, Some(&twice)));
         // A callee's graph agrees only where it lays the tag out alike.
         let own = Tags::of_graph(Some(&once));
-        assert!(own.agrees("node", false, Some(&once)));
-        assert!(!own.agrees("node", false, Some(&twice)));
-        assert!(!own.agrees("node", false, None));
+        assert!(own.agrees(&AggregateName::tag("node"), false, Some(&once)));
+        assert!(!own.agrees(&AggregateName::tag("node"), false, Some(&twice)));
+        assert!(!own.agrees(&AggregateName::tag("node"), false, None));
     }
 
     /// `typedef struct pool { lock *made; int32_t size; } pool;` where `lock` names `struct lock_s`,
@@ -433,7 +524,7 @@ mod tests {
                 0,
                 128,
                 64,
-                "pool",
+                AggregateName::tag("pool"),
                 [
                     r2ssa::SourceAggregateMember::new(0, 2, 0, 64, "made"),
                     r2ssa::SourceAggregateMember::new(1, 3, 64, 32, "size"),
@@ -442,7 +533,7 @@ mod tests {
             opaque_tags: vec![r2ssa::SourceOpaqueTag::new(
                 0,
                 r2ssa::SourceTagKeyword::Struct,
-                "lock_s",
+                AggregateName::tag("lock_s"),
             )],
             aliases: vec![
                 r2ssa::SourceTypeAlias::new("lock".to_owned(), 1),
@@ -459,17 +550,19 @@ mod tests {
     fn a_pointer_to_an_incomplete_tag_the_graph_states_is_named() {
         let graph = pool();
         let tags = Tags::of_graph(Some(&graph));
-        assert!(tags.defines("pool", false));
-        assert!(tags.names("lock_s", false));
-        assert!(!tags.names("lock_s", true));
-        assert!(!tags.names("fcn_401000_arg0", false));
-        assert!(tags.declares("lock_s", false, Some(&graph)));
-        assert!(!tags.declares("lock_s", false, None));
+        assert!(tags.defines(&AggregateName::tag("pool"), false));
+        assert!(tags.names(&AggregateName::tag("lock_s"), false));
+        assert!(!tags.names(&AggregateName::tag("lock_s"), true));
+        assert!(!tags.names(&AggregateName::tag("fcn_401000_arg0"), false));
+        assert!(tags.declares(&AggregateName::tag("lock_s"), false, Some(&graph)));
+        assert!(!tags.declares(&AggregateName::tag("lock_s"), false, None));
         let mut c = crate::ast::CFunction::new("free_pool", CType::Void);
         c.externs.push(crate::ast::CExternDecl {
             name: "drop".to_owned(),
             ret_type: CType::Void,
-            params: Some(vec![CType::Pointer(Box::new(CType::Struct("pool".into())))]),
+            params: Some(vec![CType::Pointer(Box::new(CType::Struct(
+                AggregateName::tag("pool"),
+            )))]),
             variadic: false,
             noreturn: false,
             address: None,
@@ -477,7 +570,13 @@ mod tests {
         let order = (tags.definitions(&c).into_iter())
             .map(|tag| (tag.name, tag.members.len()))
             .collect::<Vec<_>>();
-        assert_eq!(order, [("lock_s".to_owned(), 0), ("pool".to_owned(), 2)]);
+        assert_eq!(
+            order,
+            [
+                (AggregateName::tag("lock_s"), 0),
+                (AggregateName::tag("pool"), 2)
+            ]
+        );
     }
 
     /// i386 `struct node { int val; struct node *next; }`: `next` is 4 bytes at offset 4.
@@ -506,7 +605,7 @@ mod tests {
                 0,
                 64,
                 32,
-                "node",
+                AggregateName::tag("node"),
                 [
                     r2ssa::SourceAggregateMember::new(0, 2, 0, 32, "val"),
                     r2ssa::SourceAggregateMember::new(1, 1, 32, 32, "next"),
@@ -522,9 +621,16 @@ mod tests {
     #[test]
     fn a_struct_holding_a_pointer_is_laid_out_at_the_programs_width() {
         let graph = node_32();
-        let at = |bits| Tags::of_parts(Some(&graph), &std::collections::BTreeMap::new(), &[], bits);
-        assert!(at(32).defines("node", false));
-        assert!(!at(64).defines("node", false));
+        let at = |bits| {
+            Tags::of_parts(
+                Some(&graph),
+                &std::collections::BTreeMap::new(),
+                &[],
+                (BTreeSet::new(), bits),
+            )
+        };
+        assert!(at(32).defines(&AggregateName::tag("node"), false));
+        assert!(!at(64).defines(&AggregateName::tag("node"), false));
     }
 
     /// A graph stating only an opaque tag `item` of `keyword`, behind a pointer.
@@ -542,7 +648,11 @@ mod tests {
                     64,
                 ),
             ],
-            opaque_tags: vec![r2ssa::SourceOpaqueTag::new(0, keyword, "item")],
+            opaque_tags: vec![r2ssa::SourceOpaqueTag::new(
+                0,
+                keyword,
+                AggregateName::tag("item"),
+            )],
             ..r2ssa::SourceTypeGraphParts::default()
         };
         r2ssa::SourceTypeGraph::from_parts(parts).expect("an item graph")
@@ -554,18 +664,23 @@ mod tests {
     fn a_tag_two_graphs_state_as_different_kinds_is_not_named() {
         let own = opaque_item(r2ssa::SourceTagKeyword::Struct);
         let callee = opaque_item(r2ssa::SourceTagKeyword::Union);
-        let alone = Tags::of_parts(Some(&own), &std::collections::BTreeMap::new(), &[], 64);
-        assert!(alone.names("item", false));
+        let alone = Tags::of_parts(
+            Some(&own),
+            &std::collections::BTreeMap::new(),
+            &[],
+            (BTreeSet::new(), 64),
+        );
+        assert!(alone.names(&AggregateName::tag("item"), false));
         assert!(alone.conflicting().is_empty());
         let tags = Tags::of_parts(
             Some(&own),
             &std::collections::BTreeMap::new(),
             &[&callee],
-            64,
+            (BTreeSet::new(), 64),
         );
-        assert!(!tags.names("item", false));
-        assert!(!tags.declares("item", true, Some(&callee)));
-        assert!(!tags.admits("item", true, Some(&callee)));
+        assert!(!tags.names(&AggregateName::tag("item"), false));
+        assert!(!tags.declares(&AggregateName::tag("item"), true, Some(&callee)));
+        assert!(!tags.admits(&AggregateName::tag("item"), true, Some(&callee)));
         assert_eq!(tags.conflicting(), ["item".to_owned()]);
     }
 
@@ -590,9 +705,9 @@ mod tests {
         };
         let inferred =
             std::collections::BTreeMap::from([("fcn_48776a_arg0".to_owned(), definition)]);
-        let tags = Tags::of_parts(None, &inferred, &[], 64);
-        assert!(tags.defines("fcn_48776a_arg0", false));
-        let members = &tags.defined["fcn_48776a_arg0"].1;
+        let tags = Tags::of_parts(None, &inferred, &[], (BTreeSet::new(), 64));
+        assert!(tags.defines(&AggregateName::tag("fcn_48776a_arg0"), false));
+        let members = &tags.defined[&AggregateName::tag("fcn_48776a_arg0")].1;
         assert_eq!(members[0].0, r2types::unproven_parameter(8));
         assert_eq!(members[1].0, r2types::unproven_pointer());
     }

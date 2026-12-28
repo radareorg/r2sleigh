@@ -1060,27 +1060,18 @@ impl<'a> EvidenceBuilder<'a> {
                 let inner = self.intern_structural(inner)?;
                 Some(self.solver.arena_mut().array(inner, *len, None))
             }
-            CTypeLike::Struct(name) => Some(
-                self.solver
-                    .arena_mut()
-                    .unknown_alias(format!("struct {name}")),
-            ),
-            CTypeLike::Union(name) => Some(
-                self.solver
-                    .arena_mut()
-                    .unknown_alias(format!("union {name}")),
-            ),
-            CTypeLike::Enum(name) => Some(
-                self.solver
-                    .arena_mut()
-                    .unknown_alias(format!("enum {name}")),
-            ),
+            CTypeLike::Struct(_) | CTypeLike::Union(_) | CTypeLike::Enum(_) => {
+                Some(self.solver.arena_mut().nominal(ty.clone()))
+            }
             // A pointee no declaration states is the top of the pointee lattice, as `void` is.
             ty if crate::is_width_only(ty) => None,
             CTypeLike::Typedef { name, ty, .. } => match ty.unaliased() {
                 CTypeLike::Unknown => match crate::convert::standard_type(name, self.ptr_bits) {
                     Some(standard) => self.intern_structural(&standard),
-                    None => Some(self.solver.arena_mut().unknown_alias(name.clone())),
+                    None => {
+                        let named = CTypeLike::typedef(name.clone());
+                        Some(self.solver.arena_mut().nominal(named))
+                    }
                 },
                 target => {
                     let target = target.clone();

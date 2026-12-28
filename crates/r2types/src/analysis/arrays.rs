@@ -53,7 +53,10 @@ mod tests {
             stride(&CTypeLike::Const(Box::new(CTypeLike::uint(64)))),
             Some(8)
         );
-        let node = CTypeLike::named("node", CTypeLike::Struct("node".into()));
+        let node = CTypeLike::named(
+            "node",
+            CTypeLike::Struct(r2source::AggregateName::tag("node")),
+        );
         assert_eq!(stride(&node), None);
     }
 }

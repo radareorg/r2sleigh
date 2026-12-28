@@ -223,13 +223,13 @@ mod tests {
                 2,
                 32,
                 32,
-                "cfg",
+                r2source::AggregateName::tag("cfg"),
                 [SourceAggregateMember::new(0, 0, 0, 32, "a")],
             )],
             opaque_tags: vec![r2source::SourceOpaqueTag::new(
                 0,
                 r2source::SourceTagKeyword::Typedef,
-                "looks_specific_t",
+                r2source::AggregateName::tag("looks_specific_t"),
             )],
             ..r2source::SourceTypeGraphParts::default()
         })
@@ -258,7 +258,7 @@ mod tests {
     fn a_global_struct_places_from_the_image_graph() {
         assert_eq!(
             facts(Some(2)).get(0x7000).map(|fact| &fact.ty),
-            Some(&CTypeLike::Struct("cfg".to_string()))
+            Some(&CTypeLike::Struct(r2source::AggregateName::tag("cfg")))
         );
         assert!(facts(Some(3)).get(0x7000).is_some());
     }

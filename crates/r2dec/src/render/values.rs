@@ -11,9 +11,10 @@ use r2rewrite::{
     TermKind,
 };
 use r2ssa::{
-    InstId, InstPayload, MachineExprId, MachineExprKind, MachineProjection, MachineType, ObjectId,
-    SSAOp, SemanticInstructionState, SemanticObligationComponent, SemanticObligationInventory,
-    SemanticObligationKind, SsaArtifact, SsaGraph, StructuredAccessId, ValueId,
+    AggregateName, InstId, InstPayload, MachineExprId, MachineExprKind, MachineProjection,
+    MachineType, ObjectId, SSAOp, SemanticInstructionState, SemanticObligationComponent,
+    SemanticObligationInventory, SemanticObligationKind, SsaArtifact, SsaGraph, StructuredAccessId,
+    ValueId,
 };
 
 mod atomic;
@@ -702,8 +703,8 @@ fn declare(
     plan: &mut CallPlan,
 ) -> Result<(), CallRefusal> {
     let callee = input.callee_type_graph(inst);
-    let declares = |tag: &str, is_union| tags.declares(tag, is_union, callee);
-    let admits = |tag: &str, is_union| tags.admits(tag, is_union, callee);
+    let declares = |name: &AggregateName, is_union| tags.declares(name, is_union, callee);
+    let admits = |name: &AggregateName, is_union| tags.admits(name, is_union, callee);
     let fixed = plan.fixed;
     let stated = |declaration: &r2types::CalleeDeclaration| {
         declaration.types.grade() <= r2source::Grade::Declared
@@ -994,7 +995,7 @@ impl<'a> Values<'a> {
         &self,
         input: &RenderInput<'_>,
         tags: &super::tags::Tags,
-        pointing: Vec<(usize, String, CExpr, bool)>,
+        pointing: Vec<(usize, AggregateName, CExpr, bool)>,
     ) -> Vec<Option<MemberCell>> {
         let mut members = Vec::new();
         // A member is read and written by a byte copy, which only a little-endian target matches.
@@ -1012,6 +1013,9 @@ impl<'a> Values<'a> {
                 self.place(&mut members, cells);
                 continue;
             }
+            let AggregateName::Tag(tag) = tag else {
+                continue;
+            };
             let Some(record) = (records.parameters.get(&slot)).filter(|record| record.tag == tag)
             else {
                 continue;
@@ -1042,8 +1046,9 @@ impl<'a> Values<'a> {
                     Some((cell, MemberCell::At(CExpr::addr_of(member))))
                 }
                 r2ssa::PlaceBase::Loaded(load) => {
-                    let record =
-                        (records.loaded(load)).filter(|record| tags.defines(&record.tag, false))?;
+                    let record = (records.loaded(load)).filter(|record| {
+                        tags.defines(&AggregateName::Tag(record.tag.clone()), false)
+                    })?;
                     Some((cell, self.through_loaded(load, record, named(record)?)?))
                 }
                 _ => None,
@@ -1074,7 +1079,8 @@ impl<'a> Values<'a> {
             .get(&load)?
             .value?;
         let word = self.roots.access(load)?.canonical;
-        let pointer = CType::Pointer(Box::new(CType::Struct(record.tag.clone())));
+        let tag = AggregateName::Tag(record.tag.clone());
+        let pointer = CType::Pointer(Box::new(CType::Struct(tag)));
         Some(MemberCell::Through {
             pointer,
             member,
@@ -1110,7 +1116,7 @@ impl<'a> Values<'a> {
             Some((
                 cell,
                 MemberCell::Through {
-                    pointer: CType::Pointer(Box::new(CType::Struct(tag.to_owned()))),
+                    pointer: CType::Pointer(Box::new(CType::Struct(tag.clone()))),
                     member: projection.member_name.to_string(),
                     result,
                     word,
@@ -1136,7 +1142,7 @@ impl<'a> Values<'a> {
     /// body's accesses: O(accesses + slots).
     fn accesses_by_parameter(
         &self,
-        pointing: &[(usize, String, CExpr, bool)],
+        pointing: &[(usize, AggregateName, CExpr, bool)],
     ) -> Vec<Vec<r2ssa::StructuredAccessId>> {
         let stated = (pointing.iter()).filter(|(_, _, _, stated)| *stated);
         let Some(slots) = stated.map(|(slot, ..)| slot + 1).max() else {
@@ -1195,6 +1201,7 @@ impl<'a> Values<'a> {
     ) -> Option<CType> {
         match stated {
             Some(declared) => calls::spellable(declared, &|tag, union| tags.names(tag, union))
+                .or_else(|| calls::undefined_record_pointer(declared))
                 .or_else(|| calls::untagged_pointer(declared)),
             None => (input.parameter_declaration(index as usize, ty.width_bits())).and_then(
                 |analysed| {
@@ -3104,7 +3111,7 @@ impl<'a> Values<'a> {
 
 /// Whether `name` is an identifier C leaves to the program: no keyword, nothing reserved to the
 /// implementation (C11 7.1.3), and none of the helpers' own prefix.
-fn spells_an_identifier(name: &str) -> bool {
+pub(super) fn spells_an_identifier(name: &str) -> bool {
     const KEYWORDS: &[&str] = &[
         "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
         "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",

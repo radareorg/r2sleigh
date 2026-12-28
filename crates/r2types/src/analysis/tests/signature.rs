@@ -1026,13 +1026,13 @@ fn semantic_role_signature_hint_does_not_truncate_named_authoritative_signature(
                     FunctionParamSpec {
                         name: Some("parser".to_string()),
                         ty: Some(CTypeLike::Pointer(Box::new(CTypeLike::Struct(
-                            "parser".to_string(),
+                            r2source::AggregateName::tag("parser"),
                         )))),
                     },
                     FunctionParamSpec {
                         name: Some("slot".to_string()),
                         ty: Some(CTypeLike::Pointer(Box::new(CTypeLike::Struct(
-                            "slot".to_string(),
+                            r2source::AggregateName::tag("slot"),
                         )))),
                     },
                     FunctionParamSpec {

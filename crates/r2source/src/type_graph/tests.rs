@@ -24,7 +24,7 @@ fn an_i386_layout_is_a_stated_layout() {
             2,
             96,
             32,
-            "mixed",
+            AggregateName::tag("mixed"),
             [
                 SourceAggregateMember::new(0, 0, 0, 32, "a"),
                 SourceAggregateMember::new(1, 1, 32, 64, "d"),
@@ -48,7 +48,7 @@ fn a_packed_layout_is_a_stated_layout() {
             2,
             40,
             8,
-            "packed",
+            AggregateName::tag("packed"),
             [
                 SourceAggregateMember::new(0, 0, 0, 8, "c"),
                 SourceAggregateMember::new(1, 1, 8, 32, "x"),
@@ -73,7 +73,7 @@ fn an_inconsistent_layout_is_refused() {
                 1,
                 64,
                 32,
-                "pair",
+                AggregateName::tag("pair"),
                 [
                     SourceAggregateMember::new(0, 0, 0, 32, "a"),
                     SourceAggregateMember::new(1, 0, second_offset, 32, "b"),
@@ -107,11 +107,15 @@ fn a_pointer_to_an_incomplete_type_is_a_pointer() {
                 64,
             ),
         ],
-        opaque_tags: vec![SourceOpaqueTag::new(0, SourceTagKeyword::Typedef, "FILE")],
+        opaque_tags: vec![SourceOpaqueTag::new(
+            0,
+            SourceTagKeyword::Typedef,
+            AggregateName::tag("FILE"),
+        )],
         ..SourceTypeGraphParts::default()
     })
     .expect("a pointer to FILE");
-    assert_eq!(graph.opaque_tags()[0].name(), "FILE");
+    assert_eq!(graph.opaque_tags()[0].name(), &AggregateName::tag("FILE"));
     // An incomplete type holds nothing: it is no member and no value.
     let value = SourceLogicalValue::new(
         0,
@@ -145,7 +149,7 @@ fn bit_fields_and_a_flexible_array_member_are_a_layout() {
             4,
             32,
             32,
-            "flags",
+            AggregateName::tag("flags"),
             [
                 SourceAggregateMember::new_bit_field(0, 0, 0, 1, "ready"),
                 SourceAggregateMember::new_bit_field(1, 0, 1, 3, "mode"),
@@ -205,7 +209,7 @@ fn a_closure_keeps_what_its_roots_reach_and_nothing_else() {
             3,
             128,
             64,
-            "node",
+            AggregateName::tag("node"),
             [
                 SourceAggregateMember::new(0, 0, 0, 32, "key"),
                 SourceAggregateMember::new(1, 2, 64, 64, "next"),
@@ -240,7 +244,7 @@ fn wrapper(id: u32, type_id: u32, inner: u32) -> SourceAggregateLayout {
         type_id,
         32,
         32,
-        format!("wrapper{id}"),
+        AggregateName::tag(format!("wrapper{id}")),
         [SourceAggregateMember::new(0, inner, 0, 32, "inner")],
     )
 }

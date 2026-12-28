@@ -48,7 +48,7 @@ fn buffer_then_undeclared_pointer() -> (r2il::ArchSpec, r2ssa::SourceFunctionInt
             0,
             16 * 8,
             64,
-            "Buffer",
+            r2source::AggregateName::tag("Buffer"),
             [
                 r2ssa::SourceAggregateMember::new(0, 1, 0, 64, "data"),
                 r2ssa::SourceAggregateMember::new(1, 1, 64, 64, "len"),
@@ -245,13 +245,20 @@ fn two_tags_differing_in_case_keep_their_own_members() {
                 0,
                 64,
                 32,
-                "Node",
+                r2source::AggregateName::tag("Node"),
                 [
                     Member::new(0, 1, 0, 32, "a"),
                     Member::new(1, 1, 32, 32, "b"),
                 ],
             ),
-            Layout::new(1, 3, 64, 64, "node", [Member::new(0, 4, 0, 64, "x")]),
+            Layout::new(
+                1,
+                3,
+                64,
+                64,
+                r2source::AggregateName::tag("node"),
+                [Member::new(0, 4, 0, 64, "x")],
+            ),
         ],
     )
     .expect("two tags");
@@ -284,10 +291,17 @@ fn a_typedef_strides_by_its_target_never_by_a_tag_sharing_its_name() {
                 0,
                 192,
                 64,
-                "other",
+                r2source::AggregateName::tag("other"),
                 (0..3).map(|i| Member::new(i, 1, u64::from(i) * 64, 64, format!("m{i}"))),
             ),
-            Layout::new(1, 2, 64, 64, "pool", [Member::new(0, 1, 0, 64, "p")]),
+            Layout::new(
+                1,
+                2,
+                64,
+                64,
+                r2source::AggregateName::tag("pool"),
+                [Member::new(0, 1, 0, 64, "p")],
+            ),
         ],
         [r2ssa::SourceTypeAlias::new("pool".to_string(), 0)],
     )

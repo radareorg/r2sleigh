@@ -196,7 +196,7 @@ fn types() -> Types {
         node,
         Type::Record(Record {
             kind: RecordKind::Struct,
-            tag: Some("node".to_owned()),
+            name: Some(r2abi::AggregateName::tag("node")),
             size_bytes: 16,
             members: vec![field("val", int, 0), field("next", node_pointer, 64)],
         }),
@@ -214,7 +214,7 @@ fn types() -> Types {
     let function_pointer = graph.add(Type::Pointer { target: code });
     let ops = graph.add(Type::Record(Record {
         kind: RecordKind::Struct,
-        tag: Some("ops".to_owned()),
+        name: Some(r2abi::AggregateName::tag("ops")),
         size_bytes: 16,
         members: vec![
             field("o", void_pointer, 0),
@@ -224,7 +224,7 @@ fn types() -> Types {
     let ops_pointer = graph.add(Type::Pointer { target: ops });
     let holder = graph.add(Type::Record(Record {
         kind: RecordKind::Struct,
-        tag: Some("holder".to_owned()),
+        name: Some(r2abi::AggregateName::tag("holder")),
         size_bytes: 8,
         members: vec![field("ops", ops_pointer, 0)],
     }));
@@ -519,7 +519,7 @@ fn table_index(code: &'static [u8]) -> OpenProgram<Literal> {
     };
     let table = graph.add(Type::Record(Record {
         kind: RecordKind::Struct,
-        tag: Some("table".to_owned()),
+        name: Some(r2abi::AggregateName::tag("table")),
         size_bytes: 20,
         members: vec![field("n", types.int, 0), field("a", four, 32)],
     }));
@@ -568,7 +568,7 @@ fn frame_array(code: &'static [u8], frame: (r2abi::FrameBase, i64)) -> OpenProgr
     };
     let s3 = graph.add(Type::Record(Record {
         kind: RecordKind::Struct,
-        tag: Some("s3".to_owned()),
+        name: Some(r2abi::AggregateName::tag("s3")),
         size_bytes: 12,
         members: vec![field("a", 0), field("b", 32), field("third", 64)],
     }));
@@ -738,7 +738,7 @@ fn a_32_bit_struct_holding_a_pointer_is_laid_out_at_its_width() {
         node,
         Type::Record(Record {
             kind: RecordKind::Struct,
-            tag: Some("node".to_owned()),
+            name: Some(r2abi::AggregateName::tag("node")),
             size_bytes: 8,
             members: vec![field("val", int, 0), field("next", node_pointer, 32)],
         }),
@@ -761,12 +761,12 @@ fn a_32_bit_struct_holding_a_pointer_is_laid_out_at_its_width() {
     let graph = interface.type_graph().expect("a type graph");
     assert!(
         r2types::AggregateDefinitions::of(graph, 32)
-            .get("node")
+            .get(&r2source::AggregateName::tag("node"))
             .is_some()
     );
     assert!(
         r2types::AggregateDefinitions::of(graph, 64)
-            .get("node")
+            .get(&r2source::AggregateName::tag("node"))
             .is_none()
     );
 }

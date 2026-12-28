@@ -1,6 +1,6 @@
 # ADR: a printed type is a declared type
 
-Status: decided by the maintainer 2026-12-27 (ROADMAP D884, D885). This ADR owns *when* r2s may print a C type.
+Status: decided by the maintainer 2026-12-27 (ROADMAP D884, D885); "The name of a record" is D888. This ADR owns *when* r2s may print a C type.
 [Typed spelling](adr-typed-spelling.md) owns how a printed type is read, cast and laid out in r2dec.
 
 ## Rule
@@ -34,6 +34,34 @@ unknown type", and an integer carrier there would move the value to an integer r
 class and not a sign. 103 of 21,804 graded parameters in the measurement below print `double` wrongly.
 With slice 1, 104 of 75,337 on all 192 stripped cells do, none newly: sqlite's `ctimestampFunc` (external) parameter 1
 is an `int32_t`.
+
+## The name of a record
+
+C keeps tags and typedef names in two name spaces (C17 6.2.3). `typedef struct { ... } ctx;` declares `ctx` and no
+`struct ctx`. `r2abi::AggregateName` says which of the two a declaration states, and `None` says it states neither.
+
+| Declaration | Fact | Printed |
+|---|---|---|
+| `struct ctx { ... };`, under any typedef of it | `Tag("ctx")` | `struct ctx { ... };`, `struct ctx*` |
+| `typedef struct { ... } ctx;` | `Typedef("ctx")` | `typedef struct { ... } ctx;`, `ctx*` |
+| `struct { ... } object;` | `None` | no type; a record that holds one by value is not laid out |
+
+- **Owner.** `r2image` reads it from DWARF, the only debug format it reads. The first typedef in entry order whose
+  type is the untagged record names it. All typedefs outside a body are read before the first type is, so the order in
+  which types are reached decides nothing. A second typedef of the record is the same type and prints as the first.
+- **Contract.** The name travels typed: `Record::name`, `SourceAggregateLayout::name`, `CTypeLike::Struct` and `Union`,
+  and r2dec's table of definitions. No layer spells it into a string and reads it back.
+- **Order.** A typedef name is undeclared until its definition, even behind a pointer. `render::tags` places such a
+  definition before every definition and prototype that names it, and drops definitions that need each other first,
+  which only two units' records can.
+- **Not laid out.** C cannot declare a typedef incomplete without a tag, so r2s prints
+  `typedef struct r2sleigh_incomplete_ctx ctx;`. The prefix says the tag is r2s's.
+- **Taken names.** Functions, objects, parameters and locals share the typedefs' name space. Where a function or an
+  object the rendering names has the typedef's name, the pointee is marked `r2sleigh_unproven_u8*` in a header, a
+  member and a result, and a call whose prototype needs the name is refused. A parameter or a local that hides it from
+  a type in its scope is renamed (`ctx* ctx_`).
+- **Enums.** An enum still prints as its integer, so its name reaches no output.
+- **C++.** A class has a tag. A derived class is not laid out, since the model has no base class, and keeps its tag.
 
 ## Why no operation proves a type
 

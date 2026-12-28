@@ -15,9 +15,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use r2abi::AggregateName;
 use serde::Serialize;
 
-pub const SOURCE_TYPE_GRAPH_SCHEMA_VERSION: u32 = 4;
+pub const SOURCE_TYPE_GRAPH_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum SourceTypeKind {
@@ -244,7 +245,7 @@ pub struct SourceAggregateLayout {
     type_id: u32,
     size_bits: u64,
     align_bits: u64,
-    name: String,
+    name: AggregateName,
     members: Box<[SourceAggregateMember]>,
 }
 
@@ -254,7 +255,7 @@ impl SourceAggregateLayout {
         type_id: u32,
         size_bits: u64,
         align_bits: u64,
-        name: impl Into<String>,
+        name: AggregateName,
         members: impl IntoIterator<Item = SourceAggregateMember>,
     ) -> Self {
         Self {
@@ -262,7 +263,7 @@ impl SourceAggregateLayout {
             type_id,
             size_bits,
             align_bits,
-            name: name.into(),
+            name,
             members: members.into_iter().collect::<Vec<_>>().into_boxed_slice(),
         }
     }
@@ -283,7 +284,7 @@ impl SourceAggregateLayout {
         self.align_bits
     }
 
-    pub fn name(&self) -> &str {
+    pub const fn name(&self) -> &AggregateName {
         &self.name
     }
 
@@ -356,16 +357,12 @@ pub enum SourceTagKeyword {
 pub struct SourceOpaqueTag {
     id: u32,
     keyword: SourceTagKeyword,
-    name: String,
+    name: AggregateName,
 }
 
 impl SourceOpaqueTag {
-    pub fn new(id: u32, keyword: SourceTagKeyword, name: impl Into<String>) -> Self {
-        Self {
-            id,
-            keyword,
-            name: name.into(),
-        }
+    pub const fn new(id: u32, keyword: SourceTagKeyword, name: AggregateName) -> Self {
+        Self { id, keyword, name }
     }
 
     pub const fn id(&self) -> u32 {
@@ -376,7 +373,7 @@ impl SourceOpaqueTag {
         self.keyword
     }
 
-    pub fn name(&self) -> &str {
+    pub const fn name(&self) -> &AggregateName {
         &self.name
     }
 }
@@ -849,7 +846,7 @@ fn validate(parts: &SourceTypeGraphParts) -> Result<(), SourceTypeGraphError> {
         validate_signature(position, signature, parts)?;
     }
     for (position, tag) in parts.opaque_tags.iter().enumerate() {
-        if u32::try_from(position) != Ok(tag.id) || !is_identifier(&tag.name) {
+        if u32::try_from(position) != Ok(tag.id) || !is_identifier(tag.name.identifier()) {
             return Err(SourceTypeGraphError::InvalidTag);
         }
     }
@@ -1026,7 +1023,7 @@ fn validate_aggregate(
                 "type-graph",
                 "aggregate {} ({}) has no owning type of its kind, size and alignment",
                 aggregate.id,
-                aggregate.name
+                aggregate.name.identifier()
             );
             return Err(SourceTypeGraphError::InvalidAggregate);
         }
@@ -1051,7 +1048,7 @@ fn validate_aggregate(
                 "type-graph",
                 "aggregate {} ({}) member {} spans [{start}, {stop}) after {end} in {} bits",
                 aggregate.id,
-                aggregate.name,
+                aggregate.name.identifier(),
                 member.name,
                 aggregate.size_bits
             );

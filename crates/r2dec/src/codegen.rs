@@ -830,6 +830,44 @@ impl<'c> CodeGenerator<'c> {
         }
     }
 
+    /// Each struct and union the rendering spells, laid out or incomplete, in the order given.
+    fn emit_aggregate_definitions(&mut self, func: &CFunction) {
+        for aggregate in &func.aggregates {
+            let keyword = ["struct", "union"][usize::from(aggregate.is_union)];
+            let laid_out = !aggregate.members.is_empty();
+            let (head, alias) = match &aggregate.name {
+                name @ r2ssa::AggregateName::Tag(_) => (name.spelled(keyword), String::new()),
+                r2ssa::AggregateName::Typedef(name) if laid_out => {
+                    (format!("typedef {keyword}"), format!(" {name}"))
+                }
+                r2ssa::AggregateName::Typedef(name) => {
+                    let tag = crate::prelude::incomplete_tag(name);
+                    (format!("typedef {keyword} {tag}"), format!(" {name}"))
+                }
+            };
+            self.output.push_str(&head);
+            if laid_out {
+                self.emit_members(&aggregate.members);
+            }
+            self.output.push_str(&alias);
+            self.output.push_str(";\n");
+        }
+        if !func.aggregates.is_empty() {
+            self.output.push('\n');
+        }
+    }
+
+    fn emit_members(&mut self, members: &[(CType, String)]) {
+        self.output.push_str(" {\n");
+        for (ty, name) in members {
+            self.output.push_str(&self.config.indent);
+            self.output
+                .push_str(&r2types::c_object_declaration(ty, name));
+            self.output.push_str(";\n");
+        }
+        self.output.push('}');
+    }
+
     /// Generate code for a function.
     pub(crate) fn generate_function(&mut self, ready: &EmissionReadyFunction) -> String {
         let func = ready.function();
@@ -890,29 +928,7 @@ impl<'c> CodeGenerator<'c> {
 
         // A value of an aggregate needs that aggregate defined; a pointer to one
         // does not. Only what the rendering actually declares is defined here.
-        for aggregate in &func.aggregates {
-            self.output.push_str(if aggregate.is_union {
-                "union "
-            } else {
-                "struct "
-            });
-            self.output.push_str(&aggregate.name);
-            if aggregate.members.is_empty() {
-                self.output.push_str(";\n");
-                continue;
-            }
-            self.output.push_str(" {\n");
-            for (ty, name) in &aggregate.members {
-                self.output.push_str(&self.config.indent);
-                self.output
-                    .push_str(&r2types::c_object_declaration(ty, name));
-                self.output.push_str(";\n");
-            }
-            self.output.push_str("};\n");
-        }
-        if !func.aggregates.is_empty() {
-            self.output.push('\n');
-        }
+        self.emit_aggregate_definitions(func);
 
         // What the body calls on a carrier wider than any C integer, so the
         // rendering compiles on its own.

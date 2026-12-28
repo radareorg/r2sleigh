@@ -811,7 +811,6 @@ crates/r2types/src/constraint.rs ConstraintSource 1
 crates/r2types/src/constraint.rs SolverNode 1
 crates/r2types/src/context.rs ExternalCalleeLinkageJson 1
 crates/r2types/src/context.rs ExternalRegisterParamSpec 1
-crates/r2types/src/convert.rs aggregate_tag 1
 crates/r2types/src/convert.rs i16 1
 crates/r2types/src/convert.rs is_aggregate 1
 crates/r2types/src/convert.rs is_integer 1
@@ -934,7 +933,6 @@ crates/r2types/src/model.rs bool_ty 1
 crates/r2types/src/model.rs struct_named 1
 crates/r2types/src/model.rs struct_named_or_existing 1
 crates/r2types/src/model.rs struct_with_field 1
-crates/r2types/src/model.rs unknown_alias 1
 crates/r2types/src/parameter_types.rs ParameterType 1
 crates/r2types/src/parameter_types.rs ParameterTypes 1
 crates/r2types/src/parameter_types.rs SlotType 1

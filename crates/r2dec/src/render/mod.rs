@@ -273,6 +273,7 @@ fn ready_with_carriers(c: CFunction, tags: &tags::Tags) -> crate::codegen::Emiss
             }),
     );
     let declared = tags.definitions(&c);
+    unhide_typedefs(&c);
     let mut ready = prepare_function_for_emission(c);
     ready.set_aggregate_definitions(
         (carriers.into_iter())
@@ -282,6 +283,45 @@ fn ready_with_carriers(c: CFunction, tags: &tags::Tags) -> crate::codegen::Emiss
     );
     ready.set_bitvector_helpers(helpers);
     ready
+}
+
+/// Renames each parameter and local that hides a record's typedef name from a type spelled in its
+/// scope: C has one name space for both (C17 6.2.3), and a tag its own. O(types + symbols).
+fn unhide_typedefs(c: &CFunction) {
+    let mut spelled = std::collections::BTreeSet::new();
+    let mut pending = Vec::new();
+    let mut note = |ty: &CType, spelled: &mut std::collections::BTreeSet<String>| {
+        pending.push(ty.clone());
+        while let Some(ty) = pending.pop() {
+            if let Some((r2ssa::AggregateName::Typedef(name), _)) = tags::tag_of(&ty, &mut pending)
+            {
+                spelled.insert(name);
+            }
+        }
+    };
+    (c.locals.iter()).for_each(|local| note(&local.ty, &mut spelled));
+    for decl in &c.externs {
+        note(&decl.ret_type, &mut spelled);
+        (decl.params.iter().flatten()).for_each(|param| note(param, &mut spelled));
+    }
+    (c.body.iter()).for_each(|stmt| stmt.visit_types(&mut |ty| note(ty, &mut spelled)));
+    let mut symbols = c.symbols.borrow_mut();
+    let mut hiding = Vec::new();
+    let params = c.params.iter().map(|param| param.name).collect::<Vec<_>>();
+    hiding.extend((symbols.iter()).filter_map(|(id, symbol)| {
+        (!params.contains(&id) && spelled.contains(&*symbol.name)).then_some(id)
+    }));
+    // A parameter hides the name from the parameters after it, and from the body.
+    for param in c.params.iter().rev() {
+        if spelled.contains(symbols.name(param.name)) {
+            hiding.push(param.name);
+        }
+        note(&param.ty, &mut spelled);
+    }
+    for id in hiding {
+        let name = symbols.name(id).to_owned();
+        symbols.rename(id, format!("{name}_"));
+    }
 }
 
 /// D1.1: SD's stages over the placed body, each kept only while the control certificate still holds
@@ -594,6 +634,7 @@ fn returned_type(input: &RenderInput<'_>, tags: &tags::Tags) -> CType {
         r2types::ResultHeader::Declared(declared)
         | r2types::ResultHeader::Carrier { declared, .. } => {
             calls::spellable(declared, &|tag, union| tags.names(tag, union))
+                .or_else(|| calls::undefined_record_pointer(declared))
                 .unwrap_or_else(|| declared.clone())
         }
     }

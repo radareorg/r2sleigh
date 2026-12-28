@@ -1994,7 +1994,7 @@ pub struct CTypedefDef {
 pub struct CAggregateDef {
     /// `struct` or `union`, as the tag was introduced.
     pub is_union: bool,
-    pub name: String,
+    pub name: r2ssa::AggregateName,
     /// Each member's declared type and name, in offset order; none declares the tag alone (C has
     /// no empty aggregate), which a pointer to it needs.
     pub members: Vec<(CType, String)>,

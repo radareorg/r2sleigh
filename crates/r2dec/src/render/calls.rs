@@ -1,7 +1,7 @@
 //! D2's calls: one written from its callsite certificate, to the callee r2types resolved or
 //! through the value an indirect call reaches (doc/adr-decompiler-rewrite.md); any other is a gap.
 
-use r2source::{SourceAbove, SourceResultWidth};
+use r2source::{AggregateName, SourceAbove, SourceResultWidth};
 use r2ssa::{
     CallSiteTransfer, CanonicalStorageId, InstId, InstPayload, MachineType, SSAOp,
     SemanticObligationInventory, SemanticObligationKind, SsaArtifact, ValueId,
@@ -155,7 +155,7 @@ impl Prototype {
     pub(super) fn of(
         signature: &r2types::FunctionType,
         fixed: usize,
-        names: &dyn Fn(&str, bool) -> bool,
+        names: &dyn Fn(&AggregateName, bool) -> bool,
     ) -> Option<Self> {
         if signature.params.len() != fixed {
             return None;
@@ -176,7 +176,7 @@ impl Prototype {
         signature: &r2types::FunctionType,
         fixed: usize,
         unproven: Option<u32>,
-        names: &dyn Fn(&str, bool) -> bool,
+        names: &dyn Fn(&AggregateName, bool) -> bool,
     ) -> Option<Self> {
         let mut prototype = Self::of(signature, fixed, names)?;
         // A body-proven pointer whose pointee the unit cannot spell is `void *`, as its header says.
@@ -361,7 +361,7 @@ fn at_width(
 
 /// `ty` as C spells it: a scalar, `void`, a tag `names` admits, or a pointer to or function of such;
 /// a typedef is its target, `char` and the prelude's own excepted.
-pub(super) fn spellable(ty: &CType, names: &dyn Fn(&str, bool) -> bool) -> Option<CType> {
+pub(super) fn spellable(ty: &CType, names: &dyn Fn(&AggregateName, bool) -> bool) -> Option<CType> {
     match ty {
         CType::Void | CType::Bool | CType::Float(32 | 64) => Some(ty.clone()),
         CType::Int {
@@ -403,9 +403,35 @@ pub(super) fn untagged_pointer(ty: &CType) -> Option<CType> {
     })
 }
 
+/// A pointer to a record only a typedef names, where the unit can declare no such name: C takes no
+/// undeclared typedef name, so the pointee is marked unproven (doc/adr-declared-types.md). A call
+/// whose prototype needs one is refused instead.
+pub(super) fn undefined_record_pointer(ty: &CType) -> Option<CType> {
+    fn names_one(ty: &CType) -> bool {
+        match ty {
+            CType::Struct(name) | CType::Union(name) => matches!(name, AggregateName::Typedef(_)),
+            CType::Pointer(inner)
+            | CType::Array(inner, _)
+            | CType::Const(inner)
+            | CType::UnprototypedFunction(inner)
+            | CType::Typedef { ty: inner, .. } => names_one(inner),
+            CType::Function { ret, params } => names_one(ret) || params.iter().any(names_one),
+            _ => false,
+        }
+    }
+    let pointer = matches!(
+        ty.unaliased(),
+        CType::Pointer(_) | CType::Function { .. } | CType::UnprototypedFunction(_)
+    );
+    (pointer && names_one(ty)).then(|| {
+        r2il::refusal_evidence!("pointee-undefined", "{ty:?} is a pointer to no stated type");
+        r2types::unproven_pointer()
+    })
+}
+
 /// What a pointer points at, as C spells it: a tag `names` admits behind a pointer, qualified,
 /// typedef'd or neither, or any spellable type.
-fn pointee_spelling(ty: &CType, names: &dyn Fn(&str, bool) -> bool) -> Option<CType> {
+fn pointee_spelling(ty: &CType, names: &dyn Fn(&AggregateName, bool) -> bool) -> Option<CType> {
     match ty {
         CType::Struct(tag) => names(tag, false).then(|| ty.clone()),
         CType::Union(tag) => names(tag, true).then(|| ty.clone()),
@@ -861,7 +887,7 @@ mod tests {
     /// A pointer's pointee typedef is its target, except `char` and a prelude typedef, kept by name.
     #[test]
     fn a_pointee_typedef_is_its_target_but_char_and_the_prelude_keep_their_names() {
-        let names = |_: &str, _: bool| false;
+        let names = |_: &AggregateName, _: bool| false;
         let pointer = |ty: CType| CType::Pointer(Box::new(ty));
         let size = CType::named("size_t", CType::u64());
         assert_eq!(
@@ -899,7 +925,7 @@ mod tests {
     /// Only a pointer r2types reads from the body prints as the one claiming no pointee.
     #[test]
     fn an_unspellable_analysed_pointer_claims_no_pointee() {
-        let tagged = CType::Pointer(Box::new(CType::Struct("s".to_owned())));
+        let tagged = CType::Pointer(Box::new(CType::Struct(AggregateName::tag("s"))));
         assert_eq!(analysed_pointer(&tagged), Some(r2types::unproven_pointer()));
         assert_eq!(analysed_pointer(&CType::u64()), None);
     }
@@ -1063,7 +1089,7 @@ mod tests {
             bases: vec![r2source::Basis::Declared; 2],
             variadic: false,
         };
-        let none = |_: &str, _: bool| false;
+        let none = |_: &AggregateName, _: bool| false;
         let header = Prototype::of_projection(&signature, 2, None, &none).expect("spelled");
         assert_eq!(header.params, vec![Some(int32), Some(CType::Float(64))]);
         assert_eq!(header.ret, Some(CType::uint(64)));
@@ -1085,7 +1111,7 @@ mod tests {
     #[test]
     fn a_prototype_names_a_struct_only_where_the_unit_names_it() {
         let node = CType::Pointer(Box::new(CType::Const(Box::new(CType::Struct(
-            "node".to_string(),
+            AggregateName::tag("node"),
         )))));
         let int32 = CType::Int {
             bits: 32,
@@ -1104,7 +1130,9 @@ mod tests {
         };
         let unnamed = Prototype::of(&signature, 2, &|_, _| false).map(|p| p.params);
         assert_eq!(unnamed, Some(vec![None, Some(binary.clone())]));
-        let named = Prototype::of(&signature, 2, &|tag, union| tag == "node" && !union);
+        let named = Prototype::of(&signature, 2, &|tag, union| {
+            *tag == AggregateName::tag("node") && !union
+        });
         assert_eq!(
             named.map(|p| p.params),
             Some(vec![Some(node), Some(binary)])
@@ -1112,15 +1140,19 @@ mod tests {
         // `Node *` where `typedef struct Node Node`: the pointer names the struct.
         let typedefed = CType::Pointer(Box::new(CType::named(
             "Node",
-            CType::Struct("Node".to_string()),
+            CType::Struct(AggregateName::tag("Node")),
         )));
-        let spelled = spellable(&typedefed, &|tag, union| tag == "Node" && !union);
+        let spelled = spellable(&typedefed, &|tag, union| {
+            *tag == AggregateName::tag("Node") && !union
+        });
         assert_eq!(
             spelled,
-            Some(CType::Pointer(Box::new(CType::Struct("Node".to_string()))))
+            Some(CType::Pointer(Box::new(CType::Struct(AggregateName::tag(
+                "Node"
+            )))))
         );
         let by_value = r2types::FunctionType {
-            params: vec![CType::Struct("node".to_string())],
+            params: vec![CType::Struct(AggregateName::tag("node"))],
             result_basis: r2source::Basis::Declared,
             bases: vec![r2source::Basis::Declared],
             ..signature
@@ -1129,7 +1161,7 @@ mod tests {
         assert_eq!(by_value, Some(vec![None]));
         assert_eq!(
             spellable(
-                &CType::named("Node", CType::Struct("Node".into())),
+                &CType::named("Node", CType::Struct(AggregateName::tag("Node"))),
                 &|_, _| true
             ),
             None

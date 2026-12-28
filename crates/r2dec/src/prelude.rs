@@ -679,6 +679,12 @@ pub(crate) fn is_unread_slot(ty: &CType) -> bool {
     matches!(ty.prelude(), Some(r2types::PreludeTypedef::UnreadSlot))
 }
 
+/// The tag under which a record only a typedef names is declared and not laid out: C declares no
+/// typedef incomplete without one, and the prefix says it is r2s's (doc/adr-declared-types.md).
+pub(crate) fn incomplete_tag(typedef: &str) -> String {
+    format!("r2sleigh_incomplete_{typedef}")
+}
+
 /// Every prelude typedef `ty` spells, through pointers, arrays, qualifiers and function types.
 pub(crate) fn typedefs_within(ty: &CType, out: &mut std::collections::BTreeSet<String>) {
     out.extend(result_typedef(ty));
@@ -1207,7 +1213,10 @@ int main(void)
             Some(ResidualType::Pointer)
         );
         assert_eq!(ResidualType::of(&CType::BitVector(256)), None);
-        assert_eq!(ResidualType::of(&CType::Struct("s".into())), None);
+        assert_eq!(
+            ResidualType::of(&CType::Struct(r2ssa::AggregateName::tag("s"))),
+            None
+        );
         assert_eq!(ResidualType::of(&CType::Unknown), None);
         assert_eq!(
             Helper::Residual(ResidualType::Unsigned(64)).name(),

@@ -316,10 +316,12 @@ pub(crate) fn materialize_signature_type_like(ty: CTypeLike, ptr_bits: u32) -> C
             if matches!(*inner, CTypeLike::Unknown | CTypeLike::Void)
                 || matches!(
                     inner.as_ref(),
-                    CTypeLike::Struct(name)
-                        | CTypeLike::Union(name)
-                        | CTypeLike::Enum(name)
-                        if is_unmaterialized_aggregate_name(name)
+                    CTypeLike::Struct(name) | CTypeLike::Union(name)
+                        if is_unmaterialized_aggregate_name(name.identifier())
+                )
+                || matches!(
+                    inner.as_ref(),
+                    CTypeLike::Enum(name) if is_unmaterialized_aggregate_name(name)
                 )
             {
                 return CTypeLike::Pointer(Box::new(CTypeLike::Void));
@@ -342,10 +344,10 @@ pub(crate) fn materialize_signature_type_like(ty: CTypeLike, ptr_bits: u32) -> C
             )
         }
         CTypeLike::Unknown => crate::unproven_parameter(ptr_bits.max(8)),
-        CTypeLike::Struct(name) if is_unmaterialized_aggregate_name(&name) => {
+        CTypeLike::Struct(name) if is_unmaterialized_aggregate_name(name.identifier()) => {
             crate::unproven_parameter(ptr_bits.max(8))
         }
-        CTypeLike::Union(name) if is_unmaterialized_aggregate_name(&name) => {
+        CTypeLike::Union(name) if is_unmaterialized_aggregate_name(name.identifier()) => {
             crate::unproven_parameter(ptr_bits.max(8))
         }
         CTypeLike::Enum(name) if is_unmaterialized_aggregate_name(&name) => {
@@ -477,8 +479,8 @@ pub(crate) fn render_signature_type(ty: &CTypeLike, ptr_bits: u32) -> String {
             format!("{}[{}]", render_signature_type(&inner, ptr_bits), size)
         }
         CTypeLike::Array(inner, None) => format!("{}[]", render_signature_type(&inner, ptr_bits)),
-        CTypeLike::Struct(name) => format!("struct {name}"),
-        CTypeLike::Union(name) => format!("union {name}"),
+        CTypeLike::Struct(name) => name.spelled("struct"),
+        CTypeLike::Union(name) => name.spelled("union"),
         CTypeLike::Enum(name) => format!("enum {name}"),
         CTypeLike::Typedef { name, .. } => name,
         CTypeLike::Function { .. } | CTypeLike::UnprototypedFunction(_) => "void (*)()".to_string(),
@@ -579,8 +581,8 @@ mod tests {
     fn only_a_nameless_aggregate_is_unproven() {
         let typedef = |name: &str| CTypeLike::named(name, CTypeLike::u64());
         let kinds: [&dyn Fn(&str) -> CTypeLike; 4] = [
-            &|name| CTypeLike::Struct(name.to_owned()),
-            &|name| CTypeLike::Union(name.to_owned()),
+            &|name| CTypeLike::Struct(r2source::AggregateName::tag(name)),
+            &|name| CTypeLike::Union(r2source::AggregateName::tag(name)),
             &|name| CTypeLike::Enum(name.to_owned()),
             &typedef,
         ];
@@ -637,8 +639,8 @@ mod tests {
             CTypeLike::Unknown,
             CTypeLike::Float(32),
             CTypeLike::Float(64),
-            CTypeLike::Struct("Demo".to_string()),
-            CTypeLike::Union("Demo".to_string()),
+            CTypeLike::Struct(r2source::AggregateName::tag("Demo")),
+            CTypeLike::Union(r2source::AggregateName::tag("Demo")),
             CTypeLike::typedef("demo_t"),
             // The collision worth naming: a typedef whose spelling is exactly a
             // built-in type's spelling.

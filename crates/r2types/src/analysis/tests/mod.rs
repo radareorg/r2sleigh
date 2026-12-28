@@ -145,7 +145,9 @@ fn semantic_role_summary_set(
 /// A program may call its own structure `anon_cfg`: the spelling makes no placeholder (D482).
 #[test]
 fn a_declared_struct_spelled_like_a_placeholder_keeps_its_type() {
-    let declared = CTypeLike::Pointer(Box::new(CTypeLike::Struct("anon_cfg".to_owned())));
+    let declared = CTypeLike::Pointer(Box::new(CTypeLike::Struct(r2source::AggregateName::tag(
+        "anon_cfg",
+    ))));
     let current_signature = FunctionSignatureSpec {
         ret_type: Some(CTypeLike::Void),
         params: vec![FunctionParamSpec {

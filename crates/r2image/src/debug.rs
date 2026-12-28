@@ -22,9 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gimli::{AttributeValue, DwAt};
 use r2abi::{
-    Arrival, CDataModel, DataObject, Declarations, FrameBase, Keyword, Local, Member, Parameter,
-    Prototype, Qualifiers, Record, RecordKind, Scalar, ScalarKind, Signature, StatedConvention,
-    Type, TypeGraph, TypeId, Width,
+    AggregateName, Arrival, CDataModel, DataObject, Declarations, FrameBase, Keyword, Local,
+    Member, Parameter, Prototype, Qualifiers, Record, RecordKind, Scalar, ScalarKind, Signature,
+    StatedConvention, Type, TypeGraph, TypeId, Width,
 };
 
 type Slice<'a> = gimli::EndianSlice<'a, gimli::RunTimeEndian>;
@@ -227,6 +227,8 @@ struct Reader<'u, 'd, 'a> {
     nodes: BTreeMap<Die, TypeId>,
     /// Each entry followed by its origins, nearest first, read once.
     origins: BTreeMap<Die, Vec<Die>>,
+    /// Each type entry's first typedef in entry order, the one name C has for an untagged record.
+    typedefs: BTreeMap<Die, String>,
 }
 
 impl<'u, 'd, 'a> Reader<'u, 'd, 'a> {
@@ -237,13 +239,24 @@ impl<'u, 'd, 'a> Reader<'u, 'd, 'a> {
             graph: TypeGraph::new(),
             nodes: BTreeMap::new(),
             origins: BTreeMap::new(),
+            typedefs: BTreeMap::new(),
         }
     }
 
     fn read(mut self) -> Declarations {
-        let mut found = Found::default();
+        // The typedefs first: a pointer can reach a record before its typedef's entry is read.
+        let mut declared = Vec::new();
         for unit in 0..self.units.units.len() {
-            self.read_unit(unit, &mut found);
+            self.scan_unit(unit, &mut declared);
+        }
+        let mut found = Found::default();
+        for (die, tag) in declared {
+            if tag == gimli::DW_TAG_subprogram {
+                let function = self.subprogram(die, &mut found.objects);
+                found.functions.extend(function);
+            } else {
+                found.objects.extend(self.static_object(die));
+            }
         }
         // Equal declarations of separate units are one type (D491, C17 6.2.7p1).
         let classes = self.graph.quotient();
@@ -259,19 +272,16 @@ impl<'u, 'd, 'a> Reader<'u, 'd, 'a> {
         declarations
     }
 
-    /// Every subprogram with a body, and every object at a fixed address
-    /// outside one.
-    fn read_unit(&mut self, unit: usize, found: &mut Found) {
+    /// Every subprogram and variable entry outside a body into `declared`, in walk order, and each
+    /// type entry's first typedef. O(entries of these scopes).
+    fn scan_unit(&mut self, unit: usize, declared: &mut Vec<(Die, gimli::DwTag)>) {
         let root = self.units.units[unit].header.root_offset().0;
         let mut pending = vec![Die { unit, offset: root }];
         while let Some(scope) = pending.pop() {
             for (die, tag) in self.units.children(scope) {
                 match tag {
-                    gimli::DW_TAG_subprogram => {
-                        let function = self.subprogram(die, &mut found.objects);
-                        found.functions.extend(function);
-                    }
-                    gimli::DW_TAG_variable => found.objects.extend(self.static_object(die)),
+                    gimli::DW_TAG_subprogram | gimli::DW_TAG_variable => declared.push((die, tag)),
+                    gimli::DW_TAG_typedef => self.name_target(die),
                     // A namespace or a class holds declarations of its own.
                     gimli::DW_TAG_namespace
                     | gimli::DW_TAG_structure_type
@@ -461,17 +471,23 @@ impl Reader<'_, '_, '_> {
         let Some(name) = self.name(die) else {
             return refused("a typedef with no name");
         };
+        // A body's own typedef is outside the scan.
+        self.name_target(die);
         let target = self.type_of(die);
-        // `typedef struct { ... } foo_t;` names the record only through the
-        // typedef, and a rendering has to call it something to define it.
-        if let Some(Type::Record(record)) = self.graph.get(target)
-            && record.tag.is_none()
-        {
-            let mut named = record.clone();
-            named.tag = Some(name.clone());
-            self.graph.define(target, Type::Record(named));
-        }
         Type::Typedef { name, target }
+    }
+
+    /// `typedef struct { ... } foo_t;` declares `foo_t` and no `struct foo_t` (C17 6.7.2.3p6): the
+    /// first typedef of a type entry is the name of one that has no tag.
+    fn name_target(&mut self, typedef: Die) {
+        let target = (self.own_attr(typedef, gimli::DW_AT_type))
+            .and_then(|value| self.units.resolve(typedef, value));
+        if let Some(target) = target
+            && !self.typedefs.contains_key(&target)
+            && let Some(name) = self.name(typedef)
+        {
+            self.typedefs.insert(target, name);
+        }
     }
 
     fn enumeration(&mut self, die: Die) -> Type {
@@ -608,16 +624,20 @@ impl Reader<'_, '_, '_> {
                         members.push(member);
                     }
                 }
-                // A base class is layout the model does not state.
+                // A base class is layout the model does not state; the tag still names the class.
                 gimli::DW_TAG_inheritance => {
-                    return refused("a record with a base class");
+                    return match tag {
+                        Some(tag) => Type::Opaque { keyword, tag },
+                        None => refused("an untagged record with a base class"),
+                    };
                 }
                 _ => {}
             }
         }
+        let typedef = || self.typedefs.get(&die).cloned().map(AggregateName::Typedef);
         Type::Record(Record {
             kind,
-            tag,
+            name: tag.map(AggregateName::Tag).or_else(typedef),
             size_bytes,
             members,
         })

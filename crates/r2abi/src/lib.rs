@@ -44,8 +44,8 @@ pub use prototypes::{Arrival, FrameBase, Local, Parameter, Prototype, Spelled, S
 pub use symbol::SymbolName;
 pub use syscalls::Syscalls;
 pub use types::{
-    Keyword, Member, Qualifiers, Record, RecordKind, Refusal, Scalar, ScalarKind, Signature, Type,
-    TypeGraph, TypeId, Width,
+    AggregateName, Keyword, Member, Qualifiers, Record, RecordKind, Refusal, Scalar, ScalarKind,
+    Signature, Type, TypeGraph, TypeId, Width,
 };
 
 /// The file family an architecture name belongs to.

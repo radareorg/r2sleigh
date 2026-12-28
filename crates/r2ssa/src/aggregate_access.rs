@@ -739,7 +739,7 @@ mod tests {
                 0,
                 56 * 8,
                 32,
-                "DemoStruct",
+                r2source::AggregateName::tag("DemoStruct"),
                 members,
             )],
         )
@@ -755,7 +755,7 @@ mod tests {
                 3,
                 64,
                 32,
-                "P",
+                r2source::AggregateName::tag("P"),
                 [
                     SourceAggregateMember::new(0, 1, 0, 32, "x"),
                     SourceAggregateMember::new(1, 1, 32, 32, "y"),
@@ -784,7 +784,7 @@ mod tests {
                     0,
                     160,
                     32,
-                    "R",
+                    r2source::AggregateName::tag("R"),
                     [
                         SourceAggregateMember::new(0, 3, 0, 64, "tl"),
                         SourceAggregateMember::new(1, 3, 64, 64, "br"),
@@ -797,7 +797,7 @@ mod tests {
                     4,
                     32,
                     32,
-                    "U",
+                    r2source::AggregateName::tag("U"),
                     [
                         SourceAggregateMember::new(0, 1, 0, 32, "a"),
                         SourceAggregateMember::new(1, 1, 0, 32, "b"),
@@ -890,7 +890,7 @@ mod tests {
                     0,
                     256,
                     32,
-                    "S",
+                    r2source::AggregateName::tag("S"),
                     [
                         SourceAggregateMember::new(0, 2, 0, 128, "p"),
                         SourceAggregateMember::new(1, 4, 128, 128, "a"),
@@ -901,7 +901,7 @@ mod tests {
                     3,
                     64,
                     32,
-                    "P",
+                    r2source::AggregateName::tag("P"),
                     [
                         SourceAggregateMember::new(0, 1, 0, 32, "x"),
                         SourceAggregateMember::new(1, 1, 32, 32, "y"),
@@ -954,7 +954,14 @@ mod tests {
                 SourceType::new(0, SourceTypeKind::SignedInteger, 32, 32),
                 SourceType::new(1, SourceTypeKind::Struct { aggregate_id: 0 }, 96, 32),
             ],
-            [SourceAggregateLayout::new(0, 1, 96, 32, "s3", members)],
+            [SourceAggregateLayout::new(
+                0,
+                1,
+                96,
+                32,
+                r2source::AggregateName::tag("s3"),
+                members,
+            )],
         )
         .expect("valid s3 graph");
         let slot = crate::SourceStackSlotSpec::new_local(
@@ -1026,7 +1033,7 @@ mod tests {
                 level + 1,
                 32,
                 32,
-                format!("level{level}"),
+                r2source::AggregateName::tag(format!("level{level}")),
                 members,
             ));
         }

@@ -158,7 +158,7 @@ fn a_local_array_and_a_local_struct_are_declared_whole() {
     let Some(Type::Record(record)) = graph.get(node) else {
         panic!("c is {:?}", graph.get(c.ty));
     };
-    assert_eq!(record.tag.as_deref(), Some("node"));
+    assert_eq!(record.name, Some(AggregateName::tag("node")));
     let offsets = record
         .members
         .iter()
@@ -364,7 +364,13 @@ fn a_function_scope_static_and_a_two_dimensional_array_are_objects() {
         Some("point_t origin")
     );
     let (record, _) = graph.peel(origin.ty);
-    assert_eq!(graph.tag(record), Some("point_t"));
+    let Some(Type::Record(record)) = graph.get(record) else {
+        panic!("origin is a record");
+    };
+    assert_eq!(
+        record.name,
+        Some(AggregateName::Typedef("point_t".to_owned()))
+    );
 }
 
 /// Two units each define a `static helper`. Keyed by name, the second

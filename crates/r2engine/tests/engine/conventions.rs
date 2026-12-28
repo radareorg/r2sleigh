@@ -472,11 +472,15 @@ fn classed_graph(nodes: &[((K, u64), C)]) -> r2source::SourceTypeGraph {
     r2source::SourceTypeGraph::from_parts(SourceTypeGraphParts {
         types: types.collect(),
         aggregates: vec![
-            SourceAggregateLayout::new(0, 13, 32, 32, "s", member()),
-            SourceAggregateLayout::new(1, 14, 32, 32, "u", member()),
+            SourceAggregateLayout::new(0, 13, 32, 32, r2source::AggregateName::tag("s"), member()),
+            SourceAggregateLayout::new(1, 14, 32, 32, r2source::AggregateName::tag("u"), member()),
         ],
         signatures: vec![SourceCodeSignature::new(0, 17, [2], false, true)],
-        opaque_tags: vec![SourceOpaqueTag::new(0, SourceTagKeyword::Struct, "FILE")],
+        opaque_tags: vec![SourceOpaqueTag::new(
+            0,
+            SourceTagKeyword::Struct,
+            r2source::AggregateName::tag("FILE"),
+        )],
         ..SourceTypeGraphParts::default()
     })
     .expect("a graph")

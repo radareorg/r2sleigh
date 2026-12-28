@@ -1,3 +1,5 @@
+use r2source::AggregateName;
+
 use crate::model::{Signedness, Type, TypeArena, TypeId};
 
 /// What every bit-vector struct tag starts with.
@@ -44,8 +46,8 @@ pub enum CTypeLike {
     BitVector(u32),
     Pointer(Box<CTypeLike>),
     Array(Box<CTypeLike>, Option<usize>),
-    Struct(String),
-    Union(String),
+    Struct(AggregateName),
+    Union(AggregateName),
     Enum(String),
     /// A name the source gave a type, with what the name stands for.
     ///
@@ -261,22 +263,14 @@ impl CTypeLike {
         }
     }
 
-    /// The aggregate tag this type is, through any number of names.
+    /// Whether this is a struct or union, through any names.
     ///
     /// A name is transparent: `bz_stream` naming `struct type_0x5e55` is that
     /// struct. Ten structural tests had to learn this one regression at a
     /// time, so the questions they ask live here and look through names by
     /// construction rather than by each caller remembering to.
-    pub fn aggregate_tag(&self) -> Option<&str> {
-        match self.unaliased() {
-            CTypeLike::Struct(name) | CTypeLike::Union(name) => Some(name),
-            _ => None,
-        }
-    }
-
-    /// Whether this is a struct or union, through any names.
     pub fn is_aggregate(&self) -> bool {
-        self.aggregate_tag().is_some()
+        matches!(self.unaliased(), CTypeLike::Struct(_) | CTypeLike::Union(_))
     }
 
     /// Whether this is an array, through any names.
@@ -350,7 +344,9 @@ pub(crate) fn to_c_type_like(arena: &TypeArena, ty: TypeId) -> CTypeLike {
             CTypeLike::Array(Box::new(to_c_type_like(arena, *elem)), *len)
         }
         // An empty tag is no C identifier: a shape no declaration names (D482).
-        Type::Struct(shape) => CTypeLike::Struct(shape.name.clone().unwrap_or_default()),
+        Type::Struct(shape) => {
+            CTypeLike::Struct(AggregateName::Tag(shape.name.clone().unwrap_or_default()))
+        }
         Type::Function { params, ret, .. } => CTypeLike::Function {
             ret: Box::new(to_c_type_like(arena, *ret)),
             params: params
@@ -358,17 +354,7 @@ pub(crate) fn to_c_type_like(arena: &TypeArena, ty: TypeId) -> CTypeLike {
                 .map(|param| to_c_type_like(arena, *param))
                 .collect(),
         },
-        Type::UnknownAlias(name) if name == "void" => CTypeLike::Void,
-        Type::UnknownAlias(name) if name.starts_with("struct ") => {
-            CTypeLike::Struct(name.trim_start_matches("struct ").to_string())
-        }
-        Type::UnknownAlias(name) if name.starts_with("union ") => {
-            CTypeLike::Union(name.trim_start_matches("union ").to_string())
-        }
-        Type::UnknownAlias(name) if name.starts_with("enum ") => {
-            CTypeLike::Enum(name.trim_start_matches("enum ").to_string())
-        }
-        Type::UnknownAlias(name) => CTypeLike::typedef(name.clone()),
+        Type::Nominal(named) => named.clone(),
     }
 }
 
@@ -413,8 +399,8 @@ pub(crate) fn render_c_type_like(ty: &CTypeLike) -> String {
         CTypeLike::Pointer(inner) => format!("{}*", render_c_type_like(inner)),
         CTypeLike::Array(inner, Some(size)) => format!("{}[{}]", render_c_type_like(inner), size),
         CTypeLike::Array(inner, None) => format!("{}[]", render_c_type_like(inner)),
-        CTypeLike::Struct(name) => format!("struct {name}"),
-        CTypeLike::Union(name) => format!("union {name}"),
+        CTypeLike::Struct(name) => name.spelled("struct"),
+        CTypeLike::Union(name) => name.spelled("union"),
         CTypeLike::Enum(name) => format!("enum {name}"),
         CTypeLike::Typedef { name, .. } => name.clone(),
         CTypeLike::Const(inner) => format!("const {}", render_c_type_like(inner)),
@@ -565,7 +551,7 @@ impl SourceConversion<'_> {
                 .filter(|aggregate| {
                     aggregate.id() == aggregate_id && aggregate.type_id() == type_id
                 })
-                .map(|aggregate| aggregate.name().to_owned())
+                .map(|aggregate| aggregate.name().clone())
         };
         let ty = match source_type.kind() {
             SourceTypeKind::SignedInteger => CTypeLike::Int {
@@ -638,12 +624,12 @@ impl SourceConversion<'_> {
             .graph
             .opaque_tags()
             .get(usize::try_from(tag_id).ok()?)?;
-        let name = tag.name().to_owned();
+        let name = tag.name().clone();
         Some(match tag.keyword() {
             SourceTagKeyword::Struct => CTypeLike::Struct(name),
             SourceTagKeyword::Union => CTypeLike::Union(name),
-            SourceTagKeyword::Enum => CTypeLike::Enum(name),
-            SourceTagKeyword::Typedef => CTypeLike::typedef(name),
+            SourceTagKeyword::Enum => CTypeLike::Enum(name.identifier().to_owned()),
+            SourceTagKeyword::Typedef => CTypeLike::typedef(name.identifier()),
         })
     }
 
@@ -898,9 +884,12 @@ fn parse_normalized(spelling: &str, ptr_bits: u32) -> Option<CTypeLike> {
         return Some(CTypeLike::BitVector(bits));
     }
     for (keyword, build) in [
-        ("struct ", CTypeLike::Struct as fn(String) -> CTypeLike),
-        ("union ", CTypeLike::Union as fn(String) -> CTypeLike),
-        ("enum ", CTypeLike::Enum as fn(String) -> CTypeLike),
+        (
+            "struct ",
+            (|tag| CTypeLike::Struct(AggregateName::Tag(tag))) as fn(String) -> CTypeLike,
+        ),
+        ("union ", |tag| CTypeLike::Union(AggregateName::Tag(tag))),
+        ("enum ", CTypeLike::Enum),
     ] {
         if let Some(name) = spelling.strip_prefix(keyword) {
             let name = name.trim();
@@ -1192,7 +1181,7 @@ mod tests {
     /// than at each point one is consumed.
     #[test]
     fn radare_dotted_spellings_reach_the_same_type() {
-        let foo = CTypeLike::Pointer(Box::new(CTypeLike::Struct("Foo".to_string())));
+        let foo = CTypeLike::Pointer(Box::new(CTypeLike::Struct(AggregateName::tag("Foo"))));
         for spelling in ["struct.Foo*", "struct.Foo *", "struct Foo*", "struct Foo *"] {
             assert_eq!(
                 parse_c_type_like(spelling, 64),
@@ -1203,7 +1192,7 @@ mod tests {
         assert_eq!(
             parse_c_type_like("union.Bar*", 64),
             Some(CTypeLike::Pointer(Box::new(CTypeLike::Union(
-                "Bar".to_string()
+                AggregateName::tag("Bar")
             ))))
         );
         assert_eq!(
@@ -1275,8 +1264,8 @@ mod tests {
             CTypeLike::Bool,
             CTypeLike::Float(32),
             CTypeLike::Float(64),
-            CTypeLike::Struct("Demo".to_string()),
-            CTypeLike::Union("Demo".to_string()),
+            CTypeLike::Struct(AggregateName::tag("Demo")),
+            CTypeLike::Union(AggregateName::tag("Demo")),
             CTypeLike::Enum("Demo".to_string()),
             CTypeLike::typedef("demo_t"),
             CTypeLike::Unknown,
@@ -1367,7 +1356,7 @@ mod tests {
             ),
             (
                 "struct Demo *",
-                CTypeLike::Pointer(Box::new(CTypeLike::Struct("Demo".to_string()))),
+                CTypeLike::Pointer(Box::new(CTypeLike::Struct(AggregateName::tag("Demo")))),
             ),
             (
                 "__uint128_t",
@@ -1447,7 +1436,7 @@ mod tests {
             "int32_t"
         );
         assert_eq!(
-            render_c_type_like(&CTypeLike::Struct("Demo".to_string())),
+            render_c_type_like(&CTypeLike::Struct(AggregateName::tag("Demo"))),
             "struct Demo"
         );
     }

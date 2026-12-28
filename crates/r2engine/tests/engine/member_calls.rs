@@ -81,7 +81,7 @@ fn declaring(shape: Shape) -> r2abi::Declarations {
     };
     let big = graph.add(Type::Record(Record {
         kind: RecordKind::Struct,
-        tag: Some("big".to_owned()),
+        name: Some(r2abi::AggregateName::tag("big")),
         size_bytes: 24,
         members: vec![
             field("a", long, 0),
@@ -110,7 +110,7 @@ fn declaring(shape: Shape) -> r2abi::Declarations {
     let function_pointer = graph.add(Type::Pointer { target: code });
     let ops = graph.add(Type::Record(Record {
         kind: RecordKind::Struct,
-        tag: Some("ops".to_owned()),
+        name: Some(r2abi::AggregateName::tag("ops")),
         size_bytes: 16,
         members: vec![
             field("o", void_pointer, 0),

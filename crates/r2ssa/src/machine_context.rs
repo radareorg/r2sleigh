@@ -3311,7 +3311,7 @@ mod tests {
                 0,
                 56 * 8,
                 32,
-                "DemoStruct",
+                r2source::AggregateName::tag("DemoStruct"),
                 members,
             )],
         )
@@ -3355,7 +3355,7 @@ mod tests {
                 0,
                 32,
                 32,
-                "OneField",
+                r2source::AggregateName::tag("OneField"),
                 [SourceAggregateMember::new(0, 1, 0, 32, "value")],
             )],
         )
@@ -3423,7 +3423,10 @@ mod tests {
         let graph = interface.type_graph().expect("retained exact graph");
         assert_eq!(graph.schema_version(), SOURCE_TYPE_GRAPH_SCHEMA_VERSION);
         assert_eq!(graph.types().len(), 3);
-        assert_eq!(graph.aggregates()[0].name(), "DemoStruct");
+        assert_eq!(
+            graph.aggregates()[0].name(),
+            &r2source::AggregateName::tag("DemoStruct")
+        );
         assert_eq!(graph.aggregates()[0].members()[2].offset_bits(), 8 * 8);
         assert_eq!(graph.aggregates()[0].members()[13].offset_bits(), 52 * 8);
 

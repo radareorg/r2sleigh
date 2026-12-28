@@ -10,7 +10,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use r2abi::{CDataModel, Keyword, Member, Qualifiers, Record, RecordKind, Scalar, ScalarKind};
+use r2abi::{
+    AggregateName, CDataModel, Keyword, Member, Qualifiers, Record, RecordKind, Scalar, ScalarKind,
+};
 use r2abi::{Signature, Type, TypeGraph, TypeId};
 use r2source::{
     SourceAggregateLayout, SourceAggregateMember, SourceCarrierKind, SourceCarrierProjection,
@@ -28,12 +30,12 @@ pub(crate) struct Interned<'a> {
     /// One node per scalar shape, and one `void`.
     leaves: BTreeMap<(u8, u64), u32>,
     /// One row per incomplete tag.
-    tags: BTreeMap<(u8, String), u32>,
+    tags: BTreeMap<(u8, AggregateName), u32>,
     /// Which declared record each aggregate name stands for: a consumer finds
     /// a layout by its name, so one name has one layout.
-    names: BTreeMap<String, TypeId>,
+    names: BTreeMap<AggregateName, TypeId>,
     /// Record names an earlier graph laid out ([`Interned::then`]): a later record of one is its tag.
-    held: BTreeSet<String>,
+    held: BTreeSet<AggregateName>,
     /// The node each typedef or scalar name stands at, and the structure it names.
     named: BTreeMap<String, (u32, u32)>,
     /// Names bound to two structures: each names neither, so `finish` drops its alias (D487).
@@ -256,14 +258,22 @@ impl<'a> Interned<'a> {
             // A name over a scalar the target's model leaves unstated is that name alone.
             Type::Scalar(scalar) => (self.scalar(scalar)).or_else(|| {
                 self.name_of(ty)
-                    .map(|name| self.opaque(Keyword::Typedef, &name))
+                    .map(|name| self.opaque(Keyword::Typedef, AggregateName::Typedef(name)))
             }),
             Type::Enum { underlying, .. } => self.node(*underlying),
             Type::Pointer { target } => Some(self.pointer(id, *target)),
             Type::Array { element, count } => self.array(*element, *count),
             Type::Record(record) => Some(self.record(id, record)),
             Type::Code(signature) => self.code(signature),
-            Type::Opaque { keyword, tag } => Some(self.opaque(*keyword, tag)),
+            Type::Opaque { keyword, tag } => {
+                let name = match keyword {
+                    Keyword::Typedef => AggregateName::Typedef(tag.clone()),
+                    Keyword::Struct | Keyword::Union | Keyword::Enum => {
+                        AggregateName::Tag(tag.clone())
+                    }
+                };
+                Some(self.opaque(*keyword, name))
+            }
             Type::Typedef { .. } | Type::Qualified { .. } | Type::Refused(_) => None,
         };
         self.nodes.insert(id, placed);
@@ -385,24 +395,18 @@ impl<'a> Interned<'a> {
         Some(self.push(kind, size, align))
     }
 
-    fn opaque(&mut self, keyword: Keyword, tag: &str) -> u32 {
+    fn opaque(&mut self, keyword: Keyword, name: AggregateName) -> u32 {
         let (key, keyword) = match keyword {
             Keyword::Struct => (0, SourceTagKeyword::Struct),
             Keyword::Union => (1, SourceTagKeyword::Union),
             Keyword::Enum => (2, SourceTagKeyword::Enum),
             Keyword::Typedef => (3, SourceTagKeyword::Typedef),
         };
-        let row = match self.tags.get(&(key, tag.to_owned())) {
-            Some(row) => *row,
-            None => {
-                let row = self.parts.opaque_tags.len() as u32;
-                self.parts
-                    .opaque_tags
-                    .push(SourceOpaqueTag::new(row, keyword, tag));
-                self.tags.insert((key, tag.to_owned()), row);
-                row
-            }
-        };
+        let fresh = self.parts.opaque_tags.len() as u32;
+        let row = *(self.tags.entry((key, name.clone()))).or_insert(fresh);
+        if row == fresh {
+            (self.parts.opaque_tags).push(SourceOpaqueTag::new(row, keyword, name));
+        }
         self.push(SourceTypeKind::Opaque { tag_id: row }, 0, 0)
     }
 
@@ -443,13 +447,14 @@ impl<'a> Interned<'a> {
 impl Interned<'_> {
     /// A record with the layout it states, placed before its members so a
     /// member pointing back at it names it. One the contract cannot state is
-    /// its tag, incomplete, and one with no tag is nothing the graph
+    /// its name, incomplete, and one with no name is nothing the graph
     /// describes.
     fn record(&mut self, id: TypeId, record: &Record) -> u32 {
         let slot = self.push(SourceTypeKind::Void, 0, 0);
         self.nodes.insert(id, Some(slot));
         self.records.insert(slot);
-        let Some(tag) = record.tag.clone().filter(|tag| is_identifier(tag)) else {
+        let stated = record.name.clone();
+        let Some(name) = stated.filter(|name| is_identifier(name.identifier())) else {
             r2il::refusal_evidence!(
                 "declared-types",
                 "a record with no name of its own to define it by is left undescribed"
@@ -457,18 +462,18 @@ impl Interned<'_> {
             return slot;
         };
         // A consumer finds a layout by its name, so a second record of one
-        // name is that tag and no layout.
+        // name is that name and no layout.
         let own_name =
-            !self.held.contains(&tag) && self.names.get(&tag).is_none_or(|own| *own == id);
-        if own_name && self.layout(slot, &tag, record).is_some() {
-            self.names.insert(tag, id);
+            !self.held.contains(&name) && self.names.get(&name).is_none_or(|own| *own == id);
+        if own_name && self.layout(slot, &name, record).is_some() {
+            self.names.insert(name, id);
             return slot;
         }
         let keyword = match record.kind {
             RecordKind::Struct => Keyword::Struct,
             RecordKind::Union => Keyword::Union,
         };
-        let opaque = self.opaque(keyword, &tag);
+        let opaque = self.opaque(keyword, name);
         let kind = self.parts.types[opaque as usize].kind();
         // The slot stands for the record; the node just pushed is the same
         // tag, and nothing names it.
@@ -478,7 +483,7 @@ impl Interned<'_> {
     }
 
     /// The record's layout as the next aggregate row, where it is one.
-    fn layout(&mut self, slot: u32, tag: &str, record: &Record) -> Option<()> {
+    fn layout(&mut self, slot: u32, name: &AggregateName, record: &Record) -> Option<()> {
         let size = record.size_bytes.checked_mul(8).filter(|size| *size > 0)?;
         let last = record.members.len().saturating_sub(1);
         let mut members = Vec::new();
@@ -495,11 +500,11 @@ impl Interned<'_> {
             RecordKind::Union => SourceTypeKind::Union { aggregate_id: row },
         };
         self.set(slot, kind, size, align);
-        let aggregate = SourceAggregateLayout::new(row, slot, size, align, tag, members);
+        let aggregate = SourceAggregateLayout::new(row, slot, size, align, name.clone(), members);
         if !self.parts.aggregate_is_consistent(&aggregate) {
             r2il::refusal_evidence!(
                 "declared-types",
-                "{tag}: the layout it states is not one a record can have"
+                "{name:?}: the layout it states is not one a record can have"
             );
             return None;
         }
@@ -621,7 +626,7 @@ mod tests {
             node,
             Type::Record(Record {
                 kind: RecordKind::Struct,
-                tag: Some("node".to_owned()),
+                name: Some(AggregateName::tag("node")),
                 size_bytes: 24,
                 members: vec![
                     member("key", int, 0),
@@ -651,7 +656,7 @@ mod tests {
             panic!("{placed:?}");
         };
         let layout = &placed.aggregates()[aggregate_id as usize];
-        assert_eq!(layout.name(), "node");
+        assert_eq!(layout.name(), &AggregateName::tag("node"));
         assert_eq!(layout.size_bits(), 192);
         let offsets = layout
             .members()
@@ -690,7 +695,7 @@ mod tests {
         let int = int(&mut graph);
         let anonymous = graph.add(Type::Record(Record {
             kind: RecordKind::Struct,
-            tag: None,
+            name: None,
             size_bytes: 4,
             members: vec![],
         }));
@@ -778,7 +783,7 @@ mod tests {
                 model,
             )
         };
-        let file = CTypeLike::named("FILE", CTypeLike::Struct("_IO_FILE".to_owned()));
+        let file = CTypeLike::named("FILE", CTypeLike::Struct(AggregateName::tag("_IO_FILE")));
         assert_eq!(parameter("fclose", 0), CTypeLike::Pointer(Box::new(file)));
         let size = CTypeLike::Int {
             bits: 64,
@@ -808,7 +813,7 @@ mod tests {
             record,
             Type::Record(Record {
                 kind: RecordKind::Struct,
-                tag: Some("node".to_owned()),
+                name: Some(AggregateName::tag("node")),
                 size_bytes: 8,
                 members: vec![Member {
                     name: Some("next".to_owned()),
@@ -820,7 +825,7 @@ mod tests {
         );
         // `struct node *` reaches the record first, and `next` names it while it is placed.
         let parameter = graph.add(Type::Pointer { target: record });
-        let named = CTypeLike::named("node", CTypeLike::Struct("node".to_owned()));
+        let named = CTypeLike::named("node", CTypeLike::Struct(AggregateName::tag("node")));
         assert_eq!(
             converted(&graph, parameter, CDataModel::unstated(64)),
             CTypeLike::Pointer(Box::new(named))

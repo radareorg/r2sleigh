@@ -85,6 +85,37 @@ pub enum RecordKind {
     Union,
 }
 
+/// The one name C calls a record by: tags and typedef names are separate name spaces (C17 6.2.3).
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum AggregateName {
+    /// `struct tag { ... }`.
+    Tag(String),
+    /// `typedef struct { ... } name;`: the record has no tag, so `struct name` is another type.
+    Typedef(String),
+}
+
+impl AggregateName {
+    pub fn tag(tag: impl Into<String>) -> Self {
+        Self::Tag(tag.into())
+    }
+
+    pub fn identifier(&self) -> &str {
+        match self {
+            Self::Tag(name) | Self::Typedef(name) => name,
+        }
+    }
+
+    /// The type name C writes for a record declared under `keyword`: `struct tag`, or `name`.
+    pub fn spelled(&self, keyword: &str) -> String {
+        match self {
+            Self::Tag(tag) => format!("{keyword} {tag}"),
+            Self::Typedef(name) => name.clone(),
+        }
+    }
+}
+
 /// The keyword a tag is declared under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Keyword {
@@ -110,8 +141,8 @@ pub struct Member {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Record {
     pub kind: RecordKind,
-    /// The tag, or the name of the typedef that is the record's only name.
-    pub tag: Option<String>,
+    /// What the declaration calls it; `None` where it states neither a tag nor a typedef of it.
+    pub name: Option<AggregateName>,
     pub size_bytes: u64,
     /// In the order the declaration lists them.
     pub members: Vec<Member>,
@@ -359,16 +390,6 @@ impl TypeGraph {
         };
         visiting.remove(&id);
         size
-    }
-
-    /// What a record is called, where anything calls it.
-    pub fn tag(&self, id: TypeId) -> Option<&str> {
-        match self.get(id)? {
-            Type::Record(record) => record.tag.as_deref(),
-            Type::Enum { tag, .. } => tag.as_deref(),
-            Type::Opaque { tag, .. } => Some(tag),
-            _ => None,
-        }
     }
 
     /// The type as the declaration writes it and as the language reads it,
@@ -676,10 +697,7 @@ impl Spelling<'_> {
                     RecordKind::Struct => "struct",
                     RecordKind::Union => "union",
                 };
-                Some(joined(
-                    &format!("{keyword} {}", record.tag.as_ref()?),
-                    &inner,
-                ))
+                Some(joined(&record.name.as_ref()?.spelled(keyword), &inner))
             }
             Type::Enum { tag, underlying } => match tag {
                 Some(tag) => Some(joined(&format!("enum {tag}"), &inner)),
@@ -875,7 +893,7 @@ mod tests {
             node,
             Type::Record(Record {
                 kind: RecordKind::Struct,
-                tag: Some("node".to_owned()),
+                name: Some(AggregateName::Tag("node".to_owned())),
                 size_bytes: 16,
                 members: vec![
                     Member {
@@ -932,13 +950,13 @@ mod tests {
             bit_size: None,
         };
         let members = vec![member("_flags", int, 0), member(chain, pointer, 64)];
-        let tag = Some("_IO_FILE".to_owned());
+        let name = Some(AggregateName::Tag("_IO_FILE".to_owned()));
         let (kind, size_bytes) = (RecordKind::Struct, 16);
         graph.define(
             record,
             Type::Record(Record {
                 kind,
-                tag,
+                name,
                 size_bytes,
                 members,
             }),
@@ -1014,7 +1032,7 @@ mod tests {
                 },
                 _ => Type::Record(Record {
                     kind: RecordKind::Struct,
-                    tag: Some(name),
+                    name: Some(AggregateName::Tag(name)),
                     size_bytes: 24,
                     members: (0..draw(seed, 3))
                         .map(|at| member(seed, at, &choices))

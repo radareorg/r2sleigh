@@ -1386,7 +1386,8 @@ fn stores_through_a_struct_pointer() -> SsaArtifact {
         r2ssa::SourceAggregateMember::new(1, 1, 32, 32, "b"),
         r2ssa::SourceAggregateMember::new(2, 3, 64, 8, "c"),
     ];
-    let layout = r2ssa::SourceAggregateLayout::new(0, 0, 96, 32, "s", members);
+    let layout =
+        r2ssa::SourceAggregateLayout::new(0, 0, 96, 32, r2ssa::AggregateName::tag("s"), members);
     let graph = r2ssa::SourceTypeGraph::new(types, [layout]).expect("a struct s");
     let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
     let full = r2ssa::SourceCarrierProjection::new(r2ssa::SourceCarrierKind::Full, 0, 64);
@@ -1823,7 +1824,7 @@ fn pointer_taking(
     interface: r2ssa::SourceFunctionInterface,
 ) -> r2types::SourceOwnedCalleeSignature {
     let mut signature = int64_of_int64();
-    let pointee = r2types::CTypeLike::Struct(pointee.to_owned());
+    let pointee = r2types::CTypeLike::Struct(r2ssa::AggregateName::tag(pointee));
     signature.params = vec![r2types::CTypeLike::Pointer(Box::new(pointee))];
     r2types::SourceOwnedCalleeSignature::declared(Calling::TARGET, interface, signature, 64)
         .expect("a pointer-taking declaration")
@@ -1860,7 +1861,7 @@ fn a_declared_pointer_is_spelled_only_where_its_tag_is_stated() {
     // Two callees laying `s` out as a struct and as a union: no one declaration of `s` is C.
     let union = taking_a_tag_pointer(r2ssa::SourceTypeKind::Union { aggregate_id: 0 });
     let mut signature = int64_of_int64();
-    let pointee = r2types::CTypeLike::Union("s".to_owned());
+    let pointee = r2types::CTypeLike::Union(r2ssa::AggregateName::tag("s"));
     signature.params = vec![r2types::CTypeLike::Pointer(Box::new(pointee))];
     let as_union =
         r2types::SourceOwnedCalleeSignature::declared(0x3000, union.clone(), signature, 64)
@@ -1900,7 +1901,8 @@ fn taking_a_tag_pointer(tag: r2ssa::SourceTypeKind) -> r2ssa::SourceFunctionInte
         r2ssa::SourceType::new(3, r2ssa::SourceTypeKind::SignedInteger, 64, 64),
     ];
     let members = [r2ssa::SourceAggregateMember::new(0, 1, 0, 32, "a")];
-    let layout = r2ssa::SourceAggregateLayout::new(0, 0, 32, 32, "s", members);
+    let layout =
+        r2ssa::SourceAggregateLayout::new(0, 0, 32, 32, r2ssa::AggregateName::tag("s"), members);
     let graph = r2ssa::SourceTypeGraph::new(types, [layout]).expect("a struct s");
     let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
     let full = r2ssa::SourceCarrierProjection::new(r2ssa::SourceCarrierKind::Full, 0, 64);

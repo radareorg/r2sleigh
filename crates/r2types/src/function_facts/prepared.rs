@@ -2,6 +2,8 @@
 
 use super::*;
 
+use r2source::AggregateName;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallsiteRenderFact {
     pub callsite: InstId,
@@ -64,12 +66,12 @@ pub struct AggregateDefinition {
 /// Each aggregate of one graph whose stated offsets and size C's layout at `ptr_bits` reproduces; a
 /// bit field, a packed layout or two differing layouts of one name leave it out (D387).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AggregateDefinitions(BTreeMap<String, AggregateDefinition>);
+pub struct AggregateDefinitions(BTreeMap<AggregateName, AggregateDefinition>);
 
 impl AggregateDefinitions {
     /// One pass over the graph's layouts, grouped by name: O(members + layouts log layouts).
     pub fn of(graph: &r2ssa::SourceTypeGraph, ptr_bits: u32) -> Self {
-        let mut by_name = BTreeMap::<&str, Vec<&r2ssa::SourceAggregateLayout>>::new();
+        let mut by_name = BTreeMap::<&AggregateName, Vec<&r2ssa::SourceAggregateLayout>>::new();
         for layout in graph.aggregates() {
             by_name.entry(layout.name()).or_default().push(layout);
         }
@@ -77,20 +79,20 @@ impl AggregateDefinitions {
             (by_name.into_iter())
                 .filter_map(|(name, layouts)| {
                     let definition = agreeing(graph, layouts.into_iter(), ptr_bits)?;
-                    Some((name.to_owned(), definition))
+                    Some((name.clone(), definition))
                 })
                 .collect(),
         )
     }
 
-    pub fn get(&self, name: &str) -> Option<&AggregateDefinition> {
+    pub fn get(&self, name: &AggregateName) -> Option<&AggregateDefinition> {
         self.0.get(name)
     }
 
     /// `name`'s entry of [`Self::of`] alone, laying out only its layouts: O(layouts + its members).
     pub fn one(
         graph: &r2ssa::SourceTypeGraph,
-        name: &str,
+        name: &AggregateName,
         ptr_bits: u32,
     ) -> Option<AggregateDefinition> {
         let layouts = (graph.aggregates().iter()).filter(|layout| layout.name() == name);
@@ -99,8 +101,8 @@ impl AggregateDefinitions {
 }
 
 impl IntoIterator for AggregateDefinitions {
-    type Item = (String, AggregateDefinition);
-    type IntoIter = std::collections::btree_map::IntoIter<String, AggregateDefinition>;
+    type Item = (AggregateName, AggregateDefinition);
+    type IntoIter = std::collections::btree_map::IntoIter<AggregateName, AggregateDefinition>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()

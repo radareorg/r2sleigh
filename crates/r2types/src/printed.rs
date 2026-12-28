@@ -55,7 +55,7 @@ impl PrintedType {
     }
 
     fn record_pointer(tag: &str) -> Self {
-        let tag = CTypeLike::Struct(tag.to_owned());
+        let tag = CTypeLike::Struct(r2source::AggregateName::Tag(tag.to_owned()));
         Self(CTypeLike::Pointer(Box::new(tag)), None)
     }
 
@@ -178,7 +178,7 @@ mod tests {
             (char_pointer, unproven_pointer()),
             (CTypeLike::ptr(CTypeLike::Void), unproven_pointer()),
             (
-                CTypeLike::ptr(CTypeLike::Struct("s".into())),
+                CTypeLike::ptr(CTypeLike::Struct(r2source::AggregateName::tag("s"))),
                 unproven_pointer(),
             ),
             (CTypeLike::ptr(CTypeLike::Float(64)), unproven_pointer()),
@@ -199,7 +199,7 @@ mod tests {
     /// A record's tag prints for the parameter whose own accesses lay it out, and for no other (D884).
     #[test]
     fn a_tag_prints_only_for_its_own_base_pointer() {
-        let to = |tag: &str| CTypeLike::ptr(CTypeLike::Struct(tag.to_owned()));
+        let to = |tag: &str| CTypeLike::ptr(CTypeLike::Struct(r2source::AggregateName::tag(tag)));
         let of_body = |ty: &CTypeLike, tag| PrintedType::of_body(ty, tag).into_ty();
         assert_eq!(of_body(&to("a"), Some("a")), to("a"));
         assert_eq!(of_body(&to("b"), Some("a")), unproven_pointer());
@@ -218,7 +218,7 @@ mod tests {
         for unproven in [unproven_pointer(), array, CTypeLike::ptr(constant)] {
             assert!(holds_unproven(&unproven), "{unproven:?}");
         }
-        let tag = CTypeLike::ptr(CTypeLike::Struct("a".to_owned()));
+        let tag = CTypeLike::ptr(CTypeLike::Struct(r2source::AggregateName::tag("a")));
         for stated in [tag, unproven_result(64), CTypeLike::uint(64)] {
             assert!(!holds_unproven(&stated), "{stated:?}");
         }

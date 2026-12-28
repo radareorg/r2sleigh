@@ -751,8 +751,13 @@ fn a_named_type_is_as_wide_as_what_it_names() {
 
 #[test]
 fn a_named_aggregate_is_still_an_aggregate() {
-    let named = CTypeLike::named("bz_stream", CTypeLike::Struct("type_0x5e55".to_string()));
-    assert!(matches!(named.unaliased(), CTypeLike::Struct(tag) if tag == "type_0x5e55"));
+    let named = CTypeLike::named(
+        "bz_stream",
+        CTypeLike::Struct(r2source::AggregateName::tag("type_0x5e55")),
+    );
+    assert!(
+        matches!(named.unaliased(), CTypeLike::Struct(tag) if tag.identifier() == "type_0x5e55")
+    );
     assert_eq!(crate::convert::render_c_type_like(&named), "bz_stream");
 }
 
@@ -774,7 +779,9 @@ fn declaration_admission_canonicalizes_only_builtin_scalar_spellings() {
 
 #[test]
 fn a_recovered_type_never_demotes_a_structured_one() {
-    let existing = CTypeLike::Pointer(Box::new(CTypeLike::Struct("Node".to_string())));
+    let existing = CTypeLike::Pointer(Box::new(CTypeLike::Struct(r2source::AggregateName::tag(
+        "Node",
+    ))));
     for recovered in [
         CTypeLike::Int {
             bits: 64,
@@ -2428,7 +2435,7 @@ fn pair_graph(i_at: u64, size: u64, align: u64) -> Option<r2ssa::SourceTypeGraph
             0,
             size,
             align,
-            "pair",
+            r2source::AggregateName::tag("pair"),
             [
                 r2ssa::SourceAggregateMember::new(0, 1, 0, 8, "c"),
                 r2ssa::SourceAggregateMember::new(1, 2, i_at, 32, "i"),
@@ -2443,7 +2450,9 @@ fn pair_graph(i_at: u64, size: u64, align: u64) -> Option<r2ssa::SourceTypeGraph
 fn a_naturally_padded_aggregate_is_defined() {
     let graph = pair_graph(32, 64, 32).expect("a padded pair");
     let definitions = AggregateDefinitions::of(&graph, 64);
-    let definition = definitions.get("pair").expect("the natural layout");
+    let definition = definitions
+        .get(&r2source::AggregateName::tag("pair"))
+        .expect("the natural layout");
     assert!(!definition.is_union);
     assert_eq!(definition.members.len(), 2);
     let (ty, name) = &definition.members[1];
@@ -2455,9 +2464,15 @@ fn a_naturally_padded_aggregate_is_defined() {
 #[test]
 fn a_packed_aggregate_is_refused() {
     let graph = pair_graph(8, 40, 8).expect("a packed pair");
-    assert_eq!(AggregateDefinitions::of(&graph, 64).get("pair"), None);
+    assert_eq!(
+        AggregateDefinitions::of(&graph, 64).get(&r2source::AggregateName::tag("pair")),
+        None
+    );
     let tail = pair_graph(32, 128, 64).expect("a pair padded past its alignment");
-    assert_eq!(AggregateDefinitions::of(&tail, 64).get("pair"), None);
+    assert_eq!(
+        AggregateDefinitions::of(&tail, 64).get(&r2source::AggregateName::tag("pair")),
+        None
+    );
 }
 
 /// Facts by instruction and direction, as the render facts hold them.
@@ -3545,7 +3560,9 @@ fn a_solved_type_replaces_no_declared_parameter() {
 fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
     use crate::PointerRefusal::{ClassConflict, HandedUnproven};
     use r2source::Basis::{CarrierWidth, Declared};
-    let pointer = CTypeLike::Pointer(Box::new(CTypeLike::Struct("node".into())));
+    let pointer = CTypeLike::Pointer(Box::new(CTypeLike::Struct(r2source::AggregateName::tag(
+        "node",
+    ))));
     let unproven = crate::unproven_parameter(64);
     let long = CTypeLike::int(64);
     let spelled = |row: &crate::ParameterType| (row.ty.spelled().clone(), row.refused);
