@@ -626,6 +626,44 @@ mod tests {
         assert_eq!(kept(&diamond), [0, 1, 2, 3, 4]);
     }
 
+    /// C needs a record complete where a member holds it, and a typedef's name declared wherever a
+    /// member spells it; a tag behind a pointer or in a function's type is declared by its use.
+    #[test]
+    fn a_member_needs_the_records_it_holds_and_the_typedefs_it_spells() {
+        let tag = || CType::Struct(AggregateName::tag("tag"));
+        let typedef = || CType::Union(AggregateName::Typedef("typedef".to_owned()));
+        let pointer = |ty| CType::Pointer(Box::new(ty));
+        let function = |ret, param| CType::Function {
+            ret: Box::new(ret),
+            params: vec![CType::u64(), param].into(),
+        };
+        let needs = |ty| {
+            let members = [(ty, "m".to_owned())];
+            let names = needed_by(&members);
+            names
+                .iter()
+                .map(|name| name.identifier().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for held in [
+            CType::Array(Box::new(tag()), Some(2)),
+            CType::Const(Box::new(tag())),
+        ] {
+            assert_eq!(needs(held), ["tag"]);
+        }
+        for spelled in [
+            pointer(CType::Array(Box::new(typedef()), Some(2))),
+            pointer(CType::Const(Box::new(typedef()))),
+            pointer(CType::UnprototypedFunction(Box::new(typedef()))),
+        ] {
+            assert_eq!(needs(spelled), ["typedef"]);
+        }
+        let both = function(pointer(typedef()), pointer(typedef()));
+        assert_eq!(needs(pointer(both)), ["typedef", "typedef"]);
+        assert!(needs(pointer(function(pointer(tag()), pointer(tag())))).is_empty());
+        assert!(needs(CType::u64()).is_empty());
+    }
+
     /// Each record of a chain is needed by the one before it, one nesting level each: its members
     /// are read once whatever the depth, where a round per level read them all each time.
     #[test]

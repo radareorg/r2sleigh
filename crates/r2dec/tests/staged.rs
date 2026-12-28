@@ -1429,6 +1429,108 @@ fn an_undeclared_parameter_is_spelled_through_its_own_record() {
     assert!(!text.contains("->b") && !text.contains("->c"), "{text}");
 }
 
+/// `f(p)` loading `q` from `p + 8` and storing four bytes at `q + 4` and eight at `q + 16`.
+fn stores_through_a_loaded_pointer(interface: r2ssa::SourceFunctionInterface) -> SsaArtifact {
+    let space = r2il::SpaceId::Ram;
+    let mut block = R2ILBlock::new(0x1000, 10);
+    let loaded = Varnode::unique(0x300, 8);
+    let addr = Varnode::unique(0x800, 8);
+    block.push(R2ILOp::IntAdd {
+        dst: addr.clone(),
+        a: Varnode::register(RDI, 8),
+        b: Varnode::constant(8, 8),
+    });
+    block.push(R2ILOp::Load {
+        dst: loaded.clone(),
+        space,
+        addr,
+    });
+    for (offset, size) in [(4, 4), (16, 8)] {
+        let addr = Varnode::unique(0x100 * offset, 8);
+        block.push(R2ILOp::IntAdd {
+            dst: addr.clone(),
+            a: loaded.clone(),
+            b: Varnode::constant(offset, 8),
+        });
+        let val = Varnode::constant(1, size);
+        block.push(R2ILOp::Store { space, addr, val });
+    }
+    let target = Varnode::register(RIP, 8);
+    block.push(R2ILOp::Return { target });
+    let arch = arch();
+    let inputs = r2ssa::DecompileInputs {
+        arch: Some(&arch),
+        function_interface: Some(interface),
+        ..Default::default()
+    };
+    SsaArtifact::for_decompile_with(&[block], inputs)
+        .expect("prepared")
+        .with_name("sym.staged")
+}
+
+/// `f(struct s *)`, declared, of `struct s { int32_t a, b; struct s *next; int64_t c; }`.
+fn taking_a_linked_struct() -> r2ssa::SourceFunctionInterface {
+    let pointer = r2ssa::SourceTypeKind::Pointer {
+        target_type_id: 0,
+        const_target: false,
+    };
+    let types = [
+        r2ssa::SourceType::new(
+            0,
+            r2ssa::SourceTypeKind::Struct { aggregate_id: 0 },
+            192,
+            64,
+        ),
+        r2ssa::SourceType::new(1, r2ssa::SourceTypeKind::SignedInteger, 32, 32),
+        r2ssa::SourceType::new(2, pointer, 64, 64),
+        r2ssa::SourceType::new(3, r2ssa::SourceTypeKind::SignedInteger, 64, 64),
+    ];
+    let members = [
+        r2ssa::SourceAggregateMember::new(0, 1, 0, 32, "a"),
+        r2ssa::SourceAggregateMember::new(1, 1, 32, 32, "b"),
+        r2ssa::SourceAggregateMember::new(2, 2, 64, 64, "next"),
+        r2ssa::SourceAggregateMember::new(3, 3, 128, 64, "c"),
+    ];
+    let layout =
+        r2ssa::SourceAggregateLayout::new(0, 0, 192, 64, r2ssa::AggregateName::tag("s"), members);
+    let graph = r2ssa::SourceTypeGraph::new(types, [layout]).expect("a struct s");
+    let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
+    let full = r2ssa::SourceCarrierProjection::new(r2ssa::SourceCarrierKind::Full, 0, 64);
+    r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
+        b"staged".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [rdi],
+        r2ssa::SourceFunctionReturn::Void,
+        [],
+        [Some(r2ssa::SourceLogicalValue::new(2, full))],
+        None,
+        Some(graph),
+    )
+    .map(|interface| interface.with_types(r2source::Confidence::of(r2source::Basis::Declared)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(RSP)))
+    .and_then(|interface| interface.with_return_address_storage(register(RIP)))
+    .expect("an exact interface")
+}
+
+/// An access through a loaded pointer is a member of the record the pointer points to: the one the
+/// declaration names, or, with no declaration, the one the accesses lay out.
+#[test]
+fn an_access_through_a_loaded_pointer_is_a_member_of_its_record() {
+    let bare = untyped(r2ssa::SourceFunctionReturn::Void);
+    for (interface, tag, [narrow, wide]) in [
+        (taking_a_linked_struct(), "s", ["b", "c"]),
+        (bare, "fcn_1000_at_0", ["f_4", "f_10"]),
+    ] {
+        let (text, _) = render(stores_through_a_loaded_pointer(interface));
+        for (member, bits) in [(narrow, 32), (wide, 64)] {
+            let store = format!(
+                "r2sleigh_store_u{bits}((void*)&((struct {tag}*)tmp_1000_300_1)->{member}, "
+            );
+            assert!(text.contains(&store), "{store}: {text}");
+        }
+    }
+}
+
 /// `f(rdi)` at 0x1000 calling `target` with `rdi`, the site's result in `rax`: stored to 0x2000
 /// and returned, or, where `tail`, a jump to `target` whose result `f` returns.
 fn calling(target: u64, tail: bool) -> SsaArtifact {
