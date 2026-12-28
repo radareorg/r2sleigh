@@ -36,8 +36,8 @@ pub enum SpanRefusal {
 /// Why a parameter's accesses lay out no record at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordRefusal {
-    /// Members and refused accesses of one width are as much an array's elements as a record's
-    /// members (doc/adr-aggregates.md, the `argv` measurement); a span adds no width.
+    /// Accesses of one width are as much an array's elements as a record's members
+    /// (doc/adr-memory-places.md, invariant 6); a span or a misaligned scalar adds no width.
     OneWidth,
     /// No access is a member.
     NoMember,
@@ -174,8 +174,7 @@ pub(crate) fn layout(accesses: &[(i64, u32, Option<CTypeLike>)]) -> Result<Laid,
             refused.push((offset, width, SpanRefusal::BelowBase));
             continue;
         }
-        // C aligns a scalar to its width, so an aligned member sits where the access says.
-        if !matches!(width, 1 | 2 | 4 | 8) || offset % i64::from(width) != 0 {
+        if !matches!(width, 1 | 2 | 4 | 8) || misaligned(offset, width) {
             refused.push((offset, width, SpanRefusal::Unaligned));
             continue;
         }
@@ -185,9 +184,6 @@ pub(crate) fn layout(accesses: &[(i64, u32, Option<CTypeLike>)]) -> Result<Laid,
         }
         members.push((offset, width, ty.clone().filter(|_| agreed)));
     }
-    let mut widths = (members.iter().map(|(_, width, _)| *width))
-        .chain(refused.iter().map(|(_, width, _)| *width))
-        .collect::<BTreeSet<_>>();
     if members.is_empty() {
         return Err(RecordRefusal::NoMember);
     }
@@ -207,16 +203,24 @@ pub(crate) fn layout(accesses: &[(i64, u32, Option<CTypeLike>)]) -> Result<Laid,
             refused.push((offset, width, SpanRefusal::Straddle));
         } else {
             spans.insert((offset, width));
-            continue;
         }
-        widths.insert(width);
     }
+    let widths = (members.iter().map(|(at, width, _)| (*at, *width)))
+        .chain(refused.iter().map(|(at, width, _)| (*at, *width)))
+        .filter(|(at, width)| !matches!(width, 1 | 2 | 4 | 8) || !misaligned(*at, *width))
+        .map(|(_, width)| width)
+        .collect::<BTreeSet<_>>();
     if widths.len() < 2 {
         return Err(RecordRefusal::OneWidth);
     }
     refused.sort();
     let (definition, fields) = definition(members);
     Ok((definition, fields, spans, refused))
+}
+
+/// Whether an access of `width` bytes sits off its own alignment, where C declares no scalar member.
+fn misaligned(offset: i64, width: u32) -> bool {
+    offset % i64::from(width) != 0
 }
 
 /// One entry per `(offset, width)`, in order, with its type and whether every solved type agreed.
@@ -382,6 +386,29 @@ mod tests {
         assert_eq!(
             laid(&[(8, 8), (16, 8), (24, 8)]).map(|_| ()),
             Err(RecordRefusal::OneWidth)
+        );
+    }
+
+    /// lz4 `LZ4_compress_destSize` hashes `src` and `src + 1` at 4 and 8 bytes. C aligns no
+    /// 4 or 8-byte member at 1, so the second width is no evidence and `const char*` gets no tag.
+    #[test]
+    fn a_misaligned_scalar_adds_no_width() {
+        for accesses in [
+            &[(0, 4), (0, 8), (1, 4), (1, 8)][..],
+            &[(0, 4), (1, 8)],
+            &[(0, 4), (6, 8)],
+        ] {
+            assert_eq!(
+                laid(accesses).map(|_| ()),
+                Err(RecordRefusal::OneWidth),
+                "{accesses:?}"
+            );
+        }
+        assert!(laid(&[(0, 8), (4, 4)]).is_ok(), "an aligned one still does");
+        // sqlite `sqlite3VtabOverloadFunction` copies a record 16 bytes at a time, two members each.
+        assert!(
+            laid(&[(0, 8), (8, 8), (24, 16)]).is_ok(),
+            "a block copy still does"
         );
     }
 
