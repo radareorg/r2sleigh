@@ -1079,6 +1079,10 @@ class AbiLayout(unittest.TestCase):
                          {"struct T": [(0, 1, ct.parse_type("uint8_t"))], "T": [(0, 4, ct.parse_type("int32_t"))]})
         self.assertEqual(set(sv.layouts("struct T {\n    uint8_t b;\n};\n")), {"struct T"})
 
+    def test_an_attribute_after_the_brace_names_no_record(self) -> None:
+        code = "struct S {\n    int32_t a;\n} __attribute__((packed));\n"
+        self.assertEqual(sv.layouts(code), {"struct S": [sv.UNKNOWN]})
+
     def test_a_union_states_no_struct_layout(self) -> None:
         self.assertEqual(sv.layouts("union T {\n    uint8_t b;\n};\n"), {"union T": [sv.UNKNOWN]})
 
