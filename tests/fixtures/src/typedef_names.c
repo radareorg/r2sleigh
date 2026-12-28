@@ -44,6 +44,8 @@ __attribute__((noinline)) long by_value(outer *p) { return p->whole.x + p->point
 __attribute__((noinline)) long by_undescribed(keeper *p) { return p->count + (p->held != 0); }
 __attribute__((noinline)) long by_code(visitor *v, long (*each)(ctx *, both *), ctx *p) { return v->total + each(p, 0); }
 __attribute__((noinline)) int by_name(ctx *ctx) { ctx->x += 1; return by_typedef(ctx) + ctx->x; }
+// `first` names the parameter from here on, and the next one's type is that record by its other typedef.
+__attribute__((noinline)) long by_hidden(first *first, second *q) { return first->pad + q->pad; }
 __attribute__((noinline)) int by_none(void) { return unnamed.g1 + unnamed.g2; }
 __attribute__((noinline)) ctx *by_result(ctx *p) { p->x = 1; return p; }
 __attribute__((noinline)) long by_object(void) { return shared.x + table[1]->k; }
@@ -54,5 +56,5 @@ int main(int argc, char **argv) {
     t.next = &t;
     outer o = {.pointer = &shared};
     shared.s = argv[0];
-    return by_name(&shared) + by_alias(&t) + by_local() + (int)by_value(&o) + by_none() + (int)by_undescribed(&(keeper){&o, 2}) + (int)by_object();
+    return by_name(&shared) + by_alias(&t) + by_local() + (int)by_value(&o) + by_none() + (int)by_hidden(&(first){1, 2}, &(second){3, 4}) + (int)by_undescribed(&(keeper){&o, 2}) + (int)by_object();
 }

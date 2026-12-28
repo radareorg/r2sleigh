@@ -137,6 +137,8 @@ fn a_parameter_does_not_hide_a_typedef_its_scope_names() {
         assert!(hides || header.contains("ctx* ctx_)"), "{build}: {text}");
         assert!(!(hides && body.contains("(ctx*)")), "{build}: {text}");
     }
+    let header = "int64_t by_hidden(first* first_, first* q)";
+    each_build("by_hidden", header, &[], &[]);
 }
 
 /// A C++ class has a tag, a derived one too; `typedef struct { ... } Plain` has none.
@@ -168,4 +170,23 @@ fn a_typedef_whose_name_a_function_or_an_object_takes_is_not_declared() {
     let text = decompiled(fixture, "both");
     let refused = "call to count: its callee's declaration has no C spelling here";
     assert!(text.contains(refused), "{text}");
+    let header = "r2sleigh_unproven_u8* taken(r2sleigh_unproven_u8* p)";
+    states(fixture, "taken", header, &[], never);
+    let shelf = "struct shelf {\n    r2sleigh_unproven_u8* top;\n    int64_t height;\n};\n";
+    let header = "int64_t taken_member(struct shelf* s)";
+    states(fixture, "taken_member", header, &[shelf], never);
+}
+
+/// Clang names one record by three typedefs, the first a pointer's: the first that names the
+/// record itself is its name, however a function reaches it. `<stdint.h>`'s names are taken.
+#[test]
+fn the_first_typedef_in_entry_order_names_the_record() {
+    let fixture = "typedef_order_clang_x64_O0g";
+    let record = "typedef struct {\n    int64_t k;\n    int64_t m;\n} ordered_again;\n";
+    let header = "int64_t by_order(ordered_again* p)";
+    states(fixture, "by_order", header, &[record], &["struct ordered"]);
+    let header = "int64_t by_again(ordered_again* p)";
+    states(fixture, "by_again", header, &[record], &["struct ordered"]);
+    let header = "int64_t by_header_name(r2sleigh_unproven_u8* p)";
+    states(fixture, "by_header_name", header, &[], &["typedef struct"]);
 }

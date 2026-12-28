@@ -544,6 +544,33 @@ mod tests {
         r2ssa::SourceTypeGraph::from_parts(parts).expect("a pool graph")
     }
 
+    /// `left` points at `right` and `right` at `left`, each named only by a typedef, as a shadowed
+    /// name can make them: neither can be defined first, so both are declared and not laid out.
+    #[test]
+    fn two_typedef_records_that_need_each_other_first_are_declared_only() {
+        let record = |id| r2ssa::SourceTypeKind::Struct { aggregate_id: id };
+        let pointer = |to| r2ssa::SourceTypeKind::Pointer {
+            target_type_id: to,
+            const_target: false,
+        };
+        let types = [record(0), record(1), pointer(1), pointer(0)];
+        let types = (0..)
+            .zip(types)
+            .map(|(id, kind)| r2ssa::SourceType::new(id, kind, 64, 64));
+        let name = |name: &str| AggregateName::Typedef(name.to_owned());
+        let layout = |id, called: &str, to| {
+            let member = r2ssa::SourceAggregateMember::new(0, to, 0, 64, "other");
+            r2ssa::SourceAggregateLayout::new(id, id, 64, 64, name(called), [member])
+        };
+        let layouts = [layout(0, "left", 2), layout(1, "right", 3)];
+        let graph = r2ssa::SourceTypeGraph::new(types, layouts).expect("a graph");
+        let tags = Tags::of_graph(Some(&graph));
+        for name in [name("left"), name("right")] {
+            assert!(!tags.defines(&name, false), "{name:?}");
+            assert!(tags.names(&name, false), "{name:?}");
+        }
+    }
+
     /// A struct holding a pointer to a tag the graph states and does not lay out is defined, and
     /// the tag is declared incomplete before it; a tag the graph never states is not named.
     #[test]
