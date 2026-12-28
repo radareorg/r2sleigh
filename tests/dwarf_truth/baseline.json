@@ -46,7 +46,8 @@
   "GATE (ruling 2026-12-24): r2s's struct is laid out as the x86-64 SysV and AAPCS64 compilers lay it (arrays at their element's alignment, nested structs aligned to their strictest member, padded and flattened in place), checked against cc's and clang's offsetof; the members before one the gate cannot lay out are graded; a full run of every cell under the parent and this harness on one r2s (round-20 ecc510f96) moves 0 cells",
   "GRADER review (Codex on #539): an array's extent is every subrange's, so int a[2][3] is 24 bytes, and an inner dimension of no bound refuses the layout; a scalar array member stated whole or element by element at its element's offsets and width is graded by its innermost element's type. Rebased on round-20 ecc510f96: this is round-20's baseline (its D779 S3 re-record included, which the earlier rebase had dropped) with only the moves this PR's harness makes against round-20's harness on one r2s (round-20 ecc510f96) applied: 106 cells, signature.param_type +368 correct +904 marked -1272 silently_wrong; struct.member +287 correct +5 marked -276 silently_wrong -16 missing; 0 facts newly silent",
   "GRADER (rulings 2026-12-27, D881, D883, D886, D887): a function's code is every range its DWARF states; a doubted pointee is marked; a wrong locals.count is marked where r2s states the source's count unknown; a braced do-while(0) is no loop; a switch is graded where the debug build jumps through its table, and a case count beside compare switches is the tables' cases plus those of as many compare switches as r2s printed. Only the moves these harnesses make against 32bfe0bfb's harness are applied, on one r2s per comparison (32bfe0bfb for D881 and D883, f89892443 with D886's field left out for D886 and D887): 8 cells of globals.referenced +158 correct -154 silent -4 marked +24 missing, and 52 -O0 cells of control.*: loops +791 correct -3 marked -788 silent; switches -29 correct -61 marked -465 silent -1 missing; cases +5 correct -63 marked -498 silent -1 missing. One fact is newly silent by it: x86-64/O0/zstd ZSTD_CCtxParams_init_internal loops. D886's 15885 locals.count from silent to marked are the engine's and are not recorded. No regression is absorbed: of the 503 standing at 32bfe0bfb, 497 stand; D887 grades the other 6 correct (x86-64/O0/zstd control.loops, not recorded as correct); 97 more, all locals.count, are marked by D886's engine and stay out of this record",
-  "GRADER (ruling 2026-12-27, D883 widened): `r2sleigh_unproven_u8*` is marked against a source pointer of any depth, no longer of depth one alone; an integer, a struct and an array stay silently wrong. No recorded fact can move: the spelling is in 0 of the 33588 answers 32bfe0bfb's r2s gives over the 192 cells, and the two harnesses grade those answers alike, fact by fact. Only the fingerprint is recorded"
+  "GRADER (ruling 2026-12-27, D883 widened): `r2sleigh_unproven_u8*` is marked against a source pointer of any depth, no longer of depth one alone; an integer, a struct and an array stay silently wrong. No recorded fact can move: the spelling is in 0 of the 33588 answers 32bfe0bfb's r2s gives over the 192 cells, and the two harnesses grade those answers alike, fact by fact. Only the fingerprint is recorded",
+  "ENGINE (ruling 2026-12-28, D884): a printed type states only what is declared, so 26702 facts recorded correct become marked: 7968 signature.param_type, 17905 struct.member, 824 locals.slot_type, 5 signature.return, in 341 cell-and-class entries. Only these moves are recorded. The 150 standing falls keep their size and the 10 standing silent facts still print red; no silent fact and no gain is recorded"
  ],
  "cells": {
   "aarch64/O0/bzip2": {
@@ -64,8 +65,8 @@
      "missing": 2
     },
     "signature.param_type": {
-     "correct": 54,
-     "marked": 57,
+     "correct": 9,
+     "marked": 102,
      "silently_wrong": 102,
      "missing": 12
     },
@@ -76,14 +77,14 @@
      "missing": 2
     },
     "locals.slot_type": {
-     "correct": 8,
-     "marked": 0,
+     "correct": 5,
+     "marked": 3,
      "silently_wrong": 32,
      "missing": 375
     },
     "struct.member": {
-     "correct": 42,
-     "marked": 0,
+     "correct": 0,
+     "marked": 42,
      "silently_wrong": 45,
      "missing": 1943
     },
@@ -458,8 +459,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 14,
-     "marked": 44,
+     "correct": 0,
+     "marked": 58,
      "silently_wrong": 213,
      "missing": 6
     },
@@ -470,14 +471,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 15,
-     "marked": 0,
+     "correct": 7,
+     "marked": 8,
      "silently_wrong": 27,
      "missing": 156
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 1,
+     "marked": 2,
      "silently_wrong": 17,
      "missing": 1990
     },
@@ -1000,8 +1001,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 6,
-     "marked": 4,
+     "correct": 0,
+     "marked": 10,
      "silently_wrong": 19,
      "missing": 0
     },
@@ -1012,8 +1013,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 1,
+     "marked": 1,
      "silently_wrong": 4,
      "missing": 12
     },
@@ -1117,8 +1118,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 4,
-     "marked": 6,
+     "correct": 0,
+     "marked": 10,
      "silently_wrong": 13,
      "missing": 0
     },
@@ -1219,8 +1220,8 @@
      "missing": 3
     },
     "signature.param_type": {
-     "correct": 23,
-     "marked": 67,
+     "correct": 2,
+     "marked": 88,
      "silently_wrong": 123,
      "missing": 13
     },
@@ -1231,14 +1232,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 50,
-     "marked": 0,
+     "correct": 28,
+     "marked": 22,
      "silently_wrong": 32,
      "missing": 258
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 1,
      "missing": 923
     },
@@ -1532,8 +1533,8 @@
      "missing": 2
     },
     "signature.param_type": {
-     "correct": 6,
-     "marked": 14,
+     "correct": 0,
+     "marked": 20,
      "silently_wrong": 26,
      "missing": 2
     },
@@ -1544,14 +1545,14 @@
      "missing": 2
     },
     "locals.slot_type": {
-     "correct": 1,
-     "marked": 0,
+     "correct": 0,
+     "marked": 1,
      "silently_wrong": 6,
      "missing": 45
     },
     "struct.member": {
-     "correct": 5,
-     "marked": 0,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 4,
      "missing": 217
     },
@@ -1683,8 +1684,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 97,
-     "marked": 227,
+     "correct": 6,
+     "marked": 318,
      "silently_wrong": 382,
      "missing": 4
     },
@@ -1695,14 +1696,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 145,
-     "marked": 0,
+     "correct": 66,
+     "marked": 79,
      "silently_wrong": 14,
      "missing": 608
     },
     "struct.member": {
-     "correct": 152,
-     "marked": 2,
+     "correct": 0,
+     "marked": 154,
      "silently_wrong": 43,
      "missing": 4473
     },
@@ -2499,8 +2500,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 144,
-     "marked": 534,
+     "correct": 4,
+     "marked": 674,
      "silently_wrong": 1112,
      "missing": 18
     },
@@ -2511,14 +2512,14 @@
      "missing": 1
     },
     "locals.slot_type": {
-     "correct": 32,
-     "marked": 0,
+     "correct": 23,
+     "marked": 9,
      "silently_wrong": 183,
      "missing": 2075
     },
     "struct.member": {
-     "correct": 257,
-     "marked": 0,
+     "correct": 75,
+     "marked": 182,
      "silently_wrong": 181,
      "missing": 23620
     },
@@ -5377,8 +5378,8 @@
      "missing": 5
     },
     "signature.param_type": {
-     "correct": 70,
-     "marked": 212,
+     "correct": 1,
+     "marked": 281,
      "silently_wrong": 269,
      "missing": 41
     },
@@ -5389,14 +5390,14 @@
      "missing": 2
     },
     "locals.slot_type": {
-     "correct": 10,
-     "marked": 0,
+     "correct": 6,
+     "marked": 4,
      "silently_wrong": 8,
      "missing": 298
     },
     "struct.member": {
-     "correct": 42,
-     "marked": 0,
+     "correct": 0,
+     "marked": 42,
      "silently_wrong": 22,
      "missing": 1244
     },
@@ -5923,8 +5924,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 112,
-     "marked": 137,
+     "correct": 21,
+     "marked": 228,
      "silently_wrong": 271,
      "missing": 1
     },
@@ -5935,14 +5936,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 50,
-     "marked": 0,
+     "correct": 16,
+     "marked": 34,
      "silently_wrong": 43,
      "missing": 350
     },
     "struct.member": {
-     "correct": 54,
-     "marked": 0,
+     "correct": 0,
+     "marked": 54,
      "silently_wrong": 52,
      "missing": 5382
     },
@@ -6584,8 +6585,8 @@
      "missing": 6
     },
     "signature.param_type": {
-     "correct": 75,
-     "marked": 201,
+     "correct": 1,
+     "marked": 275,
      "silently_wrong": 237,
      "missing": 34
     },
@@ -6596,14 +6597,14 @@
      "missing": 4
     },
     "locals.slot_type": {
-     "correct": 38,
-     "marked": 0,
+     "correct": 20,
+     "marked": 18,
      "silently_wrong": 20,
      "missing": 519
     },
     "struct.member": {
-     "correct": 136,
-     "marked": 0,
+     "correct": 5,
+     "marked": 131,
      "silently_wrong": 96,
      "missing": 3093
     },
@@ -7160,8 +7161,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 20,
-     "marked": 98,
+     "correct": 1,
+     "marked": 117,
      "silently_wrong": 200,
      "missing": 0
     },
@@ -7172,14 +7173,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 68,
-     "marked": 0,
+     "correct": 27,
+     "marked": 41,
      "silently_wrong": 5,
      "missing": 292
     },
     "struct.member": {
-     "correct": 6,
-     "marked": 0,
+     "correct": 0,
+     "marked": 6,
      "silently_wrong": 2,
      "missing": 176
     },
@@ -7557,8 +7558,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 72,
-     "marked": 313,
+     "correct": 3,
+     "marked": 382,
      "silently_wrong": 919,
      "missing": 11
     },
@@ -7569,14 +7570,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 5,
-     "marked": 0,
+     "correct": 1,
+     "marked": 4,
      "silently_wrong": 80,
      "missing": 976
     },
     "struct.member": {
-     "correct": 65,
-     "marked": 0,
+     "correct": 1,
+     "marked": 64,
      "silently_wrong": 109,
      "missing": 42229
     },
@@ -9888,8 +9889,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 28,
-     "marked": 64,
+     "correct": 1,
+     "marked": 91,
      "silently_wrong": 171,
      "missing": 0
     },
@@ -9900,8 +9901,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 8,
-     "marked": 0,
+     "correct": 3,
+     "marked": 5,
      "silently_wrong": 8,
      "missing": 254
     },
@@ -10402,8 +10403,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 2,
-     "marked": 26,
+     "correct": 0,
+     "marked": 28,
      "silently_wrong": 52,
      "missing": 0
     },
@@ -10420,8 +10421,8 @@
      "missing": 25
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 3,
      "missing": 30
     },
@@ -10641,8 +10642,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 3,
+     "correct": 0,
+     "marked": 4,
      "silently_wrong": 6,
      "missing": 0
     },
@@ -10734,8 +10735,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 5,
-     "marked": 7,
+     "correct": 0,
+     "marked": 12,
      "silently_wrong": 4,
      "missing": 0
     },
@@ -10746,8 +10747,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 2,
      "missing": 19
     },
@@ -10827,8 +10828,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 4,
-     "marked": 15,
+     "correct": 0,
+     "marked": 19,
      "silently_wrong": 80,
      "missing": 4
     },
@@ -10839,14 +10840,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 6,
      "missing": 82
     },
     "struct.member": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 1,
+     "marked": 1,
      "silently_wrong": 0,
      "missing": 544
     },
@@ -11185,8 +11186,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 2,
-     "marked": 2,
+     "correct": 0,
+     "marked": 4,
      "silently_wrong": 6,
      "missing": 0
     },
@@ -11197,8 +11198,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 8,
-     "marked": 0,
+     "correct": 5,
+     "marked": 3,
      "silently_wrong": 1,
      "missing": 14
     },
@@ -11290,8 +11291,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 1,
-     "marked": 0,
+     "correct": 0,
+     "marked": 1,
      "silently_wrong": 2,
      "missing": 7
     },
@@ -11458,8 +11459,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 154,
-     "marked": 450,
+     "correct": 0,
+     "marked": 604,
      "silently_wrong": 1076,
      "missing": 39
     },
@@ -11470,14 +11471,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 24,
-     "marked": 0,
+     "correct": 13,
+     "marked": 11,
      "silently_wrong": 112,
      "missing": 1153
     },
     "struct.member": {
-     "correct": 64,
-     "marked": 0,
+     "correct": 4,
+     "marked": 60,
      "silently_wrong": 54,
      "missing": 12363
     },
@@ -13791,8 +13792,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 605,
-     "marked": 1416,
+     "correct": 28,
+     "marked": 1993,
      "silently_wrong": 4106,
      "missing": 138
     },
@@ -13803,14 +13804,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 110,
-     "marked": 0,
+     "correct": 60,
+     "marked": 50,
      "silently_wrong": 695,
      "missing": 8350
     },
     "struct.member": {
-     "correct": 867,
-     "marked": 1,
+     "correct": 71,
+     "marked": 797,
      "silently_wrong": 880,
      "missing": 178791
     },
@@ -23210,8 +23211,8 @@
      "missing": 5
     },
     "signature.param_type": {
-     "correct": 74,
-     "marked": 144,
+     "correct": 13,
+     "marked": 205,
      "silently_wrong": 375,
      "missing": 27
     },
@@ -23222,14 +23223,14 @@
      "missing": 5
     },
     "locals.slot_type": {
-     "correct": 11,
-     "marked": 0,
+     "correct": 2,
+     "marked": 9,
      "silently_wrong": 74,
      "missing": 558
     },
     "struct.member": {
-     "correct": 13,
-     "marked": 0,
+     "correct": 0,
+     "marked": 13,
      "silently_wrong": 48,
      "missing": 3021
     },
@@ -24097,8 +24098,8 @@
      "missing": 3
     },
     "signature.param_type": {
-     "correct": 7,
-     "marked": 8,
+     "correct": 5,
+     "marked": 10,
      "silently_wrong": 25,
      "missing": 0
     },
@@ -24109,8 +24110,8 @@
      "missing": 3
     },
     "locals.slot_type": {
-     "correct": 14,
-     "marked": 0,
+     "correct": 0,
+     "marked": 14,
      "silently_wrong": 2,
      "missing": 17
     },
@@ -24230,8 +24231,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 5,
-     "marked": 3,
+     "correct": 0,
+     "marked": 8,
      "silently_wrong": 19,
      "missing": 2
     },
@@ -24242,14 +24243,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 5,
-     "marked": 0,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 8,
      "missing": 38
     },
     "struct.member": {
-     "correct": 4,
-     "marked": 1,
+     "correct": 3,
+     "marked": 2,
      "silently_wrong": 8,
      "missing": 127
     },
@@ -24377,8 +24378,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 19,
-     "marked": 35,
+     "correct": 4,
+     "marked": 50,
      "silently_wrong": 22,
      "missing": 0
     },
@@ -24539,8 +24540,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 33,
-     "marked": 127,
+     "correct": 0,
+     "marked": 160,
      "silently_wrong": 169,
      "missing": 10
     },
@@ -24551,14 +24552,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 25,
-     "marked": 0,
+     "correct": 18,
+     "marked": 7,
      "silently_wrong": 2,
      "missing": 102
     },
     "struct.member": {
-     "correct": 12,
-     "marked": 0,
+     "correct": 0,
+     "marked": 12,
      "silently_wrong": 2,
      "missing": 303
     },
@@ -24896,8 +24897,8 @@
   "aarch64/O0/zlib": {
    "facts": {
     "signature.return": {
-     "correct": 2,
-     "marked": 120,
+     "correct": 1,
+     "marked": 121,
      "silently_wrong": 36,
      "missing": 0
     },
@@ -24908,8 +24909,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 40,
-     "marked": 106,
+     "correct": 2,
+     "marked": 144,
      "silently_wrong": 184,
      "missing": 2
     },
@@ -24920,14 +24921,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 55,
-     "marked": 0,
+     "correct": 48,
+     "marked": 7,
      "silently_wrong": 51,
      "missing": 322
     },
     "struct.member": {
-     "correct": 109,
-     "marked": 0,
+     "correct": 2,
+     "marked": 107,
      "silently_wrong": 77,
      "missing": 5789
     },
@@ -25490,8 +25491,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 324,
-     "marked": 1508,
+     "correct": 30,
+     "marked": 1802,
      "silently_wrong": 2042,
      "missing": 33
     },
@@ -25502,14 +25503,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 193,
-     "marked": 0,
+     "correct": 112,
+     "marked": 81,
      "silently_wrong": 75,
      "missing": 2151
     },
     "struct.member": {
-     "correct": 896,
-     "marked": 3,
+     "correct": 8,
+     "marked": 891,
      "silently_wrong": 749,
      "missing": 53593
     },
@@ -29663,8 +29664,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 22,
-     "marked": 47,
+     "correct": 0,
+     "marked": 69,
      "silently_wrong": 47,
      "missing": 10
     },
@@ -29681,8 +29682,8 @@
      "missing": 19
     },
     "struct.member": {
-     "correct": 27,
-     "marked": 1,
+     "correct": 1,
+     "marked": 27,
      "silently_wrong": 54,
      "missing": 454
     },
@@ -29854,8 +29855,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 16,
-     "marked": 42,
+     "correct": 0,
+     "marked": 58,
      "silently_wrong": 102,
      "missing": 3
     },
@@ -29872,8 +29873,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 43,
      "missing": 725
     },
@@ -30100,8 +30101,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 6,
-     "marked": 2,
+     "correct": 0,
+     "marked": 8,
      "silently_wrong": 12,
      "missing": 2
     },
@@ -30194,8 +30195,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 4,
      "missing": 0
     },
@@ -30280,8 +30281,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 17,
-     "marked": 43,
+     "correct": 1,
+     "marked": 59,
      "silently_wrong": 63,
      "missing": 13
     },
@@ -30298,8 +30299,8 @@
      "missing": 2
     },
     "struct.member": {
-     "correct": 16,
-     "marked": 0,
+     "correct": 0,
+     "marked": 16,
      "silently_wrong": 6,
      "missing": 421
     },
@@ -30438,8 +30439,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 6,
-     "marked": 3,
+     "correct": 0,
+     "marked": 9,
      "silently_wrong": 13,
      "missing": 1
     },
@@ -30456,8 +30457,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 22,
-     "marked": 0,
+     "correct": 0,
+     "marked": 22,
      "silently_wrong": 6,
      "missing": 60
     },
@@ -30538,8 +30539,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 42,
-     "marked": 91,
+     "correct": 7,
+     "marked": 126,
      "silently_wrong": 173,
      "missing": 0
     },
@@ -30556,8 +30557,8 @@
      "missing": 32
     },
     "struct.member": {
-     "correct": 116,
-     "marked": 0,
+     "correct": 0,
+     "marked": 116,
      "silently_wrong": 61,
      "missing": 1659
     },
@@ -30881,8 +30882,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 84,
-     "marked": 248,
+     "correct": 1,
+     "marked": 331,
      "silently_wrong": 548,
      "missing": 21
     },
@@ -30899,8 +30900,8 @@
      "missing": 43
     },
     "struct.member": {
-     "correct": 291,
-     "marked": 0,
+     "correct": 109,
+     "marked": 182,
      "silently_wrong": 343,
      "missing": 9179
     },
@@ -32047,8 +32048,8 @@
      "missing": 2
     },
     "signature.param_type": {
-     "correct": 63,
-     "marked": 150,
+     "correct": 3,
+     "marked": 210,
      "silently_wrong": 189,
      "missing": 23
     },
@@ -32065,8 +32066,8 @@
      "missing": 2
     },
     "struct.member": {
-     "correct": 73,
-     "marked": 0,
+     "correct": 0,
+     "marked": 73,
      "silently_wrong": 47,
      "missing": 689
     },
@@ -32377,8 +32378,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 38,
-     "marked": 56,
+     "correct": 3,
+     "marked": 91,
      "silently_wrong": 69,
      "missing": 3
     },
@@ -32395,8 +32396,8 @@
      "missing": 6
     },
     "struct.member": {
-     "correct": 27,
-     "marked": 0,
+     "correct": 0,
+     "marked": 27,
      "silently_wrong": 72,
      "missing": 1027
     },
@@ -32618,8 +32619,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 54,
-     "marked": 193,
+     "correct": 4,
+     "marked": 243,
      "silently_wrong": 169,
      "missing": 3
     },
@@ -32636,8 +32637,8 @@
      "missing": 39
     },
     "struct.member": {
-     "correct": 198,
-     "marked": 0,
+     "correct": 4,
+     "marked": 194,
      "silently_wrong": 190,
      "missing": 1353
     },
@@ -33090,8 +33091,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 14,
-     "marked": 46,
+     "correct": 1,
+     "marked": 59,
      "silently_wrong": 132,
      "missing": 0
     },
@@ -33108,8 +33109,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 9,
-     "marked": 0,
+     "correct": 0,
+     "marked": 9,
      "silently_wrong": 6,
      "missing": 95
     },
@@ -33299,8 +33300,8 @@
   "aarch64/O2/mujs": {
    "facts": {
     "signature.return": {
-     "correct": 2,
-     "marked": 304,
+     "correct": 1,
+     "marked": 305,
      "silently_wrong": 67,
      "missing": 1
     },
@@ -33311,8 +33312,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 47,
-     "marked": 115,
+     "correct": 0,
+     "marked": 162,
      "silently_wrong": 475,
      "missing": 9
     },
@@ -33329,8 +33330,8 @@
      "missing": 36
     },
     "struct.member": {
-     "correct": 285,
-     "marked": 1,
+     "correct": 1,
+     "marked": 285,
      "silently_wrong": 564,
      "missing": 20861
     },
@@ -34544,8 +34545,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 41,
-     "marked": 61,
+     "correct": 0,
+     "marked": 102,
      "silently_wrong": 96,
      "missing": 0
     },
@@ -34562,8 +34563,8 @@
      "missing": 4
     },
     "struct.member": {
-     "correct": 6,
-     "marked": 0,
+     "correct": 0,
+     "marked": 6,
      "silently_wrong": 11,
      "missing": 470
     },
@@ -34798,8 +34799,8 @@
      "missing": 5
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 3,
      "missing": 22
     },
@@ -34967,8 +34968,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 4,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 3,
      "missing": 0
     },
@@ -35048,8 +35049,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 2,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 4,
      "missing": 4
     },
@@ -35149,8 +35150,8 @@
      "missing": 9
     },
     "struct.member": {
-     "correct": 7,
-     "marked": 0,
+     "correct": 3,
+     "marked": 4,
      "silently_wrong": 0,
      "missing": 147
     },
@@ -35246,8 +35247,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 5,
+     "correct": 0,
+     "marked": 6,
      "silently_wrong": 10,
      "missing": 0
     },
@@ -35418,8 +35419,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 1,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 2,
      "missing": 0
     },
@@ -35580,8 +35581,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 104,
-     "marked": 187,
+     "correct": 0,
+     "marked": 291,
      "silently_wrong": 477,
      "missing": 28
     },
@@ -35598,8 +35599,8 @@
      "missing": 29
     },
     "struct.member": {
-     "correct": 116,
-     "marked": 0,
+     "correct": 0,
+     "marked": 116,
      "silently_wrong": 172,
      "missing": 7276
     },
@@ -36421,8 +36422,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 242,
-     "marked": 742,
+     "correct": 14,
+     "marked": 970,
      "silently_wrong": 1949,
      "missing": 174
     },
@@ -36439,8 +36440,8 @@
      "missing": 268
     },
     "struct.member": {
-     "correct": 1343,
-     "marked": 0,
+     "correct": 81,
+     "marked": 1262,
      "silently_wrong": 2034,
      "missing": 45430
     },
@@ -40972,8 +40973,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 60,
-     "marked": 67,
+     "correct": 4,
+     "marked": 123,
      "silently_wrong": 139,
      "missing": 7
     },
@@ -40990,8 +40991,8 @@
      "missing": 5
     },
     "struct.member": {
-     "correct": 25,
-     "marked": 0,
+     "correct": 0,
+     "marked": 25,
      "silently_wrong": 98,
      "missing": 617
     },
@@ -41319,8 +41320,8 @@
      "missing": 6
     },
     "signature.param_type": {
-     "correct": 5,
-     "marked": 5,
+     "correct": 1,
+     "marked": 9,
      "silently_wrong": 16,
      "missing": 1
     },
@@ -41529,8 +41530,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 5,
-     "marked": 23,
+     "correct": 2,
+     "marked": 26,
      "silently_wrong": 24,
      "missing": 0
     },
@@ -41638,8 +41639,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 24,
-     "marked": 42,
+     "correct": 0,
+     "marked": 66,
      "silently_wrong": 38,
      "missing": 2
     },
@@ -41656,8 +41657,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 35,
-     "marked": 0,
+     "correct": 0,
+     "marked": 35,
      "silently_wrong": 14,
      "missing": 147
     },
@@ -41772,8 +41773,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 24,
-     "marked": 84,
+     "correct": 3,
+     "marked": 105,
      "silently_wrong": 155,
      "missing": 4
     },
@@ -41790,8 +41791,8 @@
      "missing": 5
     },
     "struct.member": {
-     "correct": 163,
-     "marked": 0,
+     "correct": 6,
+     "marked": 157,
      "silently_wrong": 143,
      "missing": 1940
     },
@@ -42168,8 +42169,8 @@
      "missing": 6
     },
     "signature.param_type": {
-     "correct": 178,
-     "marked": 409,
+     "correct": 10,
+     "marked": 577,
      "silently_wrong": 620,
      "missing": 54
     },
@@ -42186,8 +42187,8 @@
      "missing": 33
     },
     "struct.member": {
-     "correct": 746,
-     "marked": 0,
+     "correct": 18,
+     "marked": 728,
      "silently_wrong": 667,
      "missing": 24250
     },
@@ -43566,8 +43567,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 20,
-     "marked": 35,
+     "correct": 0,
+     "marked": 55,
      "silently_wrong": 47,
      "missing": 7
     },
@@ -43584,8 +43585,8 @@
      "missing": 17
     },
     "struct.member": {
-     "correct": 25,
-     "marked": 0,
+     "correct": 0,
+     "marked": 25,
      "silently_wrong": 51,
      "missing": 368
     },
@@ -43754,8 +43755,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 29,
-     "marked": 24,
+     "correct": 0,
+     "marked": 53,
      "silently_wrong": 92,
      "missing": 1
     },
@@ -43772,8 +43773,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 4,
-     "marked": 0,
+     "correct": 0,
+     "marked": 4,
      "silently_wrong": 68,
      "missing": 643
     },
@@ -44011,8 +44012,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 5,
-     "marked": 2,
+     "correct": 0,
+     "marked": 7,
      "silently_wrong": 10,
      "missing": 2
     },
@@ -44101,8 +44102,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 4,
      "missing": 0
     },
@@ -44187,8 +44188,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 13,
-     "marked": 37,
+     "correct": 0,
+     "marked": 50,
      "silently_wrong": 54,
      "missing": 12
     },
@@ -44205,8 +44206,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 22,
-     "marked": 0,
+     "correct": 0,
+     "marked": 22,
      "silently_wrong": 10,
      "missing": 373
     },
@@ -44337,8 +44338,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 5,
-     "marked": 3,
+     "correct": 0,
+     "marked": 8,
      "silently_wrong": 8,
      "missing": 1
     },
@@ -44355,8 +44356,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 17,
-     "marked": 0,
+     "correct": 0,
+     "marked": 17,
      "silently_wrong": 3,
      "missing": 30
     },
@@ -44429,8 +44430,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 42,
-     "marked": 78,
+     "correct": 5,
+     "marked": 115,
      "silently_wrong": 131,
      "missing": 0
     },
@@ -44447,8 +44448,8 @@
      "missing": 29
     },
     "struct.member": {
-     "correct": 126,
-     "marked": 0,
+     "correct": 0,
+     "marked": 126,
      "silently_wrong": 40,
      "missing": 1384
     },
@@ -44699,8 +44700,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 92,
-     "marked": 156,
+     "correct": 1,
+     "marked": 247,
      "silently_wrong": 440,
      "missing": 24
     },
@@ -44717,8 +44718,8 @@
      "missing": 28
     },
     "struct.member": {
-     "correct": 259,
-     "marked": 0,
+     "correct": 96,
+     "marked": 163,
      "silently_wrong": 326,
      "missing": 7605
     },
@@ -45703,8 +45704,8 @@
      "missing": 2
     },
     "signature.param_type": {
-     "correct": 72,
-     "marked": 107,
+     "correct": 3,
+     "marked": 176,
      "silently_wrong": 184,
      "missing": 22
     },
@@ -45721,8 +45722,8 @@
      "missing": 2
     },
     "struct.member": {
-     "correct": 64,
-     "marked": 0,
+     "correct": 0,
+     "marked": 64,
      "silently_wrong": 38,
      "missing": 627
     },
@@ -46016,8 +46017,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 34,
-     "marked": 42,
+     "correct": 3,
+     "marked": 73,
      "silently_wrong": 60,
      "missing": 4
     },
@@ -46034,8 +46035,8 @@
      "missing": 3
     },
     "struct.member": {
-     "correct": 39,
-     "marked": 0,
+     "correct": 0,
+     "marked": 39,
      "silently_wrong": 87,
      "missing": 1073
     },
@@ -46256,8 +46257,8 @@
      "missing": 2
     },
     "signature.param_type": {
-     "correct": 50,
-     "marked": 145,
+     "correct": 1,
+     "marked": 194,
      "silently_wrong": 130,
      "missing": 10
     },
@@ -46274,8 +46275,8 @@
      "missing": 32
     },
     "struct.member": {
-     "correct": 157,
-     "marked": 0,
+     "correct": 2,
+     "marked": 155,
      "silently_wrong": 160,
      "missing": 1129
     },
@@ -46646,8 +46647,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 15,
-     "marked": 43,
+     "correct": 1,
+     "marked": 57,
      "silently_wrong": 103,
      "missing": 0
     },
@@ -46664,8 +46665,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 14,
-     "marked": 0,
+     "correct": 0,
+     "marked": 14,
      "silently_wrong": 19,
      "missing": 65
     },
@@ -46839,8 +46840,8 @@
   "aarch64/O3/mujs": {
    "facts": {
     "signature.return": {
-     "correct": 4,
-     "marked": 264,
+     "correct": 3,
+     "marked": 265,
      "silently_wrong": 40,
      "missing": 1
     },
@@ -46851,8 +46852,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 37,
-     "marked": 64,
+     "correct": 0,
+     "marked": 101,
      "silently_wrong": 395,
      "missing": 9
     },
@@ -46869,8 +46870,8 @@
      "missing": 24
     },
     "struct.member": {
-     "correct": 286,
-     "marked": 0,
+     "correct": 1,
+     "marked": 285,
      "silently_wrong": 629,
      "missing": 17289
     },
@@ -48039,8 +48040,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 41,
-     "marked": 29,
+     "correct": 0,
+     "marked": 70,
      "silently_wrong": 102,
      "missing": 0
     },
@@ -48057,8 +48058,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 5,
-     "marked": 0,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 11,
      "missing": 426
     },
@@ -48287,8 +48288,8 @@
      "missing": 5
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 3,
      "missing": 22
     },
@@ -48452,8 +48453,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 4,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 3,
      "missing": 0
     },
@@ -48533,8 +48534,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 2,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 4,
      "missing": 4
     },
@@ -48616,8 +48617,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 14,
+     "correct": 0,
+     "marked": 15,
      "silently_wrong": 24,
      "missing": 1
     },
@@ -48634,8 +48635,8 @@
      "missing": 8
     },
     "struct.member": {
-     "correct": 17,
-     "marked": 0,
+     "correct": 7,
+     "marked": 10,
      "silently_wrong": 0,
      "missing": 128
     },
@@ -48723,8 +48724,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 4,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 9,
      "missing": 0
     },
@@ -48893,8 +48894,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 1,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 2,
      "missing": 0
     },
@@ -49055,8 +49056,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 88,
-     "marked": 189,
+     "correct": 0,
+     "marked": 277,
      "silently_wrong": 393,
      "missing": 28
     },
@@ -49073,8 +49074,8 @@
      "missing": 18
     },
     "struct.member": {
-     "correct": 125,
-     "marked": 0,
+     "correct": 0,
+     "marked": 125,
      "silently_wrong": 197,
      "missing": 6388
     },
@@ -49817,8 +49818,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 194,
-     "marked": 579,
+     "correct": 10,
+     "marked": 763,
      "silently_wrong": 1625,
      "missing": 159
     },
@@ -49835,8 +49836,8 @@
      "missing": 235
     },
     "struct.member": {
-     "correct": 1174,
-     "marked": 0,
+     "correct": 66,
+     "marked": 1108,
      "silently_wrong": 1863,
      "missing": 36325
     },
@@ -53745,8 +53746,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 51,
-     "marked": 69,
+     "correct": 4,
+     "marked": 116,
      "silently_wrong": 114,
      "missing": 5
     },
@@ -53763,8 +53764,8 @@
      "missing": 4
     },
     "struct.member": {
-     "correct": 38,
-     "marked": 0,
+     "correct": 0,
+     "marked": 38,
      "silently_wrong": 116,
      "missing": 412
     },
@@ -54078,8 +54079,8 @@
      "missing": 5
     },
     "signature.param_type": {
-     "correct": 9,
-     "marked": 2,
+     "correct": 0,
+     "marked": 11,
      "silently_wrong": 15,
      "missing": 0
     },
@@ -54279,8 +54280,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 4,
-     "marked": 28,
+     "correct": 2,
+     "marked": 30,
      "silently_wrong": 5,
      "missing": 0
     },
@@ -54363,8 +54364,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 23,
-     "marked": 36,
+     "correct": 0,
+     "marked": 59,
      "silently_wrong": 33,
      "missing": 0
     },
@@ -54381,8 +54382,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 41,
-     "marked": 0,
+     "correct": 0,
+     "marked": 41,
      "silently_wrong": 15,
      "missing": 140
     },
@@ -54491,8 +54492,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 20,
-     "marked": 71,
+     "correct": 2,
+     "marked": 89,
      "silently_wrong": 143,
      "missing": 1
     },
@@ -54509,8 +54510,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 174,
-     "marked": 0,
+     "correct": 6,
+     "marked": 168,
      "silently_wrong": 151,
      "missing": 1551
     },
@@ -54882,8 +54883,8 @@
      "missing": 7
     },
     "signature.param_type": {
-     "correct": 186,
-     "marked": 319,
+     "correct": 9,
+     "marked": 496,
      "silently_wrong": 538,
      "missing": 54
     },
@@ -54900,8 +54901,8 @@
      "missing": 29
     },
     "struct.member": {
-     "correct": 867,
-     "marked": 0,
+     "correct": 19,
+     "marked": 848,
      "silently_wrong": 770,
      "missing": 20817
     },
@@ -56300,8 +56301,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 62,
-     "marked": 52,
+     "correct": 9,
+     "marked": 105,
      "silently_wrong": 107,
      "missing": 4
     },
@@ -56312,14 +56313,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 8,
-     "marked": 0,
+     "correct": 6,
+     "marked": 2,
      "silently_wrong": 32,
      "missing": 375
     },
     "struct.member": {
-     "correct": 43,
-     "marked": 0,
+     "correct": 0,
+     "marked": 43,
      "silently_wrong": 44,
      "missing": 1943
     },
@@ -56695,8 +56696,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 14,
-     "marked": 43,
+     "correct": 0,
+     "marked": 57,
      "silently_wrong": 220,
      "missing": 0
     },
@@ -56707,14 +56708,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 15,
-     "marked": 0,
+     "correct": 8,
+     "marked": 7,
      "silently_wrong": 26,
      "missing": 157
     },
     "struct.member": {
-     "correct": 8,
-     "marked": 0,
+     "correct": 6,
+     "marked": 2,
      "silently_wrong": 35,
      "missing": 1967
     },
@@ -57244,8 +57245,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 6,
-     "marked": 5,
+     "correct": 0,
+     "marked": 11,
      "silently_wrong": 18,
      "missing": 0
     },
@@ -57256,8 +57257,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 1,
+     "marked": 1,
      "silently_wrong": 4,
      "missing": 12
     },
@@ -57359,8 +57360,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 4,
-     "marked": 6,
+     "correct": 0,
+     "marked": 10,
      "silently_wrong": 13,
      "missing": 0
     },
@@ -57458,8 +57459,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 27,
-     "marked": 72,
+     "correct": 2,
+     "marked": 97,
      "silently_wrong": 130,
      "missing": 7
     },
@@ -57470,14 +57471,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 53,
-     "marked": 0,
+     "correct": 31,
+     "marked": 22,
      "silently_wrong": 30,
      "missing": 262
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 1,
      "missing": 935
     },
@@ -57776,8 +57777,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 6,
-     "marked": 14,
+     "correct": 0,
+     "marked": 20,
      "silently_wrong": 28,
      "missing": 0
     },
@@ -57788,14 +57789,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 1,
-     "marked": 0,
+     "correct": 0,
+     "marked": 1,
      "silently_wrong": 6,
      "missing": 45
     },
     "struct.member": {
-     "correct": 5,
-     "marked": 0,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 4,
      "missing": 217
     },
@@ -57931,8 +57932,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 95,
-     "marked": 220,
+     "correct": 8,
+     "marked": 307,
      "silently_wrong": 391,
      "missing": 4
     },
@@ -57943,14 +57944,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 142,
-     "marked": 0,
+     "correct": 65,
+     "marked": 77,
      "silently_wrong": 12,
      "missing": 613
     },
     "struct.member": {
-     "correct": 146,
-     "marked": 2,
+     "correct": 0,
+     "marked": 148,
      "silently_wrong": 38,
      "missing": 4484
     },
@@ -58696,8 +58697,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 154,
-     "marked": 525,
+     "correct": 5,
+     "marked": 674,
      "silently_wrong": 1125,
      "missing": 10
     },
@@ -58708,14 +58709,14 @@
      "missing": 1
     },
     "locals.slot_type": {
-     "correct": 32,
-     "marked": 0,
+     "correct": 23,
+     "marked": 9,
      "silently_wrong": 172,
      "missing": 2086
     },
     "struct.member": {
-     "correct": 264,
-     "marked": 0,
+     "correct": 77,
+     "marked": 187,
      "silently_wrong": 176,
      "missing": 23688
     },
@@ -61487,8 +61488,8 @@
      "missing": 3
     },
     "signature.param_type": {
-     "correct": 75,
-     "marked": 230,
+     "correct": 1,
+     "marked": 304,
      "silently_wrong": 259,
      "missing": 28
     },
@@ -61499,14 +61500,14 @@
      "missing": 3
     },
     "locals.slot_type": {
-     "correct": 10,
-     "marked": 0,
+     "correct": 6,
+     "marked": 4,
      "silently_wrong": 9,
      "missing": 297
     },
     "struct.member": {
-     "correct": 42,
-     "marked": 0,
+     "correct": 0,
+     "marked": 42,
      "silently_wrong": 21,
      "missing": 1245
     },
@@ -62026,8 +62027,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 106,
-     "marked": 133,
+     "correct": 17,
+     "marked": 222,
      "silently_wrong": 279,
      "missing": 3
     },
@@ -62038,14 +62039,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 49,
-     "marked": 0,
+     "correct": 15,
+     "marked": 34,
      "silently_wrong": 40,
      "missing": 354
     },
     "struct.member": {
-     "correct": 53,
-     "marked": 0,
+     "correct": 0,
+     "marked": 53,
      "silently_wrong": 54,
      "missing": 5381
     },
@@ -62654,8 +62655,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 65,
-     "marked": 216,
+     "correct": 1,
+     "marked": 280,
      "silently_wrong": 266,
      "missing": 0
     },
@@ -62666,14 +62667,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 38,
-     "marked": 0,
+     "correct": 22,
+     "marked": 16,
      "silently_wrong": 20,
      "missing": 519
     },
     "struct.member": {
-     "correct": 139,
-     "marked": 0,
+     "correct": 5,
+     "marked": 134,
      "silently_wrong": 98,
      "missing": 3088
     },
@@ -63234,8 +63235,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 24,
-     "marked": 106,
+     "correct": 0,
+     "marked": 130,
      "silently_wrong": 188,
      "missing": 0
     },
@@ -63246,14 +63247,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 68,
-     "marked": 0,
+     "correct": 27,
+     "marked": 41,
      "silently_wrong": 5,
      "missing": 292
     },
     "struct.member": {
-     "correct": 6,
-     "marked": 0,
+     "correct": 0,
+     "marked": 6,
      "silently_wrong": 2,
      "missing": 176
     },
@@ -63613,8 +63614,8 @@
      "missing": 18
     },
     "signature.param_type": {
-     "correct": 75,
-     "marked": 287,
+     "correct": 1,
+     "marked": 361,
      "silently_wrong": 928,
      "missing": 25
     },
@@ -63625,14 +63626,14 @@
      "missing": 18
     },
     "locals.slot_type": {
-     "correct": 5,
-     "marked": 0,
+     "correct": 1,
+     "marked": 4,
      "silently_wrong": 71,
      "missing": 985
     },
     "struct.member": {
-     "correct": 68,
-     "marked": 0,
+     "correct": 2,
+     "marked": 66,
      "silently_wrong": 119,
      "missing": 42216
     },
@@ -65708,8 +65709,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 29,
-     "marked": 63,
+     "correct": 1,
+     "marked": 91,
      "silently_wrong": 171,
      "missing": 0
     },
@@ -65720,8 +65721,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 8,
-     "marked": 0,
+     "correct": 3,
+     "marked": 5,
      "silently_wrong": 8,
      "missing": 254
     },
@@ -66198,8 +66199,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 2,
-     "marked": 27,
+     "correct": 0,
+     "marked": 29,
      "silently_wrong": 51,
      "missing": 0
     },
@@ -66216,8 +66217,8 @@
      "missing": 25
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 3,
      "missing": 30
     },
@@ -66434,8 +66435,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 4,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 5,
      "missing": 0
     },
@@ -66526,8 +66527,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 4,
-     "marked": 8,
+     "correct": 0,
+     "marked": 12,
      "silently_wrong": 4,
      "missing": 0
     },
@@ -66538,8 +66539,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 2,
      "missing": 19
     },
@@ -66621,8 +66622,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 4,
-     "marked": 15,
+     "correct": 0,
+     "marked": 19,
      "silently_wrong": 80,
      "missing": 4
     },
@@ -66633,14 +66634,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 6,
      "missing": 82
     },
     "struct.member": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 1,
+     "marked": 1,
      "silently_wrong": 0,
      "missing": 544
     },
@@ -66977,8 +66978,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 2,
-     "marked": 2,
+     "correct": 0,
+     "marked": 4,
      "silently_wrong": 6,
      "missing": 0
     },
@@ -66989,8 +66990,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 8,
-     "marked": 0,
+     "correct": 5,
+     "marked": 3,
      "silently_wrong": 1,
      "missing": 14
     },
@@ -67081,8 +67082,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 1,
-     "marked": 0,
+     "correct": 0,
+     "marked": 1,
      "silently_wrong": 2,
      "missing": 7
     },
@@ -67249,8 +67250,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 145,
-     "marked": 453,
+     "correct": 0,
+     "marked": 598,
      "silently_wrong": 1067,
      "missing": 39
     },
@@ -67261,14 +67262,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 24,
-     "marked": 0,
+     "correct": 13,
+     "marked": 11,
      "silently_wrong": 103,
      "missing": 1105
     },
     "struct.member": {
-     "correct": 63,
-     "marked": 0,
+     "correct": 0,
+     "marked": 63,
      "silently_wrong": 55,
      "missing": 12363
     },
@@ -69579,8 +69580,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 558,
-     "marked": 1419,
+     "correct": 18,
+     "marked": 1959,
      "silently_wrong": 4173,
      "missing": 130
     },
@@ -69591,14 +69592,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 106,
-     "marked": 0,
+     "correct": 67,
+     "marked": 39,
      "silently_wrong": 674,
      "missing": 8375
     },
     "struct.member": {
-     "correct": 840,
-     "marked": 3,
+     "correct": 71,
+     "marked": 772,
      "silently_wrong": 910,
      "missing": 178918
     },
@@ -78811,8 +78812,8 @@
      "missing": 2
     },
     "signature.param_type": {
-     "correct": 125,
-     "marked": 111,
+     "correct": 12,
+     "marked": 224,
      "silently_wrong": 377,
      "missing": 21
     },
@@ -78823,14 +78824,14 @@
      "missing": 2
     },
     "locals.slot_type": {
-     "correct": 11,
-     "marked": 0,
+     "correct": 4,
+     "marked": 7,
      "silently_wrong": 80,
      "missing": 562
     },
     "struct.member": {
-     "correct": 14,
-     "marked": 0,
+     "correct": 0,
+     "marked": 14,
      "silently_wrong": 47,
      "missing": 3021
     },
@@ -79654,8 +79655,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 7,
-     "marked": 5,
+     "correct": 4,
+     "marked": 8,
      "silently_wrong": 28,
      "missing": 0
     },
@@ -79666,8 +79667,8 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 14,
-     "marked": 0,
+     "correct": 0,
+     "marked": 14,
      "silently_wrong": 2,
      "missing": 17
     },
@@ -79790,8 +79791,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 5,
-     "marked": 3,
+     "correct": 0,
+     "marked": 8,
      "silently_wrong": 19,
      "missing": 2
     },
@@ -79802,14 +79803,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 5,
-     "marked": 0,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 8,
      "missing": 38
     },
     "struct.member": {
-     "correct": 4,
-     "marked": 0,
+     "correct": 3,
+     "marked": 1,
      "silently_wrong": 9,
      "missing": 127
     },
@@ -79937,8 +79938,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 18,
-     "marked": 36,
+     "correct": 4,
+     "marked": 50,
      "silently_wrong": 22,
      "missing": 0
     },
@@ -80098,8 +80099,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 36,
-     "marked": 127,
+     "correct": 0,
+     "marked": 163,
      "silently_wrong": 167,
      "missing": 10
     },
@@ -80110,14 +80111,14 @@
      "missing": 0
     },
     "locals.slot_type": {
-     "correct": 27,
-     "marked": 0,
+     "correct": 18,
+     "marked": 9,
      "silently_wrong": 3,
      "missing": 98
     },
     "struct.member": {
-     "correct": 12,
-     "marked": 0,
+     "correct": 0,
+     "marked": 12,
      "silently_wrong": 2,
      "missing": 303
     },
@@ -80446,8 +80447,8 @@
   "x86-64/O0/zlib": {
    "facts": {
     "signature.return": {
-     "correct": 4,
-     "marked": 143,
+     "correct": 3,
+     "marked": 144,
      "silently_wrong": 9,
      "missing": 2
     },
@@ -80458,8 +80459,8 @@
      "missing": 2
     },
     "signature.param_type": {
-     "correct": 42,
-     "marked": 98,
+     "correct": 2,
+     "marked": 138,
      "silently_wrong": 190,
      "missing": 5
     },
@@ -80470,14 +80471,14 @@
      "missing": 2
     },
     "locals.slot_type": {
-     "correct": 55,
-     "marked": 0,
+     "correct": 49,
+     "marked": 6,
      "silently_wrong": 51,
      "missing": 322
     },
     "struct.member": {
-     "correct": 105,
-     "marked": 0,
+     "correct": 1,
+     "marked": 104,
      "silently_wrong": 76,
      "missing": 5801
     },
@@ -81019,8 +81020,8 @@
      "missing": 8
     },
     "signature.param_type": {
-     "correct": 365,
-     "marked": 1418,
+     "correct": 14,
+     "marked": 1769,
      "silently_wrong": 2186,
      "missing": 39
     },
@@ -81031,14 +81032,14 @@
      "missing": 8
     },
     "locals.slot_type": {
-     "correct": 202,
-     "marked": 0,
+     "correct": 121,
+     "marked": 81,
      "silently_wrong": 79,
      "missing": 2148
     },
     "struct.member": {
-     "correct": 961,
-     "marked": 3,
+     "correct": 8,
+     "marked": 956,
      "silently_wrong": 878,
      "missing": 53718
     },
@@ -85415,8 +85416,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 24,
-     "marked": 42,
+     "correct": 2,
+     "marked": 64,
      "silently_wrong": 57,
      "missing": 3
     },
@@ -85433,8 +85434,8 @@
      "missing": 20
     },
     "struct.member": {
-     "correct": 30,
-     "marked": 0,
+     "correct": 0,
+     "marked": 30,
      "silently_wrong": 50,
      "missing": 456
     },
@@ -85608,8 +85609,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 16,
-     "marked": 44,
+     "correct": 0,
+     "marked": 60,
      "silently_wrong": 102,
      "missing": 1
     },
@@ -85626,8 +85627,8 @@
      "missing": 3
     },
     "struct.member": {
-     "correct": 4,
-     "marked": 0,
+     "correct": 0,
+     "marked": 4,
      "silently_wrong": 52,
      "missing": 714
     },
@@ -85855,8 +85856,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 7,
-     "marked": 1,
+     "correct": 0,
+     "marked": 8,
      "silently_wrong": 12,
      "missing": 2
     },
@@ -85948,8 +85949,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 4,
      "missing": 0
     },
@@ -86033,8 +86034,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 11,
-     "marked": 47,
+     "correct": 1,
+     "marked": 57,
      "silently_wrong": 65,
      "missing": 24
     },
@@ -86051,8 +86052,8 @@
      "missing": 3
     },
     "struct.member": {
-     "correct": 7,
-     "marked": 0,
+     "correct": 0,
+     "marked": 7,
      "silently_wrong": 11,
      "missing": 437
     },
@@ -86198,8 +86199,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 8,
-     "marked": 2,
+     "correct": 0,
+     "marked": 10,
      "silently_wrong": 13,
      "missing": 0
     },
@@ -86216,8 +86217,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 21,
-     "marked": 0,
+     "correct": 0,
+     "marked": 21,
      "silently_wrong": 7,
      "missing": 60
     },
@@ -86297,8 +86298,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 37,
-     "marked": 109,
+     "correct": 6,
+     "marked": 140,
      "silently_wrong": 160,
      "missing": 0
     },
@@ -86315,8 +86316,8 @@
      "missing": 36
     },
     "struct.member": {
-     "correct": 90,
-     "marked": 1,
+     "correct": 3,
+     "marked": 88,
      "silently_wrong": 50,
      "missing": 1695
     },
@@ -86591,8 +86592,8 @@
      "missing": 4
     },
     "signature.param_type": {
-     "correct": 94,
-     "marked": 245,
+     "correct": 3,
+     "marked": 336,
      "silently_wrong": 540,
      "missing": 28
     },
@@ -86609,8 +86610,8 @@
      "missing": 83
     },
     "struct.member": {
-     "correct": 295,
-     "marked": 0,
+     "correct": 106,
+     "marked": 189,
      "silently_wrong": 323,
      "missing": 9265
     },
@@ -87623,8 +87624,8 @@
      "missing": 3
     },
     "signature.param_type": {
-     "correct": 61,
-     "marked": 132,
+     "correct": 2,
+     "marked": 191,
      "silently_wrong": 197,
      "missing": 35
     },
@@ -87641,8 +87642,8 @@
      "missing": 2
     },
     "struct.member": {
-     "correct": 69,
-     "marked": 0,
+     "correct": 0,
+     "marked": 69,
      "silently_wrong": 49,
      "missing": 691
     },
@@ -87968,8 +87969,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 37,
-     "marked": 54,
+     "correct": 2,
+     "marked": 89,
      "silently_wrong": 72,
      "missing": 3
     },
@@ -87986,8 +87987,8 @@
      "missing": 7
     },
     "struct.member": {
-     "correct": 27,
-     "marked": 0,
+     "correct": 0,
+     "marked": 27,
      "silently_wrong": 63,
      "missing": 1036
     },
@@ -88191,8 +88192,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 53,
-     "marked": 190,
+     "correct": 3,
+     "marked": 240,
      "silently_wrong": 174,
      "missing": 2
     },
@@ -88209,8 +88210,8 @@
      "missing": 40
     },
     "struct.member": {
-     "correct": 192,
-     "marked": 0,
+     "correct": 5,
+     "marked": 187,
      "silently_wrong": 200,
      "missing": 1349
     },
@@ -88649,8 +88650,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 13,
-     "marked": 57,
+     "correct": 0,
+     "marked": 70,
      "silently_wrong": 121,
      "missing": 1
     },
@@ -88667,8 +88668,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 9,
-     "marked": 0,
+     "correct": 0,
+     "marked": 9,
      "silently_wrong": 6,
      "missing": 95
     },
@@ -88856,8 +88857,8 @@
      "missing": 6
     },
     "signature.param_type": {
-     "correct": 46,
-     "marked": 115,
+     "correct": 0,
+     "marked": 161,
      "silently_wrong": 472,
      "missing": 13
     },
@@ -88874,8 +88875,8 @@
      "missing": 43
     },
     "struct.member": {
-     "correct": 309,
-     "marked": 2,
+     "correct": 2,
+     "marked": 309,
      "silently_wrong": 547,
      "missing": 20853
     },
@@ -90005,8 +90006,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 38,
-     "marked": 57,
+     "correct": 0,
+     "marked": 95,
      "silently_wrong": 101,
      "missing": 2
     },
@@ -90023,8 +90024,8 @@
      "missing": 5
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 14,
      "missing": 470
     },
@@ -90245,8 +90246,8 @@
      "missing": 5
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 3,
      "missing": 22
     },
@@ -90413,8 +90414,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 4,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 3,
      "missing": 0
     },
@@ -90494,8 +90495,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 5,
+     "correct": 0,
+     "marked": 6,
      "silently_wrong": 4,
      "missing": 1
     },
@@ -90595,8 +90596,8 @@
      "missing": 9
     },
     "struct.member": {
-     "correct": 7,
-     "marked": 0,
+     "correct": 3,
+     "marked": 4,
      "silently_wrong": 0,
      "missing": 147
     },
@@ -90693,8 +90694,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 5,
+     "correct": 0,
+     "marked": 6,
      "silently_wrong": 10,
      "missing": 0
     },
@@ -90711,8 +90712,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 2,
      "missing": 42
     },
@@ -90865,8 +90866,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 1,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 2,
      "missing": 0
     },
@@ -91027,8 +91028,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 104,
-     "marked": 195,
+     "correct": 0,
+     "marked": 299,
      "silently_wrong": 467,
      "missing": 28
     },
@@ -91045,8 +91046,8 @@
      "missing": 35
     },
     "struct.member": {
-     "correct": 130,
-     "marked": 0,
+     "correct": 0,
+     "marked": 130,
      "silently_wrong": 177,
      "missing": 7257
     },
@@ -91833,8 +91834,8 @@
   "x86-64/O2/sqlite": {
    "facts": {
     "signature.return": {
-     "correct": 36,
-     "marked": 1044,
+     "correct": 35,
+     "marked": 1045,
      "silently_wrong": 204,
      "missing": 0
     },
@@ -91845,8 +91846,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 248,
-     "marked": 763,
+     "correct": 14,
+     "marked": 997,
      "silently_wrong": 1974,
      "missing": 132
     },
@@ -91863,8 +91864,8 @@
      "missing": 313
     },
     "struct.member": {
-     "correct": 1217,
-     "marked": 0,
+     "correct": 73,
+     "marked": 1144,
      "silently_wrong": 1934,
      "missing": 45861
     },
@@ -96466,8 +96467,8 @@
      "missing": 2
     },
     "signature.param_type": {
-     "correct": 70,
-     "marked": 73,
+     "correct": 12,
+     "marked": 131,
      "silently_wrong": 120,
      "missing": 10
     },
@@ -96484,8 +96485,8 @@
      "missing": 5
     },
     "struct.member": {
-     "correct": 27,
-     "marked": 0,
+     "correct": 0,
+     "marked": 27,
      "silently_wrong": 104,
      "missing": 609
     },
@@ -96875,8 +96876,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 5,
+     "correct": 0,
+     "marked": 6,
      "silently_wrong": 14,
      "missing": 2
     },
@@ -96893,8 +96894,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 9,
-     "marked": 1,
+     "correct": 8,
+     "marked": 2,
      "silently_wrong": 14,
      "missing": 37
     },
@@ -96989,8 +96990,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 4,
-     "marked": 24,
+     "correct": 1,
+     "marked": 27,
      "silently_wrong": 24,
      "missing": 0
     },
@@ -97093,8 +97094,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 22,
-     "marked": 39,
+     "correct": 0,
+     "marked": 61,
      "silently_wrong": 43,
      "missing": 2
     },
@@ -97111,8 +97112,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 35,
-     "marked": 0,
+     "correct": 0,
+     "marked": 35,
      "silently_wrong": 5,
      "missing": 156
     },
@@ -97222,8 +97223,8 @@
      "missing": 2
     },
     "signature.param_type": {
-     "correct": 25,
-     "marked": 78,
+     "correct": 1,
+     "marked": 102,
      "silently_wrong": 158,
      "missing": 9
     },
@@ -97240,8 +97241,8 @@
      "missing": 5
     },
     "struct.member": {
-     "correct": 148,
-     "marked": 0,
+     "correct": 6,
+     "marked": 142,
      "silently_wrong": 151,
      "missing": 1954
     },
@@ -97617,8 +97618,8 @@
      "missing": 7
     },
     "signature.param_type": {
-     "correct": 206,
-     "marked": 439,
+     "correct": 8,
+     "marked": 637,
      "silently_wrong": 675,
      "missing": 29
     },
@@ -97635,8 +97636,8 @@
      "missing": 33
     },
     "struct.member": {
-     "correct": 712,
-     "marked": 0,
+     "correct": 17,
+     "marked": 695,
      "silently_wrong": 637,
      "missing": 24288
     },
@@ -99042,8 +99043,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 24,
-     "marked": 33,
+     "correct": 0,
+     "marked": 57,
      "silently_wrong": 49,
      "missing": 3
     },
@@ -99060,8 +99061,8 @@
      "missing": 18
     },
     "struct.member": {
-     "correct": 28,
-     "marked": 0,
+     "correct": 0,
+     "marked": 28,
      "silently_wrong": 46,
      "missing": 370
     },
@@ -99223,8 +99224,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 29,
-     "marked": 24,
+     "correct": 0,
+     "marked": 53,
      "silently_wrong": 92,
      "missing": 1
     },
@@ -99241,8 +99242,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 4,
-     "marked": 0,
+     "correct": 0,
+     "marked": 4,
      "silently_wrong": 70,
      "missing": 641
     },
@@ -99474,8 +99475,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 6,
-     "marked": 1,
+     "correct": 0,
+     "marked": 7,
      "silently_wrong": 10,
      "missing": 2
     },
@@ -99563,8 +99564,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 2,
-     "marked": 0,
+     "correct": 0,
+     "marked": 2,
      "silently_wrong": 4,
      "missing": 0
     },
@@ -99648,8 +99649,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 10,
-     "marked": 38,
+     "correct": 1,
+     "marked": 47,
      "silently_wrong": 55,
      "missing": 24
     },
@@ -99666,8 +99667,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 34,
-     "marked": 0,
+     "correct": 0,
+     "marked": 34,
      "silently_wrong": 18,
      "missing": 365
     },
@@ -99810,8 +99811,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 7,
-     "marked": 2,
+     "correct": 0,
+     "marked": 9,
      "silently_wrong": 8,
      "missing": 0
     },
@@ -99828,8 +99829,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 17,
-     "marked": 0,
+     "correct": 0,
+     "marked": 17,
      "silently_wrong": 3,
      "missing": 30
     },
@@ -99900,8 +99901,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 33,
-     "marked": 90,
+     "correct": 6,
+     "marked": 117,
      "silently_wrong": 128,
      "missing": 0
     },
@@ -99918,8 +99919,8 @@
      "missing": 34
     },
     "struct.member": {
-     "correct": 100,
-     "marked": 0,
+     "correct": 3,
+     "marked": 97,
      "silently_wrong": 41,
      "missing": 1409
     },
@@ -100151,8 +100152,8 @@
      "missing": 5
     },
     "signature.param_type": {
-     "correct": 100,
-     "marked": 157,
+     "correct": 2,
+     "marked": 255,
      "silently_wrong": 435,
      "missing": 26
     },
@@ -100169,8 +100170,8 @@
      "missing": 51
     },
     "struct.member": {
-     "correct": 266,
-     "marked": 0,
+     "correct": 93,
+     "marked": 173,
      "silently_wrong": 323,
      "missing": 7671
     },
@@ -101066,8 +101067,8 @@
      "missing": 3
     },
     "signature.param_type": {
-     "correct": 63,
-     "marked": 110,
+     "correct": 0,
+     "marked": 173,
      "silently_wrong": 181,
      "missing": 31
     },
@@ -101084,8 +101085,8 @@
      "missing": 2
     },
     "struct.member": {
-     "correct": 61,
-     "marked": 0,
+     "correct": 0,
+     "marked": 61,
      "silently_wrong": 40,
      "missing": 628
     },
@@ -101384,8 +101385,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 34,
-     "marked": 39,
+     "correct": 2,
+     "marked": 71,
      "silently_wrong": 64,
      "missing": 3
     },
@@ -101402,8 +101403,8 @@
      "missing": 3
     },
     "struct.member": {
-     "correct": 29,
-     "marked": 1,
+     "correct": 0,
+     "marked": 30,
      "silently_wrong": 54,
      "missing": 1115
     },
@@ -101586,8 +101587,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 52,
-     "marked": 140,
+     "correct": 0,
+     "marked": 192,
      "silently_wrong": 141,
      "missing": 2
     },
@@ -101604,8 +101605,8 @@
      "missing": 33
     },
     "struct.member": {
-     "correct": 162,
-     "marked": 0,
+     "correct": 2,
+     "marked": 160,
      "silently_wrong": 171,
      "missing": 1113
     },
@@ -101983,8 +101984,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 14,
-     "marked": 40,
+     "correct": 0,
+     "marked": 54,
      "silently_wrong": 106,
      "missing": 1
     },
@@ -102001,8 +102002,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 14,
-     "marked": 0,
+     "correct": 0,
+     "marked": 14,
      "silently_wrong": 19,
      "missing": 65
     },
@@ -102188,8 +102189,8 @@
      "missing": 4
     },
     "signature.param_type": {
-     "correct": 40,
-     "marked": 72,
+     "correct": 0,
+     "marked": 112,
      "silently_wrong": 386,
      "missing": 7
     },
@@ -102206,8 +102207,8 @@
      "missing": 29
     },
     "struct.member": {
-     "correct": 292,
-     "marked": 0,
+     "correct": 2,
+     "marked": 290,
      "silently_wrong": 618,
      "missing": 17294
     },
@@ -103298,8 +103299,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 39,
-     "marked": 27,
+     "correct": 0,
+     "marked": 66,
      "silently_wrong": 106,
      "missing": 0
     },
@@ -103316,8 +103317,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 13,
      "missing": 426
     },
@@ -103542,8 +103543,8 @@
      "missing": 5
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 3,
      "missing": 22
     },
@@ -103706,8 +103707,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 4,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 3,
      "missing": 0
     },
@@ -103787,8 +103788,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 5,
+     "correct": 0,
+     "marked": 6,
      "silently_wrong": 4,
      "missing": 1
     },
@@ -103870,8 +103871,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 14,
+     "correct": 0,
+     "marked": 15,
      "silently_wrong": 24,
      "missing": 1
     },
@@ -103888,8 +103889,8 @@
      "missing": 8
     },
     "struct.member": {
-     "correct": 17,
-     "marked": 0,
+     "correct": 7,
+     "marked": 10,
      "silently_wrong": 0,
      "missing": 128
     },
@@ -103976,8 +103977,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 4,
+     "correct": 0,
+     "marked": 5,
      "silently_wrong": 9,
      "missing": 0
     },
@@ -103994,8 +103995,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 3,
-     "marked": 0,
+     "correct": 0,
+     "marked": 3,
      "silently_wrong": 2,
      "missing": 40
     },
@@ -104146,8 +104147,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 1,
-     "marked": 0,
+     "correct": 0,
+     "marked": 1,
      "silently_wrong": 1,
      "missing": 2
     },
@@ -104307,8 +104308,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 88,
-     "marked": 179,
+     "correct": 0,
+     "marked": 267,
      "silently_wrong": 408,
      "missing": 28
     },
@@ -104325,8 +104326,8 @@
      "missing": 22
     },
     "struct.member": {
-     "correct": 139,
-     "marked": 0,
+     "correct": 0,
+     "marked": 139,
      "silently_wrong": 202,
      "missing": 6425
     },
@@ -105078,8 +105079,8 @@
      "missing": 1
     },
     "signature.param_type": {
-     "correct": 195,
-     "marked": 574,
+     "correct": 9,
+     "marked": 760,
      "silently_wrong": 1678,
      "missing": 123
     },
@@ -105096,8 +105097,8 @@
      "missing": 262
     },
     "struct.member": {
-     "correct": 1065,
-     "marked": 0,
+     "correct": 60,
+     "marked": 1005,
      "silently_wrong": 1752,
      "missing": 36669
     },
@@ -109113,8 +109114,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 58,
-     "marked": 68,
+     "correct": 7,
+     "marked": 119,
      "silently_wrong": 108,
      "missing": 5
     },
@@ -109131,8 +109132,8 @@
      "missing": 4
     },
     "struct.member": {
-     "correct": 38,
-     "marked": 0,
+     "correct": 0,
+     "marked": 38,
      "silently_wrong": 119,
      "missing": 409
     },
@@ -109428,8 +109429,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 4,
-     "marked": 5,
+     "correct": 0,
+     "marked": 9,
      "silently_wrong": 17,
      "missing": 0
     },
@@ -109541,8 +109542,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 8,
-     "marked": 0,
+     "correct": 7,
+     "marked": 1,
      "silently_wrong": 12,
      "missing": 28
     },
@@ -109628,8 +109629,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 3,
-     "marked": 30,
+     "correct": 2,
+     "marked": 31,
      "silently_wrong": 4,
      "missing": 0
     },
@@ -109711,8 +109712,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 22,
-     "marked": 34,
+     "correct": 0,
+     "marked": 56,
      "silently_wrong": 36,
      "missing": 0
     },
@@ -109729,8 +109730,8 @@
      "missing": 0
     },
     "struct.member": {
-     "correct": 43,
-     "marked": 0,
+     "correct": 0,
+     "marked": 43,
      "silently_wrong": 7,
      "missing": 146
     },
@@ -109833,8 +109834,8 @@
      "missing": 0
     },
     "signature.param_type": {
-     "correct": 21,
-     "marked": 69,
+     "correct": 1,
+     "marked": 89,
      "silently_wrong": 140,
      "missing": 5
     },
@@ -109851,8 +109852,8 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 156,
-     "marked": 0,
+     "correct": 6,
+     "marked": 150,
      "silently_wrong": 159,
      "missing": 1561
     },
@@ -110217,8 +110218,8 @@
      "missing": 10
     },
     "signature.param_type": {
-     "correct": 222,
-     "marked": 328,
+     "correct": 15,
+     "marked": 535,
      "silently_wrong": 597,
      "missing": 29
     },
@@ -110235,8 +110236,8 @@
      "missing": 31
     },
     "struct.member": {
-     "correct": 778,
-     "marked": 0,
+     "correct": 17,
+     "marked": 761,
      "silently_wrong": 698,
      "missing": 21007
     },
@@ -111601,8 +111602,8 @@
  },
  "total": {
   "signature.return": {
-   "correct": 605,
-   "marked": 26094,
+   "correct": 600,
+   "marked": 26099,
    "silently_wrong": 6114,
    "missing": 160
   },
@@ -111613,8 +111614,8 @@
    "missing": 161
   },
   "signature.param_type": {
-   "correct": 8396,
-   "marked": 21277,
+   "correct": 428,
+   "marked": 29245,
    "silently_wrong": 45581,
    "missing": 2063
   },
@@ -111625,14 +111626,14 @@
    "missing": 53
   },
   "locals.slot_type": {
-   "correct": 1774,
-   "marked": 0,
+   "correct": 950,
+   "marked": 824,
    "silently_wrong": 3161,
    "missing": 40500
   },
   "struct.member": {
-   "correct": 19105,
-   "marked": 23,
+   "correct": 1200,
+   "marked": 17928,
    "silently_wrong": 22865,
    "missing": 1112610
   },
