@@ -869,6 +869,36 @@ mod tests {
         );
     }
 
+    /// A name has one layout, its first: a second record of it is an incomplete type of that name, in
+    /// one graph or in a graph continued from another.
+    #[test]
+    fn a_second_record_of_one_name_is_not_laid_out() {
+        let named = |graph: &mut TypeGraph, size_bytes| {
+            graph.add(Type::Record(Record {
+                kind: RecordKind::Struct,
+                name: Some(AggregateName::tag("item")),
+                size_bytes,
+                members: vec![],
+            }))
+        };
+        let (mut graph, mut other) = (TypeGraph::new(), TypeGraph::new());
+        let (first, second) = (named(&mut graph, 4), named(&mut graph, 8));
+        let third = named(&mut other, 16);
+        let mut interned = Interned::new(&graph, CDataModel::unstated(64));
+        let mut nodes = vec![interned.node(first), interned.node(second)];
+        let mut interned = interned.then(&other);
+        nodes.push(interned.node(third));
+        let placed = interned.finish().expect("the graph states");
+        let kinds = (nodes.into_iter().flatten())
+            .map(|node| placed.types()[node as usize].kind())
+            .collect::<Vec<_>>();
+        let incomplete = SourceTypeKind::Opaque { tag_id: 0 };
+        let laid_out = SourceTypeKind::Struct { aggregate_id: 0 };
+        assert_eq!(kinds, [laid_out, incomplete, incomplete]);
+        assert_eq!(placed.aggregates().len(), 1);
+        assert_eq!(placed.aggregates()[0].size_bits(), 32);
+    }
+
     /// A signature naming the second of two typedefs spelled `T` is code over its own structure: the
     /// contested name names neither `T` (D487), so the first `T`'s class never reaches it.
     #[test]

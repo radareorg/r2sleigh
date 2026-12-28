@@ -1627,6 +1627,31 @@ mod tests {
         assert_eq!(size_t, unsigned_long);
     }
 
+    /// A record, an enum and a name no declaration resolves are each a type of their own: a tag and
+    /// a typedef of one spelling are two, and each converts back to itself.
+    #[test]
+    fn a_named_type_interns_as_itself_alone() {
+        use r2source::AggregateName;
+        let source = empty_artifact();
+        let mut builder = EvidenceBuilder::new(&source, 64);
+        let named = [
+            CTypeLike::Struct(AggregateName::tag("item")),
+            CTypeLike::Struct(AggregateName::Typedef("item".to_owned())),
+            CTypeLike::Union(AggregateName::tag("item")),
+            CTypeLike::Enum("item".to_owned()),
+            CTypeLike::typedef("item"),
+        ];
+        let ids = (named.iter())
+            .map(|ty| builder.intern_structural(ty).expect("a named type"))
+            .collect::<Vec<_>>();
+        for (ty, id) in named.iter().zip(&ids) {
+            assert_eq!(structural_type_like(builder.solver.arena(), *id), *ty);
+            assert_eq!(builder.intern_structural(ty), Some(*id));
+        }
+        let distinct = ids.iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(distinct.len(), named.len());
+    }
+
     #[test]
     fn a_void_pointee_interns_as_the_pointee_top() {
         let source = empty_artifact();

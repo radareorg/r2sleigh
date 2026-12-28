@@ -372,6 +372,20 @@ mod tests {
         assert!(BitVectorHelper::store(192).is_none());
     }
 
+    /// A carrier is its whole bytes under its width's tag; one of no width has none.
+    #[test]
+    fn a_carrier_is_defined_as_its_bytes() {
+        let carrier = carrier_definition(256).expect("a carrier");
+        assert!(!carrier.is_union);
+        assert_eq!(
+            carrier.name,
+            r2ssa::AggregateName::Tag(r2types::bit_vector_tag(256))
+        );
+        let bytes = CType::Array(Box::new(CType::uint(8)), Some(32));
+        assert_eq!(carrier.members, [(bytes, "bytes".to_owned())]);
+        assert!(carrier_definition(0).is_none());
+    }
+
     /// A helper whose field is itself a carrier names both carriers, so the
     /// rendering defines both.
     #[test]

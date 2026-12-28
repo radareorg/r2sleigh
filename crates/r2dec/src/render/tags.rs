@@ -40,12 +40,12 @@ impl Tags {
             .chain(input.data_symbols().values().map(String::as_str))
             .map(str::to_owned)
             .collect();
-        Self::of_parts(graph, inferred, &callees, (ordinary, input.ptr_bits()))
+        Self::of_parts(graph, inferred, &callees, ordinary, input.ptr_bits())
     }
 
     #[cfg(test)]
     fn of_graph(graph: Option<&r2ssa::SourceTypeGraph>) -> Self {
-        Self::of_parts(graph, &BTreeMap::new(), &[], (BTreeSet::new(), 64))
+        Self::of_parts(graph, &BTreeMap::new(), &[], BTreeSet::new(), 64)
     }
 
     /// The greatest set of laid-out aggregates whose members name only tags in the set or, behind a
@@ -54,7 +54,8 @@ impl Tags {
         graph: Option<&r2ssa::SourceTypeGraph>,
         inferred: &BTreeMap<String, r2types::AggregateDefinition>,
         callees: &[&r2ssa::SourceTypeGraph],
-        (ordinary, ptr_bits): (BTreeSet<String>, u32),
+        ordinary: BTreeSet<String>,
+        ptr_bits: u32,
     ) -> Self {
         let declared = (graph.iter())
             .flat_map(|graph| r2types::AggregateDefinitions::of(graph, ptr_bits).into_iter());
@@ -83,7 +84,7 @@ impl Tags {
             .filter(|(name, _)| spells(name, &ordinary))
             .map(|(name, definition)| (name.clone(), definition.is_union))
             .collect::<BTreeMap<_, _>>();
-        loop {
+        let defined = loop {
             let mut defined = (stated.iter())
                 .filter(|(name, _)| candidates.contains_key(*name))
                 .filter_map(|(name, definition)| {
@@ -94,20 +95,27 @@ impl Tags {
                 .collect::<BTreeMap<_, _>>();
             keep_orderable(&mut defined);
             if defined.len() == candidates.len() {
-                trace_undefined(&stated, &defined);
-                return Self {
-                    stated,
-                    defined,
-                    declarable,
-                    kinds,
-                    ordinary,
-                    refused: RefCell::default(),
-                    ptr_bits,
-                };
+                break defined;
             }
             candidates = (defined.iter())
                 .map(|(name, (is_union, _))| (name.clone(), *is_union))
                 .collect();
+        };
+        for (name, definition) in undefined(&stated, &defined) {
+            let members = &definition.members;
+            r2il::refusal_evidence!(
+                "tag-undefined",
+                "{name:?}: a member is unspelled: {members:?}"
+            );
+        }
+        Self {
+            stated,
+            defined,
+            declarable,
+            kinds,
+            ordinary,
+            refused: RefCell::default(),
+            ptr_bits,
         }
     }
 
@@ -302,21 +310,12 @@ fn spelled_member(
     }
 }
 
-/// Evidence for each laid-out tag the unit cannot define, a member of it being unspelled.
-fn trace_undefined<T>(
-    stated: &BTreeMap<AggregateName, r2types::AggregateDefinition>,
-    defined: &BTreeMap<AggregateName, T>,
-) {
-    for (name, definition) in stated
-        .iter()
-        .filter(|(name, _)| !defined.contains_key(*name))
-    {
-        let members = &definition.members;
-        r2il::refusal_evidence!(
-            "tag-undefined",
-            "{name:?}: a member is unspelled: {members:?}"
-        );
-    }
+/// Each laid-out record the unit cannot define: a member is unspelled, or needs one with no order.
+fn undefined<'s, T>(
+    stated: &'s BTreeMap<AggregateName, r2types::AggregateDefinition>,
+    defined: &'s BTreeMap<AggregateName, T>,
+) -> impl Iterator<Item = (&'s AggregateName, &'s r2types::AggregateDefinition)> {
+    (stated.iter()).filter(|(name, _)| !defined.contains_key(*name))
 }
 
 /// The struct and union tags `graph` states, laid out or not, whose name C spells, each as a union
@@ -418,31 +417,54 @@ fn needed_before<'t>(ty: &'t CType, by_value: bool, out: &mut Vec<&'t AggregateN
 }
 
 /// Keeps the definitions that have an order, each after the ones it needs: two units' records can
-/// need each other first, and no such name is laid out. O(members) a round, one per nesting level.
+/// need each other first, and no such name is laid out.
 fn keep_orderable(defined: &mut Defined) {
-    let mut ordered = BTreeSet::new();
-    loop {
-        let next = (defined.iter())
-            .filter(|(name, (_, members))| {
-                let mut before = Vec::new();
-                (members.iter()).for_each(|(ty, _)| needed_before(ty, true, &mut before));
-                !ordered.contains(*name)
-                    && (before.iter())
-                        .all(|name| ordered.contains(*name) || !defined.contains_key(*name))
-            })
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>();
-        if next.is_empty() {
-            break;
+    // `retain` visits in key order, as `orderable` indexes.
+    let mut kept = orderable(defined, needed_by).into_iter();
+    defined.retain(|_, _| kept.next() == Some(true));
+}
+
+/// The records `members` need placed before their holder, one per mention.
+fn needed_by(members: &[(CType, String)]) -> Vec<&AggregateName> {
+    let mut before = Vec::new();
+    (members.iter()).for_each(|(ty, _)| needed_before(ty, true, &mut before));
+    before
+}
+
+/// Whether each of `defined`, in key order, can follow all `needed` names of it (Kahn): a record in
+/// or behind a cycle never becomes ready. O((definitions + dependencies) log definitions).
+fn orderable<'d>(
+    defined: &'d Defined,
+    mut needed: impl FnMut(&'d [(CType, String)]) -> Vec<&'d AggregateName>,
+) -> Vec<bool> {
+    let at = (defined.keys().zip(0..)).collect::<BTreeMap<_, usize>>();
+    let mut waits = vec![0_usize; defined.len()];
+    let mut holders = vec![Vec::new(); defined.len()];
+    for (holder, (_, members)) in defined.values().enumerate() {
+        // A name the unit does not define stands ahead of every definition.
+        for record in (needed(members).into_iter()).filter_map(|name| at.get(name)) {
+            waits[holder] += 1;
+            holders[*record].push(holder);
         }
-        ordered.extend(next);
     }
-    defined.retain(|name, _| ordered.contains(name));
+    let mut kept = waits.iter().map(|waits| *waits == 0).collect::<Vec<_>>();
+    let mut ready = (0..kept.len()).filter(|at| kept[*at]).collect::<Vec<_>>();
+    // Ends: a record is pushed once, when its last dependency is placed.
+    while let Some(record) = ready.pop() {
+        for holder in std::mem::take(&mut holders[record]) {
+            waits[holder] -= 1;
+            if waits[holder] == 0 {
+                kept[holder] = true;
+                ready.push(holder);
+            }
+        }
+    }
+    kept
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Tags;
+    use super::{Defined, Tags, keep_orderable, needed_by, orderable, spells, undefined};
     use crate::ast::CType;
     use r2ssa::AggregateName;
     use std::collections::BTreeSet;
@@ -571,6 +593,103 @@ mod tests {
         }
     }
 
+    /// Records named only by typedefs, each holding a pointer to every one it needs.
+    fn needing(records: &[(usize, &[usize])]) -> Defined {
+        let name = |id: &usize| AggregateName::Typedef(format!("r{id:04}"));
+        let member = |id| {
+            let pointee = CType::Struct(name(id));
+            (CType::Pointer(Box::new(pointee)), format!("m{id}"))
+        };
+        (records.iter())
+            .map(|(id, needs)| (name(id), (false, needs.iter().map(member).collect())))
+            .collect()
+    }
+
+    /// The ids of the records `keep_orderable` leaves defined.
+    fn kept(records: &[(usize, &[usize])]) -> Vec<usize> {
+        let mut defined = needing(records);
+        keep_orderable(&mut defined);
+        (records.iter().map(|(id, _)| *id))
+            .filter(|id| defined.contains_key(&AggregateName::Typedef(format!("r{id:04}"))))
+            .collect()
+    }
+
+    /// A record is laid out where all it needs can stand first: one that needs itself, one of a
+    /// cycle, and one behind a cycle cannot; a name the unit does not define is no obstacle.
+    #[test]
+    fn a_record_in_or_behind_a_cycle_has_no_order() {
+        assert_eq!(kept(&[(0, &[0]), (1, &[])]), [1]);
+        assert_eq!(kept(&[(0, &[1]), (1, &[0]), (2, &[0, 3]), (3, &[])]), [3]);
+        // `1` and `2` need `3`, `0` needs both, `4` names `3` twice and `9` is not defined.
+        let diamond: [(usize, &[usize]); 5] =
+            [(0, &[1, 2]), (1, &[3]), (2, &[3]), (3, &[9]), (4, &[3, 3])];
+        assert_eq!(kept(&diamond), [0, 1, 2, 3, 4]);
+    }
+
+    /// Each record of a chain is needed by the one before it, one nesting level each: its members
+    /// are read once whatever the depth, where a round per level read them all each time.
+    #[test]
+    fn a_chain_reads_each_record_once() {
+        const LENGTH: usize = 2000;
+        let next = (1..=LENGTH).map(|id| [id]).collect::<Vec<_>>();
+        let chain = (next.iter().enumerate())
+            .map(|(id, next)| (id, next.as_slice()))
+            .collect::<Vec<_>>();
+        let defined = needing(&chain);
+        let mut reads = 0;
+        let kept = orderable(&defined, |members| {
+            reads += 1;
+            needed_by(members)
+        });
+        assert_eq!(kept, [true; LENGTH]);
+        assert_eq!(reads, LENGTH);
+    }
+
+    /// The trace of what is not laid out names each stated record the unit leaves undefined, alone.
+    #[test]
+    fn the_records_left_undefined_are_the_stated_ones_not_defined() {
+        let definition = r2types::AggregateDefinition {
+            is_union: false,
+            members: Vec::new(),
+        };
+        let name = AggregateName::tag;
+        let stated = [name("a"), name("b"), name("c")].map(|name| (name, definition.clone()));
+        let defined = std::collections::BTreeMap::from([(name("b"), ())]);
+        let stated = std::collections::BTreeMap::from(stated);
+        let left = undefined(&stated, &defined).map(|(name, _)| name.identifier());
+        assert_eq!(left.collect::<Vec<_>>(), ["a", "c"]);
+    }
+
+    /// The unit declares a record by an identifier; a typedef shares its name space with keywords,
+    /// headers and the unit's own functions and objects, where a tag has one of its own.
+    #[test]
+    fn a_typedef_name_must_be_free_where_a_tag_need_not() {
+        let ordinary = BTreeSet::from(["taken".to_owned()]);
+        let tag = |name: &str| spells(&AggregateName::tag(name), &ordinary);
+        let typedef = |name: &str| spells(&AggregateName::Typedef(name.to_owned()), &ordinary);
+        for name in ["", "1tem", "it em", "it-em"] {
+            assert!(!tag(name) && !typedef(name), "{name:?}");
+        }
+        assert!(tag("item") && typedef("item"));
+        for name in ["taken", "while", "uint32_t"] {
+            assert!(tag(name) && !typedef(name), "{name:?}");
+        }
+    }
+
+    /// A typedef name one of the unit's functions or objects takes is not declared, so no pointer
+    /// names it (C17 6.2.3).
+    #[test]
+    fn a_typedef_an_ordinary_name_takes_is_not_named() {
+        let name = AggregateName::Typedef("item".to_owned());
+        let graph = opaque(r2ssa::SourceTagKeyword::Struct, name.clone());
+        let named = |ordinary| {
+            let inferred = std::collections::BTreeMap::new();
+            Tags::of_parts(Some(&graph), &inferred, &[], ordinary, 64).names(&name, false)
+        };
+        assert!(named(BTreeSet::new()));
+        assert!(!named(BTreeSet::from(["item".to_owned()])));
+    }
+
     /// A struct holding a pointer to a tag the graph states and does not lay out is defined, and
     /// the tag is declared incomplete before it; a tag the graph never states is not named.
     #[test]
@@ -653,7 +772,8 @@ mod tests {
                 Some(&graph),
                 &std::collections::BTreeMap::new(),
                 &[],
-                (BTreeSet::new(), bits),
+                BTreeSet::new(),
+                bits,
             )
         };
         assert!(at(32).defines(&AggregateName::tag("node"), false));
@@ -662,6 +782,11 @@ mod tests {
 
     /// A graph stating only an opaque tag `item` of `keyword`, behind a pointer.
     fn opaque_item(keyword: r2ssa::SourceTagKeyword) -> r2ssa::SourceTypeGraph {
+        opaque(keyword, AggregateName::tag("item"))
+    }
+
+    /// A graph stating only an opaque record `name` of `keyword`, behind a pointer.
+    fn opaque(keyword: r2ssa::SourceTagKeyword, name: AggregateName) -> r2ssa::SourceTypeGraph {
         let parts = r2ssa::SourceTypeGraphParts {
             types: vec![
                 r2ssa::SourceType::new(0, r2ssa::SourceTypeKind::Opaque { tag_id: 0 }, 0, 0),
@@ -675,11 +800,7 @@ mod tests {
                     64,
                 ),
             ],
-            opaque_tags: vec![r2ssa::SourceOpaqueTag::new(
-                0,
-                keyword,
-                AggregateName::tag("item"),
-            )],
+            opaque_tags: vec![r2ssa::SourceOpaqueTag::new(0, keyword, name)],
             ..r2ssa::SourceTypeGraphParts::default()
         };
         r2ssa::SourceTypeGraph::from_parts(parts).expect("an item graph")
@@ -695,7 +816,8 @@ mod tests {
             Some(&own),
             &std::collections::BTreeMap::new(),
             &[],
-            (BTreeSet::new(), 64),
+            BTreeSet::new(),
+            64,
         );
         assert!(alone.names(&AggregateName::tag("item"), false));
         assert!(alone.conflicting().is_empty());
@@ -703,7 +825,8 @@ mod tests {
             Some(&own),
             &std::collections::BTreeMap::new(),
             &[&callee],
-            (BTreeSet::new(), 64),
+            BTreeSet::new(),
+            64,
         );
         assert!(!tags.names(&AggregateName::tag("item"), false));
         assert!(!tags.declares(&AggregateName::tag("item"), true, Some(&callee)));
@@ -732,7 +855,7 @@ mod tests {
         };
         let inferred =
             std::collections::BTreeMap::from([("fcn_48776a_arg0".to_owned(), definition)]);
-        let tags = Tags::of_parts(None, &inferred, &[], (BTreeSet::new(), 64));
+        let tags = Tags::of_parts(None, &inferred, &[], BTreeSet::new(), 64);
         assert!(tags.defines(&AggregateName::tag("fcn_48776a_arg0"), false));
         let members = &tags.defined[&AggregateName::tag("fcn_48776a_arg0")].1;
         assert_eq!(members[0].0, r2types::unproven_parameter(8));

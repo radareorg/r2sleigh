@@ -2030,6 +2030,37 @@ mod tests {
         std::cell::RefCell::new(crate::symbol::SymbolTable::new())
     }
 
+    /// A record is declared by its tag or by its typedef, laid out where its members are given; an
+    /// incomplete typedef needs a tag, and its prefix says the tag is r2s's own.
+    #[test]
+    fn a_record_is_declared_by_its_own_name_laid_out_or_not() {
+        let mut func = CFunction::new("f", CType::Void);
+        let member = || vec![(CType::int(32), "x".to_owned())];
+        let tag = |name| r2ssa::AggregateName::tag(name);
+        let typedef = |name: &str| r2ssa::AggregateName::Typedef(name.to_owned());
+        func.aggregates = [
+            (false, tag("a"), member()),
+            (true, tag("b"), Vec::new()),
+            (true, typedef("c"), member()),
+            (false, typedef("d"), Vec::new()),
+        ]
+        .map(|(is_union, name, members)| crate::ast::CAggregateDef {
+            is_union,
+            name,
+            members,
+        })
+        .into();
+        let mut codegen = CodeGenerator::new(CodeGenConfig::default());
+        let text = codegen.generate_function(&prepare_function_for_emission(func));
+        let declared = [
+            "struct a {\n    int32_t x;\n};",
+            "union b;",
+            "typedef union {\n    int32_t x;\n} c;",
+            "typedef struct r2sleigh_incomplete_d d;",
+        ];
+        assert!(text.contains(&declared.join("\n")), "{text}");
+    }
+
     /// Two ordered lists merge in key order, and on an equal key the first list's item comes first.
     #[test]
     fn a_merge_keeps_key_order_and_puts_the_first_list_first_on_a_tie() {

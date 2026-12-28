@@ -263,16 +263,6 @@ impl CTypeLike {
         }
     }
 
-    /// Whether this is a struct or union, through any names.
-    ///
-    /// A name is transparent: `bz_stream` naming `struct type_0x5e55` is that
-    /// struct. Ten structural tests had to learn this one regression at a
-    /// time, so the questions they ask live here and look through names by
-    /// construction rather than by each caller remembering to.
-    pub fn is_aggregate(&self) -> bool {
-        matches!(self.unaliased(), CTypeLike::Struct(_) | CTypeLike::Union(_))
-    }
-
     /// Whether this is an array, through any names.
     pub fn is_array(&self) -> bool {
         matches!(self.unaliased(), CTypeLike::Array(..))

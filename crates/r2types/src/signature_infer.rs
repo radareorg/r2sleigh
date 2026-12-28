@@ -591,6 +591,12 @@ mod tests {
             assert_eq!(word, crate::unproven_parameter(64));
             assert_eq!(materialize_signature_type_like(kind("s"), 64), kind("s"));
         }
+        // Behind a pointer a nameless tag is no pointee; a nameless typedef is the marked word.
+        let behind = |ty| materialize_signature_type_like(CTypeLike::Pointer(Box::new(ty)), 64);
+        let pointees = kinds.map(|kind| behind(kind(" ")));
+        let void = CTypeLike::Pointer(Box::new(CTypeLike::Void));
+        let word = CTypeLike::Pointer(Box::new(crate::unproven_parameter(64)));
+        assert_eq!(pointees, [void.clone(), void.clone(), void, word]);
     }
 
     /// The signature with the function solved alone, no callee prototype supplied.

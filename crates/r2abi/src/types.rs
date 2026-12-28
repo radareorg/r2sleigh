@@ -833,6 +833,19 @@ mod tests {
         }))
     }
 
+    /// A tag and a typedef of one identifier are two names, which C writes in two ways.
+    #[test]
+    fn a_record_s_name_is_its_identifier_in_one_of_two_name_spaces() {
+        let (tag, typedef) = (
+            AggregateName::tag("item"),
+            AggregateName::Typedef("item".to_owned()),
+        );
+        assert_ne!(tag, typedef);
+        assert_eq!((tag.identifier(), typedef.identifier()), ("item", "item"));
+        assert_eq!(tag.spelled("union"), "union item");
+        assert_eq!(typedef.spelled("union"), "item");
+    }
+
     /// A scalar no declaration names is spelled by its fixed width.
     #[test]
     fn an_unnamed_scalar_is_spelled_by_its_width() {

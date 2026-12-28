@@ -124,6 +124,26 @@ fn a_pointer_to_an_incomplete_type_is_a_pointer() {
     assert!(!graph.validates_logical_value(value, 8));
 }
 
+/// An opaque row stands at its own id and is named by an identifier; either failing alone refuses.
+#[test]
+fn an_opaque_tag_out_of_place_or_misnamed_is_refused() {
+    let stated = |id, name| {
+        SourceTypeGraph::from_parts(SourceTypeGraphParts {
+            types: vec![ty(0, SourceTypeKind::Opaque { tag_id: 0 }, 0, 0)],
+            opaque_tags: vec![SourceOpaqueTag::new(
+                id,
+                SourceTagKeyword::Struct,
+                AggregateName::tag(name),
+            )],
+            ..SourceTypeGraphParts::default()
+        })
+        .map(|_| ())
+    };
+    assert_eq!(stated(0, "item"), Ok(()));
+    assert_eq!(stated(1, "item"), Err(SourceTypeGraphError::InvalidTag));
+    assert_eq!(stated(0, "1tem"), Err(SourceTypeGraphError::InvalidTag));
+}
+
 /// `struct flags { unsigned ready : 1; unsigned mode : 3; unsigned char tag;
 /// int values[]; }`: two bit-fields and a flexible array member.
 #[test]

@@ -921,6 +921,35 @@ mod tests {
         assert!(matches!(passed, CExpr::Cast { ty, .. } if ty == size));
     }
 
+    /// A pointer that names a record only a typedef names, at any depth, claims no pointee; a tag, a
+    /// scalar and a record held by value are not such pointers.
+    #[test]
+    fn a_pointer_to_a_record_no_typedef_declares_claims_no_pointee() {
+        let pointer = |ty: CType| CType::Pointer(Box::new(ty));
+        let record = CType::Struct(AggregateName::Typedef("item".to_owned()));
+        let function = |ret: CType, params: Vec<CType>| CType::Function {
+            ret: Box::new(ret),
+            params: params.into(),
+        };
+        let marked = Some(r2types::unproven_pointer());
+        for ty in [
+            pointer(record.clone()),
+            pointer(CType::Const(Box::new(pointer(record.clone())))),
+            function(pointer(record.clone()), Vec::new()),
+            function(CType::Void, vec![CType::u64(), pointer(record.clone())]),
+        ] {
+            assert_eq!(undefined_record_pointer(&ty), marked, "{ty:?}");
+        }
+        for ty in [
+            record,
+            pointer(CType::Struct(AggregateName::tag("item"))),
+            pointer(CType::u64()),
+            function(CType::Void, vec![CType::u64()]),
+        ] {
+            assert_eq!(undefined_record_pointer(&ty), None, "{ty:?}");
+        }
+    }
+
     /// Only a pointer r2types reads from the body prints as the one claiming no pointee.
     #[test]
     fn an_unspellable_analysed_pointer_claims_no_pointee() {

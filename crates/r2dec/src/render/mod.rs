@@ -286,7 +286,7 @@ fn ready_with_carriers(c: CFunction, tags: &tags::Tags) -> crate::codegen::Emiss
 }
 
 /// Renames each parameter and local that hides a record's typedef name from a type spelled in its
-/// scope: C has one name space for both (C17 6.2.3), and a tag its own. O(types + symbols).
+/// scope: C has one name space for both (C17 6.2.3), and a tag its own. O((types + symbols) log).
 fn unhide_typedefs(c: &CFunction) {
     let mut spelled = std::collections::BTreeSet::new();
     let mut pending = Vec::new();
@@ -307,7 +307,8 @@ fn unhide_typedefs(c: &CFunction) {
     (c.body.iter()).for_each(|stmt| stmt.visit_types(&mut |ty| note(ty, &mut spelled)));
     let mut symbols = c.symbols.borrow_mut();
     let mut hiding = Vec::new();
-    let params = c.params.iter().map(|param| param.name).collect::<Vec<_>>();
+    let params =
+        (c.params.iter().map(|param| param.name)).collect::<std::collections::BTreeSet<_>>();
     hiding.extend((symbols.iter()).filter_map(|(id, symbol)| {
         (!params.contains(&id) && spelled.contains(&*symbol.name)).then_some(id)
     }));
@@ -737,6 +738,43 @@ mod tests {
         *body = marks.fresh(body);
         marks.copy_of(id(0));
         true
+    }
+
+    /// C has one name space for typedefs and objects (C17 6.2.3): a local or a parameter named as a
+    /// typedef its scope spells is renamed to a free name; one no later type spells keeps its own.
+    #[test]
+    fn a_name_that_hides_a_typedef_its_scope_spells_is_renamed() {
+        use crate::ast::{CLocal, CParam};
+        let pointer = |name: &str| {
+            let record = CType::Struct(r2ssa::AggregateName::Typedef(name.to_owned()));
+            CType::Pointer(Box::new(record))
+        };
+        let mut c = CFunction::new("f", CType::Void);
+        let symbols = std::rc::Rc::clone(&c.symbols);
+        let declare = |name| crate::symbol::declare(&symbols, name);
+        let param = |name, record| CParam {
+            ty: pointer(record),
+            name: declare(name),
+        };
+        c.params = vec![
+            param("ctx", "word"),
+            param("q", "ctx"),
+            param("last", "last"),
+        ];
+        let local = |name, record| CLocal {
+            ty: pointer(record),
+            name: declare(name),
+            stack_offset: None,
+            align: None,
+        };
+        // `ctx_` is an object's name already, so `ctx` moves past it.
+        c.locals = vec![local("item", "item"), local("ctx_", "word")];
+        unhide_typedefs(&c);
+        let names = (c.params.iter().map(|param| param.name))
+            .chain(c.locals.iter().map(|local| local.name))
+            .map(|id| symbols.borrow().name(id).to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["ctx__", "q", "last", "item_", "ctx_"]);
     }
 
     #[test]
