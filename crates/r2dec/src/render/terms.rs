@@ -116,6 +116,15 @@ pub(super) fn word_free(ty: &CType) -> &CType {
     }
 }
 
+/// `expr`, whose low bits are a value of type `to`, cut to them where C's conversion reads more:
+/// one to `_Bool` is `!= 0` over every bit (C17 6.3.1.2).
+pub(super) fn low_lane(to: &CType, expr: CExpr) -> CExpr {
+    match to.unaliased() {
+        CType::Bool => cast(CType::uint(8), expr),
+        _ => expr,
+    }
+}
+
 /// `expr` converted to `sink` as by assignment (return, assignment, prototyped argument): an
 /// integer literal under value-keeping unsigned casts becomes the plain literal.
 pub(super) fn at_sink(sink: &CType, expr: CExpr) -> CExpr {
@@ -126,6 +135,7 @@ pub(super) fn at_sink(sink: &CType, expr: CExpr) -> CExpr {
             let bits = bits - u32::from(*signedness == Signedness::Signed);
             bits >= 64 || value < 1 << bits
         }
+        CType::Bool => value <= 1,
         _ => false,
     };
     let (mut casts, mut ids) = (Vec::new(), expr.observation_ids().into_owned());

@@ -286,6 +286,16 @@ pub(crate) fn note_unproven_constructs(
         _ => detail,
     };
     note_unassigned_reads(&mut detail, clauses);
+    if !clauses.unheld_types.is_empty() {
+        let each = (clauses.unheld_types.iter())
+            .map(|(subject, loss)| format!("{subject} ({})", loss.name()))
+            .collect::<Vec<_>>();
+        let _ = write!(
+            &mut detail,
+            "; declared, but not held whole: {}",
+            each.join(", ")
+        );
+    }
     note_object_types(&mut detail, func, clauses);
     if radare2_variadic_format_counts > 0 {
         let noun = if radare2_variadic_format_counts == 1 {
@@ -860,6 +870,8 @@ impl UnprovenTypes {
 pub struct ProofClauses {
     marked: usize,
     unproven_types: UnprovenTypes,
+    /// The printed subjects whose declaration the type graph holds incompletely, with what it lacks.
+    unheld_types: Vec<(String, r2source::SourceTypeLoss)>,
     arity: Arity,
     result: ResultVerdict,
     refused_object_types: Vec<String>,
@@ -974,6 +986,7 @@ impl ProofClauses {
             // it stands: a residual call, or a marked gap.
             marked: crate::prelude::count_residuals(func),
             unproven_types: UnprovenTypes::of(func),
+            unheld_types: Vec::new(),
             arity,
             result,
             refused_object_types,
@@ -982,6 +995,23 @@ impl ProofClauses {
             source_local_count_unknown: crate::report::source_local_count_unknown(func),
             loop_count_incomplete: open.unstructured_cycle,
         }
+    }
+
+    /// The same verdict, naming each declaration of `unheld` whose subject prints unproven (D890).
+    pub(crate) fn with_unheld(mut self, unheld: &r2types::UnheldTypes) -> Self {
+        let printed = &self.unproven_types;
+        let result =
+            (unheld.result.filter(|_| printed.result)).map(|loss| ("the result".to_owned(), loss));
+        let parameters = (unheld.parameters.iter())
+            .filter(|(index, _)| printed.parameters.contains(index))
+            .map(|(index, loss)| (format!("parameter {index}"), *loss));
+        self.unheld_types = result.into_iter().chain(parameters).collect();
+        self
+    }
+
+    /// Each printed subject whose declaration the type graph holds incompletely, and what it lacks.
+    pub fn unheld_types(&self) -> &[(String, r2source::SourceTypeLoss)] {
+        &self.unheld_types
     }
 
     /// The constructs marked as residuals in the body.

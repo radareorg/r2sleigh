@@ -160,7 +160,7 @@ pub(crate) fn object_types(
     let mut interned = Interned::new(target.declarations.graph(), model_of(target));
     let mut nodes = (types.iter())
         .map(|ty| match ty {
-            Some(ObjectType::Debug(ty)) => interned.node(*ty),
+            Some(ObjectType::Debug(ty)) => interned.variable(*ty),
             _ => None,
         })
         .collect::<Vec<_>>();

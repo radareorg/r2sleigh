@@ -126,7 +126,10 @@ impl Placement<'_> {
             };
             let offset = local.frame_offset.saturating_add(origin.shift);
             let slot = SourceStackSlotSpec::new_local(origin.base, origin.storage, offset, size);
-            let slot = match interned.object(local.ty) {
+            let slot = match interned
+                .variable(local.ty)
+                .filter(|ty| interned.size(*ty) > 0)
+            {
                 Some(ty) => slot.with_logical_type(ty),
                 None => slot,
             };

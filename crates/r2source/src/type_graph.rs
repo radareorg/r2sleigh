@@ -16,12 +16,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use r2abi::AggregateName;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-pub const SOURCE_TYPE_GRAPH_SCHEMA_VERSION: u32 = 5;
+pub const SOURCE_TYPE_GRAPH_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum SourceTypeKind {
+    /// `_Bool`: one byte that holds 0 or 1, and no integer of its width.
+    Bool,
     SignedInteger,
     UnsignedInteger,
     /// Plain `char`: one byte, a type distinct from both signed and unsigned
@@ -78,6 +80,34 @@ impl SourceTypeKind {
             Self::Void | Self::Code { .. } | Self::Opaque { .. } | Self::Array { count: None, .. }
         )
     }
+
+    /// Whether an object of this kind is held in the integer class: an integer, `char` or `_Bool`.
+    pub const fn is_integer(self) -> bool {
+        matches!(
+            self,
+            Self::Bool | Self::SignedInteger | Self::UnsignedInteger | Self::Char { .. }
+        )
+    }
+}
+
+/// What a declaration states of a type that its node does not hold, so no reader may spell the
+/// node as the declared type (ROADMAP D890).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SourceTypeLoss {
+    /// `volatile` on the object, or on what a pointer or an array reaches.
+    Volatile,
+    /// Which float format a width other than `float`'s and `double`'s is: x87 and binary128 are
+    /// both 128 bits wide.
+    FloatFormat,
+}
+
+impl SourceTypeLoss {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Volatile => "volatile",
+            Self::FloatFormat => "float-format",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -86,6 +116,7 @@ pub struct SourceType {
     kind: SourceTypeKind,
     size_bits: u64,
     align_bits: u64,
+    loss: Option<SourceTypeLoss>,
 }
 
 impl SourceType {
@@ -95,7 +126,19 @@ impl SourceType {
             kind,
             size_bits,
             align_bits,
+            loss: None,
         }
+    }
+
+    /// The same node, holding all of its declaration but `loss`.
+    pub const fn without(mut self, loss: Option<SourceTypeLoss>) -> Self {
+        self.loss = loss;
+        self
+    }
+
+    /// What the declaration states of this node that the node does not hold.
+    pub const fn loss(&self) -> Option<SourceTypeLoss> {
+        self.loss
     }
 
     pub const fn id(&self) -> u32 {
@@ -589,13 +632,7 @@ impl SourceTypeGraph {
             // of it, exactly as an `int` is the low half of a 64-bit register.
             SourceCarrierKind::LowBits => {
                 source_type.size_bits < carrier_bits
-                    && matches!(
-                        source_type.kind,
-                        SourceTypeKind::SignedInteger
-                            | SourceTypeKind::UnsignedInteger
-                            | SourceTypeKind::Char { .. }
-                            | SourceTypeKind::Float
-                    )
+                    && (source_type.kind.is_integer() || source_type.kind == SourceTypeKind::Float)
             }
         }
     }
@@ -625,7 +662,8 @@ impl SourceTypeGraph {
                         .collect()
                 })
                 .unwrap_or_default(),
-            SourceTypeKind::SignedInteger
+            SourceTypeKind::Bool
+            | SourceTypeKind::SignedInteger
             | SourceTypeKind::UnsignedInteger
             | SourceTypeKind::Char { .. }
             | SourceTypeKind::Float
@@ -767,6 +805,7 @@ impl<'a> Renumbering<'a> {
                     source_type.size_bits,
                     source_type.align_bits,
                 )
+                .without(source_type.loss)
             })
             .collect()
     }
@@ -891,7 +930,8 @@ fn value_containment_is_well_founded(parts: &SourceTypeGraphParts) -> bool {
             SourceTypeKind::Array {
                 element_type_id, ..
             } => vec![element_type_id as usize],
-            SourceTypeKind::SignedInteger
+            SourceTypeKind::Bool
+            | SourceTypeKind::SignedInteger
             | SourceTypeKind::UnsignedInteger
             | SourceTypeKind::Char { .. }
             | SourceTypeKind::Float
@@ -957,6 +997,7 @@ fn validate_type(
         SourceTypeKind::Opaque { tag_id } => {
             size == 0 && align == 0 && (tag_id as usize) < parts.opaque_tags.len()
         }
+        SourceTypeKind::Bool => size == 8 && align == 8,
         SourceTypeKind::SignedInteger
         | SourceTypeKind::UnsignedInteger
         | SourceTypeKind::Char { .. } => {
@@ -1073,13 +1114,9 @@ fn member_extent(
         return Err(SourceTypeGraphError::InvalidMember);
     }
     let valid = match (member.bit_field, member_type.kind) {
-        (
-            true,
-            SourceTypeKind::SignedInteger
-            | SourceTypeKind::UnsignedInteger
-            | SourceTypeKind::Char { .. },
-        ) => member.size_bits > 0 && member.size_bits <= member_type.size_bits,
-        (true, _) => false,
+        (true, kind) => {
+            kind.is_integer() && member.size_bits > 0 && member.size_bits <= member_type.size_bits
+        }
         (false, SourceTypeKind::Array { count: None, .. }) => {
             flexible_allowed && member.size_bits == 0 && member.offset_bits.is_multiple_of(8)
         }

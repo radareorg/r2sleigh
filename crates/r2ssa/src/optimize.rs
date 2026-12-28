@@ -12,7 +12,7 @@ use crate::function::{EditPlan, ShapeEdit};
 use crate::value_table::{Minting, VarId};
 use crate::{
     BlockTerminator, CanonicalStorageId, CanonicalStorageSpace, PhiNode, SSAFunction, SSAOp,
-    SourceCarrierKind, SourceFunctionInterface, SourceFunctionReturn, SourceSite, SourceTypeKind,
+    SourceCarrierKind, SourceFunctionInterface, SourceFunctionReturn, SourceSite,
 };
 
 pub(crate) mod cut;
@@ -709,13 +709,7 @@ fn coherent_return_carrier(interface: &SourceFunctionInterface) -> Option<Canoni
     match carrier.kind() {
         SourceCarrierKind::Full if carrier.size_bits() == storage_bits => Some(storage),
         SourceCarrierKind::LowBits
-            if carrier.size_bits() < storage_bits
-                && matches!(
-                    source_type.kind(),
-                    SourceTypeKind::SignedInteger
-                        | SourceTypeKind::UnsignedInteger
-                        | SourceTypeKind::Char { .. }
-                ) =>
+            if carrier.size_bits() < storage_bits && source_type.kind().is_integer() =>
         {
             Some(storage)
         }

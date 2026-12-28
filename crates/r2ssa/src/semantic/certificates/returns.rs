@@ -476,7 +476,8 @@ pub(crate) fn exact_logical_return_projection(
             if projection.size_bits() < physical_bits
                 && matches!(
                     source_type.kind(),
-                    SourceTypeKind::SignedInteger
+                    SourceTypeKind::Bool
+                        | SourceTypeKind::SignedInteger
                         | SourceTypeKind::UnsignedInteger
                         | SourceTypeKind::Float
                 ) =>

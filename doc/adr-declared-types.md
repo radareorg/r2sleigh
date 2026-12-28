@@ -64,6 +64,31 @@ C keeps tags and typedef names in two name spaces (C17 6.2.3). `typedef struct {
 - **C++.** A class has a tag. A derived class is refused, since the model has no base class: its pointer is `void*`.
   Its tag alone would not do: `Boxed<int>` is no C identifier, and a tag does not say its namespace.
 
+## A type held incompletely
+
+The interface's type graph has no place for some of what a declaration states. Printing the rest as the declared type
+would be a false claim, so the node names what it lacks (`r2source::SourceTypeLoss`, D890):
+
+| Loss | Set on | Example |
+|---|---|---|
+| `Volatile` | the pointer or array that reaches the object, or the member, local or global itself | `volatile int *status` |
+| `FloatFormat` | a float that is neither 32 nor 64 bits wide: x87 and binary128 are both 128 bits | `long double wide` |
+
+- `r2types::source_type_like` prints a type whose spelling reaches a loss by its width: `r2sleigh_unproven_u8*`,
+  `r2sleigh_unproven_u32`. A loss behind a record's name is its member's own.
+- The proof line names each result and parameter so printed: `declared, but not held whole: parameter 0 (volatile)`.
+  `pddj` carries them in `verdict.unheld_types`.
+- A global is refused with `DataObjectTypeRefusal::IncompleteSourceType`.
+- `callback *` is held whole: `int32_t (**slot)(int32_t)`.
+- A pointer to a type the graph cannot place at all is still `void*`, as for a C++ class above.
+
+`_Bool` is a kind of its own. C converts to it by `!= 0` over the whole operand, and the ABI states the low byte, so a
+returned or passed value is cut to its byte first: `(_Bool)(uint8_t)rax_1`.
+
+A formal whose own location list names it by `DW_OP_GNU_parameter_ref`, in any range, is `Arrival::Unpassed` (D735)
+unless a register holds it at the entry: GCC removed it from the clone, so its declaration places nothing and the
+clone's parameters print unproven.
+
 ## Why no operation proves a type
 
 C lets a program cast at every use, and a compiler rewrites a value's operations without a cast in the source.

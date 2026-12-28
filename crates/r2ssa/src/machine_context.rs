@@ -27,7 +27,7 @@ pub use r2source::{
     SourceResultWidth, SourceSlot, SourceStackAllocationContract, SourceStackGrowth,
     SourceStackSlotRole, SourceStackSlotSpec, SourceTagKeyword, SourceType, SourceTypeAlias,
     SourceTypeClosure, SourceTypeGraph, SourceTypeGraphError, SourceTypeGraphParts, SourceTypeKind,
-    SourceUnprovenCall, SourceUnprovenResult, SourceUnstatedCall, StackAddressBase,
+    SourceTypeLoss, SourceUnprovenCall, SourceUnprovenResult, SourceUnstatedCall, StackAddressBase,
 };
 
 pub const MACHINE_CONTEXT_SCHEMA_VERSION: u32 = 28;

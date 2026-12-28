@@ -37,7 +37,8 @@ impl ParamClass {
         match ty.kind() {
             SourceTypeKind::Float if matches!(bits, 32 | 64) => Self::Float(bytes),
             SourceTypeKind::Float => Self::Unplaced(SourceUnplacedClass::Float(bits)),
-            SourceTypeKind::SignedInteger
+            SourceTypeKind::Bool
+            | SourceTypeKind::SignedInteger
             | SourceTypeKind::UnsignedInteger
             | SourceTypeKind::Char { .. }
             | SourceTypeKind::Pointer { .. } => match bits {

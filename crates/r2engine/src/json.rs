@@ -65,6 +65,9 @@ pub struct VerdictJson {
     /// The function's own subjects printed unproven because no applied declaration types them (D884).
     #[serde(skip_serializing_if = "Option::is_none")]
     unproven_types: Option<UnprovenTypesJson>,
+    /// Each of them whose declaration the type graph holds incompletely, and what it lacks (D890).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unheld_types: Vec<UnheldTypeJson>,
     arity: ArityJson,
     result: ResultJson,
     /// The data objects whose type was refused.
@@ -82,6 +85,13 @@ pub struct VerdictJson {
     /// Whether `goto` writes a cycle with more than one entry, so the code holds more loops than
     /// its loop statements (D910).
     loop_count_incomplete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct UnheldTypeJson {
+    subject: String,
+    /// `r2source::SourceTypeLoss::name`.
+    lacks: &'static str,
 }
 
 /// `r2dec::UnprovenTypes`: the result, the parameters by index, the locals and members by count.
@@ -167,6 +177,12 @@ impl VerdictJson {
                     locals: types.locals,
                     members: types.members,
                 }),
+            unheld_types: (clauses.unheld_types().iter())
+                .map(|(subject, loss)| UnheldTypeJson {
+                    subject: subject.clone(),
+                    lacks: loss.name(),
+                })
+                .collect(),
             arity: ArityJson::of(clauses.arity()),
             result: ResultJson::of(clauses.result()),
             refused_types: clauses.refused_object_types().to_vec(),

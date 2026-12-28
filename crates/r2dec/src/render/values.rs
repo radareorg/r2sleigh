@@ -2384,7 +2384,7 @@ impl<'a> Values<'a> {
                 };
                 let returned = match returned_call(spelled, ty) {
                     Ok(call) if declared == *ty || integer(&declared) && integer(ty) => call,
-                    Ok(call) | Err(call) => CExpr::cast(ty.clone(), call),
+                    Ok(call) | Err(call) => CExpr::cast(ty.clone(), terms::low_lane(ty, call)),
                 };
                 vec![CStmt::Return(Some(returned))]
             }
@@ -2783,7 +2783,8 @@ impl<'a> Values<'a> {
         let spelled = fit(self.operand(*value, inst)?, &held, &class)?;
         // The word is its integer: the cast converts to that (D265).
         let to = terms::word_free(&ty).clone();
-        Some(Some(terms::at_sink(&ty, CExpr::cast(to, spelled))))
+        let lane = terms::low_lane(&to, spelled);
+        Some(Some(terms::at_sink(&ty, CExpr::cast(to, lane))))
     }
 
     /// A pair's return: its two registers' values joined, the high half above the low, as the one

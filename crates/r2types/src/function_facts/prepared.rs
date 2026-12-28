@@ -150,8 +150,8 @@ fn natural_definition(
         }
         end = end.max(at + bytes);
         align = align.max(member_align);
-        let by = crate::Declaration::of_layout(layout);
-        let ty = crate::PrintedType::declared(ty, by);
+        let by = crate::Declaration::of_layout(layout).of_node(graph, member.type_id());
+        let ty = crate::PrintedType::converted(ty, by);
         members.push((ty, member.name().to_string()));
     }
     (!members.is_empty() && end.next_multiple_of(align) * 8 == layout.size_bits())
@@ -742,13 +742,7 @@ pub fn exact_source_return_type(source: &r2ssa::SsaArtifact) -> Option<CTypeLike
     let logical_width = match projection.kind() {
         r2ssa::SourceCarrierKind::Full if projection.size_bits() == storage_bits => storage.size,
         r2ssa::SourceCarrierKind::LowBits
-            if projection.size_bits() < storage_bits
-                && matches!(
-                    source_type.kind(),
-                    r2ssa::SourceTypeKind::SignedInteger
-                        | r2ssa::SourceTypeKind::UnsignedInteger
-                        | r2ssa::SourceTypeKind::Char { .. }
-                ) =>
+            if projection.size_bits() < storage_bits && source_type.kind().is_integer() =>
         {
             u32::try_from(projection.size_bits() / 8).ok()?
         }

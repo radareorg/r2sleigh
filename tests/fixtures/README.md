@@ -1,5 +1,4 @@
 Fixtures the repository ships as bytes
-======================================
 
 Built once and committed, so the same test means the same program on every
 machine and the compiler on the machine running the test cannot move the
@@ -21,6 +20,7 @@ answer.
 | `rv_O2` | `tests/gold/review.c` | the same source, x86-64 PIE, GCC 13.3.0 `-O2`, no debug information; `sext` reads the entry value of `rax` it only partly overwrites, and `main` reads `avg`'s float result after a call nothing claims it from |
 | `shapes_zig_riscv64_O0` | `tests/corpus/shapes.c` | RISC-V 64 (RV64GC, LP64D), `zig cc` 0.17.0 `-target riscv64-linux-gnu -O0 -g0 -fno-pie -no-pie -fno-sanitize=all`: the call-heavy corpus on the one architecture the census otherwise never sees |
 | `declared_types_gcc_x64_O0`, `declared_types_gcc_x64_O2`, `declared_types_gcc_aarch64_O0`, `declared_types_gcc_aarch64_O2`, and each with `g` | `src/declared_types.c`, `src/declared_types_externs.c` | GCC 13.3.0 `-O0`/`-O2 -g` (`gcc`, `aarch64-linux-gnu-gcc`), and the same after `strip --strip-all`: each function's operation states a sign, a class or a pointee its source does not declare, so the stripped build prints none and the `g` build prints the declared one (doc/adr-declared-types.md) |
+| `held_types_gcc_x64_O0g`, `held_types_gcc_x64_O2g`, `held_types_gcc_aarch64_O0g`, `held_types_gcc_aarch64_O2g` | `src/held_types.c` | GCC 13.3.0 `-g -O0`/`-O2` (`gcc`, `aarch64-linux-gnu-gcc`): `_Bool`, `volatile`, `long double` and a pointer to a code pointer, as parameters, members and results (doc/adr-declared-types.md, "A type held incompletely") |
 | `typedef_names_gcc_x64_O0g`, `typedef_names_gcc_x64_O2g`, `typedef_names_gcc_aarch64_O0g`, `typedef_names_gcc_aarch64_O2g` | `src/typedef_names.c` | GCC 13.3.0 `-g -O0`/`-O2` (`gcc -fcf-protection=none`, `aarch64-linux-gnu-gcc`): records named by a tag, by a typedef alone and not at all, so a rendering prints each by the name its declaration gives it (doc/adr-declared-types.md, "The name of a record") |
 | `typedef_classes_gcc_x64_O0g` | `src/typedef_classes.cpp` | G++ 13.3.0 `-g -O0 -fcf-protection=none`: a class, three derived classes (one a template's, one sharing its tag with another namespace's class), a typedef of a class and an untagged record a typedef names |
 | `typedef_dotted_gcc_x64_O0g`, `typedef_dotted_gcc_x64_O2g` | `src/typedef_dotted.c` | GCC 13.3.0 `-g -O0`/`-O2 -fcf-protection=none`: a static local GCC names `tab.0` and a clone it names `pick.isra.0`, each with a typedef of the name it prints by |

@@ -2331,7 +2331,7 @@ impl SourceFunctionInterface {
             .get(usize::try_from(logical.type_id()).ok()?)?;
         if !matches!(
             held.kind(),
-            SourceTypeKind::SignedInteger | SourceTypeKind::UnsignedInteger
+            SourceTypeKind::Bool | SourceTypeKind::SignedInteger | SourceTypeKind::UnsignedInteger
         ) {
             return None;
         }
@@ -2924,14 +2924,7 @@ impl SourceFunctionInterface {
         };
         let integer = (self.type_graph.as_ref())
             .and_then(|graph| graph.types().get(usize::try_from(logical.type_id()).ok()?))
-            .is_some_and(|held| {
-                matches!(
-                    held.kind(),
-                    SourceTypeKind::SignedInteger
-                        | SourceTypeKind::UnsignedInteger
-                        | SourceTypeKind::Char { .. }
-                )
-            });
+            .is_some_and(|held| held.kind().is_integer());
         let carrier = logical.carrier();
         let bits = carrier.size_bits();
         let narrower = carrier.offset_bits() == 0
@@ -3594,6 +3587,28 @@ mod tests {
         };
         let decided = interface.with_closed_result(decision);
         assert_eq!(decided.closed_decision(), Some(decision));
+    }
+
+    /// A cycle seeds its members with the byte a declared `_Bool` result holds (D890).
+    #[test]
+    fn a_bool_result_is_a_stated_one() {
+        use crate::{SourceCarrierKind, SourceCarrierProjection};
+        let slot = register_storage(0, 8);
+        let types = vec![SourceType::new(0, SourceTypeKind::Bool, 8, 8)];
+        let low_byte = SourceCarrierProjection::new(SourceCarrierKind::LowBits, 0, 8);
+        let interface = SourceFunctionInterface::new_exact_with_logical_types(
+            b"bool".to_vec(),
+            ConventionId::SysVAmd64,
+            [],
+            SourceFunctionReturn::Register { storage: slot },
+            [],
+            [],
+            Some(SourceLogicalValue::new(0, low_byte)),
+            SourceTypeGraph::new(types, []).ok(),
+        )
+        .expect("the interface states");
+        let seed = interface.stated_result().expect("a result");
+        assert_eq!((seed.slot, seed.bits), (slot, 8));
     }
 
     /// Each contract carries the convention it was built under, as an id; no spelling is parsed.

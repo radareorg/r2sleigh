@@ -192,7 +192,9 @@ fn verdict(
     };
     let unassigned = unassigned.as_deref().unwrap_or_default();
     let open = proof::OpenAnalysis::of(input.artifact());
+    let interface = input.artifact().machine_context().function_interface();
     proof::ProofClauses::of(c, unassigned, arity, result_verdict(input), open)
+        .with_unheld(&interface.map(r2types::UnheldTypes::of).unwrap_or_default())
 }
 
 /// The result's verdict as the function's interface and return fact state it.

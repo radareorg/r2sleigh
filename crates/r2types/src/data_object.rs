@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use r2source::{SourceTypeGraph, SourceTypeKind};
+use r2source::{SourceTypeGraph, SourceTypeKind, SourceTypeLoss};
 
 use crate::CTypeLike;
 
@@ -31,6 +31,8 @@ pub enum DataObjectTypeRefusal {
     MissingSourceType,
     /// The image graph's type has no layout the renderer can place (D345).
     UnplaceableSourceType(CTypeLike),
+    /// The declaration states what its node does not hold (D890).
+    IncompleteSourceType(SourceTypeLoss),
     /// Two source observations for one structural address disagreed. Neither
     /// is allowed to win by observation order.
     ConflictingSourceTypes { first: CTypeLike, second: CTypeLike },
@@ -58,7 +60,14 @@ impl ProgramDataObjectTypeFacts {
                 }
             });
             let typed = graph.zip(type_id);
-            let ty = typed.and_then(|(graph, id)| crate::source_type_like(graph, id));
+            let ty = match typed.and_then(|(graph, id)| crate::convert::converted(graph, id)) {
+                Some(Err((loss, _))) => {
+                    let refusal = DataObjectTypeRefusal::IncompleteSourceType(loss);
+                    facts.observe_refused(address, refusal);
+                    continue;
+                }
+                converted => converted.and_then(Result::ok),
+            };
             match (typed, ty) {
                 (None, _) => {
                     facts.observe_refused(address, DataObjectTypeRefusal::MissingSourceType)
@@ -167,7 +176,8 @@ fn placeable(graph: &SourceTypeGraph, type_id: u32, behind_pointer: bool) -> boo
         };
         match node.kind() {
             SourceTypeKind::Void => return behind_pointer,
-            SourceTypeKind::SignedInteger
+            SourceTypeKind::Bool
+            | SourceTypeKind::SignedInteger
             | SourceTypeKind::UnsignedInteger
             | SourceTypeKind::Char { .. }
             | SourceTypeKind::Float => return true,
@@ -271,6 +281,27 @@ mod tests {
             facts.refused().get(&0x7000),
             Some(&DataObjectTypeRefusal::UnplaceableSourceType(
                 CTypeLike::typedef("looks_specific_t")
+            ))
+        );
+    }
+
+    /// D890: a global whose declaration the graph holds incompletely is refused by what it lacks.
+    #[test]
+    fn a_volatile_global_is_refused_by_name() {
+        let lost = SourceTypeGraph::from_parts(r2source::SourceTypeGraphParts {
+            types: vec![
+                SourceType::new(0, SourceTypeKind::SignedInteger, 32, 32)
+                    .without(Some(SourceTypeLoss::Volatile)),
+            ],
+            ..r2source::SourceTypeGraphParts::default()
+        });
+        let lost = lost.expect("valid graph");
+        let facts = ProgramDataObjectTypeFacts::from_source(Some(&lost), [(0x7000, Some(0), None)]);
+        assert!(facts.get(0x7000).is_none());
+        assert_eq!(
+            facts.refused().get(&0x7000),
+            Some(&DataObjectTypeRefusal::IncompleteSourceType(
+                SourceTypeLoss::Volatile
             ))
         );
     }

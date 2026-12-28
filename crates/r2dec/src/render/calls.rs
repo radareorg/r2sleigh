@@ -207,6 +207,7 @@ pub(super) fn to_declared(argument: CExpr, from: &CType, to: &CType) -> CExpr {
     if from == to {
         return argument;
     }
+    let argument = super::terms::low_lane(to, argument);
     // A literal the declared type holds is that number: C converts it there unchanged.
     match super::terms::at_sink(to, argument) {
         literal @ CExpr::IntLit(_) => literal,
@@ -1099,6 +1100,13 @@ mod tests {
         // Past `INT_MAX` the constant is no `int`, so the conversion stays written.
         let wide = to_declared(CExpr::UIntLit(0x8000_0000), &uint32, &CType::uint(64));
         assert_eq!(spelled(&wide), "(uint64_t)0x80000000U");
+        // `_Bool` holds 0 and 1; any other value converts from its byte alone (C17 6.3.1.2).
+        let held = |value| {
+            let passed = to_declared(CExpr::UIntLit(value), &uint32, &CType::Bool);
+            spelled(&passed)
+        };
+        assert_eq!(held(1), "1");
+        assert_eq!(held(2), "(_Bool)(uint8_t)2U");
         // A cast that truncates is no literal of the number it casts.
         let truncated = CExpr::cast(CType::uint(8), CExpr::UIntLit(0x101));
         let truncated = to_declared(truncated, &CType::uint(8), &int32);

@@ -345,3 +345,14 @@ fn a_type_graph_in_which_an_aggregate_contains_itself_is_refused() {
     );
     assert!(nested.is_ok(), "{nested:?}");
 }
+
+/// `_Bool` is one byte on every graded ABI; a node of another size states another type (D890).
+#[test]
+fn a_bool_is_one_byte() {
+    let stated = |bits| {
+        let types = vec![SourceType::new(0, SourceTypeKind::Bool, bits, bits)];
+        SourceTypeGraph::new(types, []).is_ok()
+    };
+    assert!(stated(8));
+    assert!(!stated(32));
+}

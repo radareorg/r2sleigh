@@ -184,7 +184,7 @@ pub use machine_context::{
     SourceResultSeed, SourceResultWidth, SourceSlot, SourceStackAllocationContract,
     SourceStackGrowth, SourceStackSlotRole, SourceStackSlotSpec, SourceTagKeyword, SourceType,
     SourceTypeAlias, SourceTypeClosure, SourceTypeGraph, SourceTypeGraphError,
-    SourceTypeGraphParts, SourceTypeKind, SourceUnprovenCall, SourceUnprovenResult,
+    SourceTypeGraphParts, SourceTypeKind, SourceTypeLoss, SourceUnprovenCall, SourceUnprovenResult,
     SourceUnstatedCall, loaded_target_slot, terminal_indirect_loaded_slot,
 };
 pub use memory_places::{AccessPlace, MemoryPlaces, Place, PlaceBase, Unplaced};

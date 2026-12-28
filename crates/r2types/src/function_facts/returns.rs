@@ -332,7 +332,7 @@ impl ReturnTypeFact {
         let read = interface.and_then(Declaration::of_interface);
         let graph = crate::exact_source_return_type(source);
         if let Some((ty, by)) = graph.clone().zip(read) {
-            let ty = PrintedType::declared(ty, by);
+            let ty = PrintedType::converted(ty, whole_result(source, by));
             return Self::decided_by(ty, ReturnTypeEvidence::ExactSource);
         }
         if let Some(ty) = declared(source) {
@@ -404,7 +404,16 @@ fn declared(source: &r2ssa::SsaArtifact) -> Option<PrintedType> {
             interface.return_logical_value()?.type_id(),
         )?,
     };
-    Some(PrintedType::declared(ty, by))
+    Some(PrintedType::converted(ty, whole_result(source, by)))
+}
+
+/// `by`, where the interface's node of the result holds all it states (D890).
+fn whole_result(source: &r2ssa::SsaArtifact, by: Declaration) -> Option<Declaration> {
+    let interface = source.machine_context().function_interface()?;
+    match interface.return_logical_value() {
+        Some(value) => by.of_node(interface.type_graph()?, value.type_id()),
+        None => Some(by),
+    }
 }
 
 /// The width a body's own integer result is written at, where nothing else states it: a float or a

@@ -16,6 +16,11 @@ impl Declaration {
         (interface.types_are_declared()).then(|| Self(interface.types().basis))
     }
 
+    /// This declaration, where the node `type_id` holds all it states (D890).
+    pub(crate) fn of_node(self, graph: &r2ssa::SourceTypeGraph, type_id: u32) -> Option<Self> {
+        (crate::declared_type_loss(graph, type_id).is_none()).then_some(self)
+    }
+
     /// The declaration a stated aggregate's layout is: a recovered graph holds no aggregate.
     pub(crate) const fn of_layout(_: &r2ssa::SourceAggregateLayout) -> Self {
         Self(Basis::DebugInfo)
@@ -41,6 +46,12 @@ impl PrintedType {
     /// The type `by` states, as it states it.
     pub const fn declared(ty: CTypeLike, by: Declaration) -> Self {
         Self(ty, Some(by))
+    }
+
+    /// The type a declaration's node converts to: `by` is `None` where the node holds the
+    /// declaration incompletely ([`Declaration::of_node`]), and `ty` is its width alone.
+    pub(crate) const fn converted(ty: CTypeLike, by: Option<Declaration>) -> Self {
+        Self(ty, by)
     }
 
     /// What `ty`, read from the body, may print: its width or its being a pointer, never a sign,
@@ -105,6 +116,18 @@ fn unclaimed(ty: &CTypeLike) -> CTypeLike {
         }
         // By value, a tag no declaration states has no layout.
         CTypeLike::Struct(_) | CTypeLike::Union(_) | CTypeLike::Enum(_) => CTypeLike::Unknown,
+    }
+}
+
+/// What `ty` prints as where its declaration is not held whole: no more than [`unclaimed`], and a
+/// float, whose name would claim the declaration, as its bits.
+pub(crate) fn width_alone(ty: &CTypeLike) -> CTypeLike {
+    match ty.unaliased() {
+        CTypeLike::Float(bits) => unclaimed(&CTypeLike::uint(*bits)),
+        CTypeLike::Array(element, length) => {
+            CTypeLike::Array(Box::new(width_alone(element)), *length)
+        }
+        _ => unclaimed(ty),
     }
 }
 

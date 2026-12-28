@@ -767,13 +767,8 @@ pub(crate) fn projected_logical_register_storage(
         // how a `double` travels in a 128-bit vector register.
         SourceCarrierKind::LowBits
             if carrier.size_bits() < abi_bits
-                && matches!(
-                    source_type.kind(),
-                    SourceTypeKind::SignedInteger
-                        | SourceTypeKind::UnsignedInteger
-                        | SourceTypeKind::Char { .. }
-                        | SourceTypeKind::Float
-                ) =>
+                && (source_type.kind().is_integer()
+                    || source_type.kind() == SourceTypeKind::Float) =>
         {
             Some(CanonicalStorageId {
                 space: abi_storage.space,

@@ -40,8 +40,17 @@ pub struct SlotType {
 impl SlotType {
     /// The type the function's own declaration states.
     pub const fn declared(ty: CTypeLike, by: Declaration) -> Self {
+        Self::converted(ty, by, Some(by))
+    }
+
+    /// The type `by`'s node converts to; `whole` is `by` where the node holds all of it (D890).
+    pub(crate) const fn converted(
+        ty: CTypeLike,
+        by: Declaration,
+        whole: Option<Declaration>,
+    ) -> Self {
         Self {
-            printed: PrintedType::declared(ty, by),
+            printed: PrintedType::converted(ty, whole),
             basis: by.basis(),
         }
     }

@@ -60,8 +60,13 @@ pub(crate) fn parameter_fact(
     let declaration =
         (source.machine_context().function_interface()).and_then(crate::Declaration::of_interface);
     let record = report.type_facts().records.parameters.get(&slot);
+    let whole = |by: crate::Declaration| {
+        let interface = source.machine_context().function_interface()?;
+        let value = interface.parameter_logical_value(slot)?;
+        by.of_node(interface.type_graph()?, value.type_id())
+    };
     let printed = |ty: CTypeLike| match declaration {
-        Some(by) => crate::PrintedType::declared(ty, by),
+        Some(by) => crate::PrintedType::converted(ty, whole(by)),
         None => crate::PrintedType::of_body(&ty, record.map(|record| record.tag.as_str())),
     };
     signed
@@ -480,6 +485,7 @@ impl FunctionRenderFacts {
 /// The exact storage width a C declaration type describes.
 pub fn declaration_type_width_bits(ty: &CTypeLike, ptr_bits: u32) -> Option<u32> {
     match ty {
+        CTypeLike::Bool => Some(8),
         CTypeLike::Int {
             bits,
             signedness: crate::Signedness::Signed | crate::Signedness::Unsigned,
@@ -532,6 +538,7 @@ pub fn admissible_declaration_type(
     // `size_t`, whose canonical integer spelling differs from its name.
     let ty = crate::signature_infer::resolve_builtin_typedefs(ty, ptr_bits);
     let admissible = match &ty {
+        CTypeLike::Bool => width_bits == 8,
         CTypeLike::Pointer(_) | CTypeLike::Function { .. } => width_bits == ptr_bits,
         CTypeLike::Int { bits, .. } | CTypeLike::Float(bits) => *bits == width_bits,
         CTypeLike::Typedef { .. } => declaration_type_width_bits(&ty, ptr_bits) == Some(width_bits),
@@ -2089,7 +2096,10 @@ impl FunctionFacts {
             let certified = (certified_pointers.as_ref()).and_then(|pointers| pointers.get(&index));
             let stated = declaration.filter(|_| basis.states_type());
             let own = || match stated {
-                Some(by) => crate::SlotType::declared(ty.clone(), by),
+                Some(by) => {
+                    let whole = by.of_node(graph, value.type_id());
+                    crate::SlotType::converted(ty.clone(), by, whole)
+                }
                 None => crate::SlotType::read(crate::PrintedType::undeclared(&ty), basis),
             };
             let doubt = entry.and_then(|entry| evidence.class_doubt(entry));

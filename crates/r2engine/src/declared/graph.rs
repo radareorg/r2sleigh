@@ -17,7 +17,7 @@ use r2abi::{Signature, Type, TypeGraph, TypeId};
 use r2source::{
     SourceAggregateLayout, SourceAggregateMember, SourceCarrierKind, SourceCarrierProjection,
     SourceCodeSignature, SourceLogicalValue, SourceOpaqueTag, SourceTagKeyword, SourceType,
-    SourceTypeAlias, SourceTypeGraph, SourceTypeGraphParts, SourceTypeKind,
+    SourceTypeAlias, SourceTypeGraph, SourceTypeGraphParts, SourceTypeKind, SourceTypeLoss,
 };
 
 /// The interface's graph, built one declared node at a time.
@@ -103,6 +103,29 @@ impl<'a> Interned<'a> {
         sized.then_some(id)
     }
 
+    /// The node of a variable or a member declared at `ty`: a volatile one is its own node, which
+    /// says so, and a volatile record has none, since one layout names one node.
+    pub(crate) fn variable(&mut self, ty: TypeId) -> Option<u32> {
+        let id = self.node(ty)?;
+        if !self.volatile(ty) {
+            return Some(id);
+        }
+        let source = &self.parts.types[id as usize];
+        let (kind, size, align) = (source.kind(), source.size_bits(), source.align_bits());
+        if self.records.contains(&id) {
+            r2il::refusal_evidence!("declared-types", "a volatile record has no node of its own");
+            return None;
+        }
+        let copy = self.push(kind, size, align);
+        self.lose(copy, Some(SourceTypeLoss::Volatile));
+        self.copies.push((copy, id));
+        Some(copy)
+    }
+
+    fn volatile(&self, ty: TypeId) -> bool {
+        self.graph.peel(ty).1.contains(Qualifiers::VOLATILE)
+    }
+
     /// The same graph, continued from the declarations of `graph`: its nodes keep their places, a
     /// name keeps its first layout, and `graph`'s ids are read afresh. O(names).
     pub(crate) fn then<'b>(self, graph: &'b TypeGraph) -> Interned<'b> {
@@ -127,7 +150,7 @@ impl<'a> Interned<'a> {
 
     /// The node of a type `bytes` wide under this model, or nothing.
     pub(crate) fn sized(&mut self, ty: TypeId, bytes: u64) -> Option<u32> {
-        let id = self.object(ty)?;
+        let id = self.variable(ty)?;
         (self.size(id) == bytes * 8).then_some(id)
     }
 
@@ -139,7 +162,10 @@ impl<'a> Interned<'a> {
                 self.size(copy),
                 self.parts.types[copy as usize].align_bits(),
             );
+            let loss = (self.parts.types[copy as usize].loss())
+                .or(self.parts.types[structure as usize].loss());
             self.set(copy, kind, size, align);
+            self.lose(copy, loss);
         }
         let contested = &self.contested;
         (self.parts.aliases).retain(|alias| !contested.contains(alias.name()));
@@ -241,7 +267,7 @@ impl<'a> Interned<'a> {
         id
     }
 
-    fn size(&self, id: u32) -> u64 {
+    pub(crate) fn size(&self, id: u32) -> u64 {
         self.parts.types[id as usize].size_bits()
     }
 
@@ -308,6 +334,11 @@ impl<'a> Interned<'a> {
         self.parts.types[id as usize] = SourceType::new(id, kind, size, align);
     }
 
+    fn lose(&mut self, id: u32, loss: Option<SourceTypeLoss>) {
+        let held = &mut self.parts.types[id as usize];
+        *held = held.clone().without(loss);
+    }
+
     fn leaf(&mut self, kind: SourceTypeKind, size: u64, align: u64) -> u32 {
         let shape = match kind {
             SourceTypeKind::SignedInteger => 0,
@@ -318,6 +349,7 @@ impl<'a> Interned<'a> {
                 signed: Some(false),
             } => 5,
             SourceTypeKind::Char { signed: None } => 6,
+            SourceTypeKind::Bool => 7,
             _ => 3,
         };
         if let Some(found) = self.leaves.get(&(shape, size)) {
@@ -338,10 +370,9 @@ impl<'a> Interned<'a> {
             ));
         }
         let (kind, stated) = match self.model.kind(scalar.kind)? {
+            ScalarKind::Bool => (SourceTypeKind::Bool, bits == 8),
             ScalarKind::Signed => (SourceTypeKind::SignedInteger, integer_width(bits)),
-            ScalarKind::Unsigned | ScalarKind::Bool => {
-                (SourceTypeKind::UnsignedInteger, integer_width(bits))
-            }
+            ScalarKind::Unsigned => (SourceTypeKind::UnsignedInteger, integer_width(bits)),
             ScalarKind::Float => (
                 SourceTypeKind::Float,
                 matches!(bits, 16 | 32 | 64 | 80 | 96 | 128),
@@ -349,7 +380,11 @@ impl<'a> Interned<'a> {
             // The model resolves both to a sign.
             ScalarKind::PlainChar | ScalarKind::WideChar => return None,
         };
-        stated.then(|| self.leaf(kind, bits, natural_alignment(bits)))
+        let leaf = stated.then(|| self.leaf(kind, bits, natural_alignment(bits)))?;
+        if kind == SourceTypeKind::Float && !matches!(bits, 32 | 64) {
+            self.lose(leaf, Some(SourceTypeLoss::FloatFormat));
+        }
+        Some(leaf)
     }
 
     /// A pointer, placed before its target so a record reaching itself
@@ -358,6 +393,7 @@ impl<'a> Interned<'a> {
     fn pointer(&mut self, id: TypeId, target: TypeId) -> u32 {
         let bits = u64::from(self.model.pointer_bits);
         let const_target = self.graph.peel(target).1.contains(Qualifiers::CONST);
+        let loss = (self.volatile(target)).then_some(SourceTypeLoss::Volatile);
         let placeholder = SourceTypeKind::Pointer {
             target_type_id: 0,
             const_target,
@@ -373,6 +409,7 @@ impl<'a> Interned<'a> {
             const_target,
         };
         self.set(pointer, kind, bits, bits);
+        self.lose(pointer, loss);
         pointer
     }
 
@@ -380,6 +417,7 @@ impl<'a> Interned<'a> {
     /// one, has no size and is only a record's last member or a pointer's
     /// target, which the graph checks where it is used.
     fn array(&mut self, element: TypeId, count: Option<u64>) -> Option<u32> {
+        let loss = (self.volatile(element)).then_some(SourceTypeLoss::Volatile);
         let element = self.object(element)?;
         let element_type = &self.parts.types[element as usize];
         let (element_bits, align) = (element_type.size_bits(), element_type.align_bits());
@@ -392,7 +430,9 @@ impl<'a> Interned<'a> {
             element_type_id: element,
             count,
         };
-        Some(self.push(kind, size, align))
+        let array = self.push(kind, size, align);
+        self.lose(array, loss);
+        Some(array)
     }
 
     fn opaque(&mut self, keyword: Keyword, name: AggregateName) -> u32 {
@@ -522,14 +562,9 @@ impl Interned<'_> {
         flexible: bool,
     ) -> Option<SourceAggregateMember> {
         let name = member.name.as_deref()?;
-        let ty = self.node(member.ty)?;
+        let ty = self.variable(member.ty)?;
         let source = &self.parts.types[ty as usize];
-        let integer = matches!(
-            source.kind(),
-            SourceTypeKind::SignedInteger
-                | SourceTypeKind::UnsignedInteger
-                | SourceTypeKind::Char { .. }
-        );
+        let integer = source.kind().is_integer();
         match (member.bit_size, source.kind()) {
             (Some(bits), _) => integer.then(|| {
                 SourceAggregateMember::new_bit_field(id, ty, member.offset_bits, bits, name)
@@ -830,6 +865,88 @@ mod tests {
             converted(&graph, parameter, CDataModel::unstated(64)),
             CTypeLike::Pointer(Box::new(named))
         );
+    }
+
+    /// D890: a qualifier or a format the graph has no place for is named on the node that lacks it,
+    /// and the type without it stays whole.
+    #[test]
+    fn what_a_declaration_loses_is_named_on_its_node() {
+        use SourceTypeLoss::{FloatFormat, Volatile};
+        let mut graph = TypeGraph::new();
+        let integer = int(&mut graph);
+        let scalar = |kind, bits, name: &str| {
+            Type::Scalar(Scalar {
+                kind,
+                width: Width::Bits(bits),
+                name: Some(name.to_owned()),
+            })
+        };
+        let byte = graph.add(scalar(ScalarKind::Unsigned, 8, "uint8_t"));
+        let boolean = graph.add(scalar(ScalarKind::Bool, 8, "_Bool"));
+        let wide = graph.add(scalar(ScalarKind::Float, 128, "long double"));
+        let double = graph.add(scalar(ScalarKind::Float, 64, "double"));
+        let volatile = graph.add(Type::Qualified {
+            qualifiers: Qualifiers::VOLATILE,
+            target: integer,
+        });
+        let to_volatile = graph.add(Type::Pointer { target: volatile });
+        let volatile_row = graph.add(Type::Array {
+            element: volatile,
+            count: Some(2),
+        });
+        let to_integer = graph.add(Type::Pointer { target: integer });
+        let held = graph.add(Type::Record(Record {
+            kind: RecordKind::Struct,
+            name: Some(AggregateName::tag("held")),
+            size_bytes: 4,
+            members: vec![Member {
+                name: Some("seq".to_owned()),
+                ty: volatile,
+                offset_bits: 0,
+                bit_size: None,
+            }],
+        }));
+        let volatile_held = graph.add(Type::Qualified {
+            qualifiers: Qualifiers::VOLATILE,
+            target: held,
+        });
+        let mut interned = Interned::new(&graph, CDataModel::unstated(64));
+        interned
+            .variable(byte)
+            .expect("an unsigned byte is no `_Bool`");
+        assert_eq!(
+            interned.variable(volatile_held),
+            None,
+            "one layout, one node"
+        );
+        let ids = [
+            boolean,
+            wide,
+            double,
+            volatile,
+            to_volatile,
+            volatile_row,
+            to_integer,
+            held,
+        ]
+        .map(|ty| interned.variable(ty).expect("a node"));
+        let placed = interned.finish().expect("the graph states");
+        let losses = ids.map(|id| placed.types()[id as usize].loss());
+        let expected = [
+            None,
+            Some(FloatFormat),
+            None,
+            Some(Volatile),
+            Some(Volatile),
+            Some(Volatile),
+            None,
+            None,
+        ];
+        assert_eq!(losses, expected);
+        assert_eq!(placed.types()[ids[0] as usize].kind(), SourceTypeKind::Bool);
+        let member = placed.aggregates()[0].members()[0].type_id();
+        assert_eq!(placed.types()[member as usize].loss(), Some(Volatile));
+        assert_eq!(placed.types()[member as usize].size_bits(), 32);
     }
 
     /// `struct A { using T = int; }; using T = double;`: a name bound to two structures names

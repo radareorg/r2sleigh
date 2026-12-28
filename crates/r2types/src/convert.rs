@@ -298,7 +298,7 @@ impl CTypeLike {
 
     pub fn bits(&self, ptr_bits: u32) -> Option<u32> {
         match self {
-            CTypeLike::Bool => Some(1),
+            CTypeLike::Bool => Some(8),
             CTypeLike::Int { bits, .. } | CTypeLike::BitVector(bits) | CTypeLike::Float(bits) => {
                 Some(*bits)
             }
@@ -386,6 +386,7 @@ pub(crate) fn render_c_type_like(ty: &CTypeLike) -> String {
         CTypeLike::Float(64) => "double".to_string(),
         CTypeLike::Float(bits) => format!("float{bits}"),
         CTypeLike::BitVector(bits) => format!("struct {}", bit_vector_tag(*bits)),
+        CTypeLike::Pointer(inner) if declares_inside(inner) => c_object_declaration(ty, ""),
         CTypeLike::Pointer(inner) => format!("{}*", render_c_type_like(inner)),
         CTypeLike::Array(inner, Some(size)) => format!("{}[{}]", render_c_type_like(inner), size),
         CTypeLike::Array(inner, None) => format!("{}[]", render_c_type_like(inner)),
@@ -393,6 +394,11 @@ pub(crate) fn render_c_type_like(ty: &CTypeLike) -> String {
         CTypeLike::Union(name) => name.spelled("union"),
         CTypeLike::Enum(name) => format!("enum {name}"),
         CTypeLike::Typedef { name, .. } => name.clone(),
+        CTypeLike::Const(inner) if declares_inside(inner) => c_object_declaration(ty, ""),
+        // A const pointer's qualifier follows its `*`: before the type it would qualify the target.
+        CTypeLike::Const(inner) if matches!(**inner, CTypeLike::Pointer(_)) => {
+            format!("{} const", render_c_type_like(inner))
+        }
         CTypeLike::Const(inner) => format!("const {}", render_c_type_like(inner)),
         CTypeLike::Function { ret, params } => {
             // A function proven to take nothing is spelled `(void)`. An empty
@@ -412,6 +418,17 @@ pub(crate) fn render_c_type_like(ty: &CTypeLike) -> String {
         // The empty list is the declaration's own: it states no parameters (C17's `int (*)()`).
         CTypeLike::UnprototypedFunction(ret) => format!("{}(*)()", render_c_type_like(ret)),
         CTypeLike::Unknown => "/* unknown */".to_string(),
+    }
+}
+
+/// Whether C writes the declarator of a pointer to `ty`, or of a `const` one, inside `ty`'s own.
+fn declares_inside(ty: &CTypeLike) -> bool {
+    match ty {
+        CTypeLike::Array(..) | CTypeLike::Function { .. } | CTypeLike::UnprototypedFunction(_) => {
+            true
+        }
+        CTypeLike::Pointer(inner) | CTypeLike::Const(inner) => declares_inside(inner),
+        _ => false,
     }
 }
 
@@ -484,40 +501,108 @@ pub fn c_object_declaration(ty: &CTypeLike, name: &str) -> String {
                 declarator = format!("(*{declarator})()");
                 element = ret;
             }
-            // A pointer binds looser than the array or call that follows it,
-            // so it needs the parentheses C would otherwise read the other way.
-            CTypeLike::Pointer(inner)
-                if matches!(
-                    inner.as_ref(),
-                    CTypeLike::Array(..) | CTypeLike::Function { .. }
-                ) =>
-            {
+            // A pointer binds looser than the array that follows it, so it needs the
+            // parentheses C would otherwise read the other way.
+            CTypeLike::Pointer(inner) if matches!(**inner, CTypeLike::Array(..)) => {
                 declarator = format!("(*{declarator})");
+                element = inner;
+            }
+            // Any other level goes in the parentheses the inner declarator opens.
+            CTypeLike::Pointer(inner) if declares_inside(inner) => {
+                declarator = format!("*{declarator}");
+                element = inner;
+            }
+            CTypeLike::Const(inner)
+                if declares_inside(inner) && !matches!(**inner, CTypeLike::Array(..)) =>
+            {
+                let space = if declarator.is_empty() { "" } else { " " };
+                declarator = format!("const{space}{declarator}");
                 element = inner;
             }
             _ => break,
         }
     }
     let base = render_c_type_like(element);
-    if declarator.is_empty() {
-        base
-    } else {
-        format!("{base} {declarator}")
+    match declarator.is_empty() || name.is_empty() {
+        true => format!("{base}{declarator}"),
+        false => format!("{base} {declarator}"),
     }
 }
 
-/// A `SourceTypeGraph` node as the type layer states it: the one converter (ADR
-/// call-boundary, Types on the wire). An alias names its node.
+/// The one converter of a `SourceTypeGraph` node (ADR call-boundary, Types on the wire): an alias
+/// names its node, and one held incompletely ([`declared_type_loss`]) claims only its width.
 pub fn source_type_like(graph: &r2source::SourceTypeGraph, type_id: u32) -> Option<CTypeLike> {
-    SourceConversion {
+    match converted(graph, type_id)? {
+        Ok(ty) => Some(ty),
+        Err((loss, ty)) => {
+            r2il::refusal_evidence!(
+                "declared-types",
+                "{} is not held: {ty:?} claims its width alone",
+                loss.name()
+            );
+            Some(ty)
+        }
+    }
+}
+
+/// What the declaration of `type_id` states and its node, or one its spelling reaches, does not
+/// hold (D890).
+pub fn declared_type_loss(
+    graph: &r2source::SourceTypeGraph,
+    type_id: u32,
+) -> Option<r2source::SourceTypeLoss> {
+    let (loss, _) = converted(graph, type_id)?.err()?;
+    Some(loss)
+}
+
+/// Each declared type of `interface`'s result and parameters its graph holds incompletely (D890).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnheldTypes {
+    pub result: Option<r2source::SourceTypeLoss>,
+    pub parameters: Vec<(usize, r2source::SourceTypeLoss)>,
+}
+
+impl UnheldTypes {
+    /// One conversion for the result and for each parameter.
+    pub fn of(interface: &r2source::SourceFunctionInterface) -> Self {
+        let Some(graph) = (interface.type_graph()).filter(|_| interface.types_are_declared())
+        else {
+            return Self::default();
+        };
+        let loss = |value: r2source::SourceLogicalValue| declared_type_loss(graph, value.type_id());
+        Self {
+            result: interface.return_logical_value().and_then(loss),
+            parameters: (0..interface.parameters().len())
+                .filter_map(|index| {
+                    let value = interface.parameter_logical_value(index)?;
+                    Some((index, loss(value)?))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The node's C type, or the first loss its spelling reaches and the type that claims none of it.
+pub(crate) fn converted(
+    graph: &r2source::SourceTypeGraph,
+    type_id: u32,
+) -> Option<Result<CTypeLike, (r2source::SourceTypeLoss, CTypeLike)>> {
+    let mut conversion = SourceConversion {
         graph,
         visiting: std::collections::BTreeSet::new(),
-    }
-    .node(type_id)
+        loss: None,
+    };
+    let ty = conversion.node(type_id)?;
+    Some(match conversion.loss {
+        None => Ok(ty),
+        Some(loss) => Err((loss, crate::printed::width_alone(&ty))),
+    })
 }
 
 struct SourceConversion<'a> {
     graph: &'a r2source::SourceTypeGraph,
+    /// The first loss a converted node states.
+    loss: Option<r2source::SourceTypeLoss>,
     /// Nodes being converted: a node reached again describes itself and states nothing.
     visiting: std::collections::BTreeSet<u32>,
 }
@@ -533,6 +618,7 @@ impl SourceConversion<'_> {
             .types()
             .get(usize::try_from(type_id).ok()?)
             .filter(|source_type| source_type.id() == type_id)?;
+        self.loss = self.loss.or(source_type.loss());
         let bits = u32::try_from(source_type.size_bits()).ok()?;
         let aggregate = |aggregate_id: u32| {
             graph
@@ -544,6 +630,7 @@ impl SourceConversion<'_> {
                 .map(|aggregate| aggregate.name().clone())
         };
         let ty = match source_type.kind() {
+            SourceTypeKind::Bool => CTypeLike::Bool,
             SourceTypeKind::SignedInteger => CTypeLike::Int {
                 bits,
                 signedness: Signedness::Signed,
@@ -588,16 +675,13 @@ impl SourceConversion<'_> {
     }
 
     fn pointer(&mut self, target_type_id: u32, const_target: bool) -> CTypeLike {
+        let targets_code = (usize::try_from(target_type_id).ok())
+            .and_then(|index| self.graph.types().get(index))
+            .is_some_and(|ty| matches!(ty.kind(), r2source::SourceTypeKind::Code { .. }));
         match self.node(target_type_id) {
-            // `Function` already spells a pointer to code, a named one (`callback *`) too.
-            Some(code)
-                if matches!(
-                    code.unaliased(),
-                    CTypeLike::Function { .. } | CTypeLike::UnprototypedFunction(_)
-                ) =>
-            {
-                code.unaliased().clone()
-            }
+            // `Function` already spells a pointer to code, a named one (`callback *`) too; a
+            // pointer to that pointer is one level more.
+            Some(code) if targets_code => code.unaliased().clone(),
             Some(target) if const_target => {
                 CTypeLike::Pointer(Box::new(CTypeLike::Const(Box::new(target))))
             }
@@ -886,6 +970,10 @@ fn parse_normalized(spelling: &str, ptr_bits: u32) -> Option<CTypeLike> {
             return is_c_type_identifier(name).then(|| build(name.to_string()));
         }
     }
+    if spelling.contains("(**)") {
+        let code = parse_normalized(&spelling.replace("(**)", "(*)"), ptr_bits)?;
+        return Some(CTypeLike::Pointer(Box::new(code)));
+    }
     if spelling.contains("(*)") {
         // A spelling reached here only says it is a function pointer; the
         // signature it was written with is not recovered from the text.
@@ -1108,6 +1196,106 @@ mod tests {
                 params: Box::new([CTypeLike::i32()]),
             })
         );
+    }
+
+    /// A loss anywhere the spelling reaches leaves the width alone; one behind a record's name is the
+    /// member's own (D890).
+    #[test]
+    fn a_lost_part_of_a_type_leaves_its_width() {
+        use r2source::SourceTypeLoss::{FloatFormat, Volatile};
+        use r2source::{
+            SourceAggregateLayout, SourceAggregateMember, SourceType, SourceTypeGraph,
+            SourceTypeGraphParts, SourceTypeKind,
+        };
+        let pointer = |target_type_id| SourceTypeKind::Pointer {
+            target_type_id,
+            const_target: false,
+        };
+        let array = SourceTypeKind::Array {
+            element_type_id: 6,
+            count: Some(2),
+        };
+        let parts = SourceTypeGraphParts {
+            types: vec![
+                SourceType::new(0, SourceTypeKind::Bool, 8, 8),
+                SourceType::new(1, pointer(0), 64, 64).without(Some(Volatile)),
+                SourceType::new(2, pointer(1), 64, 64),
+                SourceType::new(3, SourceTypeKind::Float, 128, 128).without(Some(FloatFormat)),
+                SourceType::new(4, SourceTypeKind::Struct { aggregate_id: 0 }, 64, 64),
+                SourceType::new(5, pointer(4), 64, 64),
+                SourceType::new(6, SourceTypeKind::Float, 64, 64).without(Some(Volatile)),
+                SourceType::new(7, array, 128, 64),
+            ],
+            aggregates: vec![SourceAggregateLayout::new(
+                0,
+                4,
+                64,
+                64,
+                AggregateName::tag("held"),
+                [SourceAggregateMember::new(0, 1, 0, 64, "status")],
+            )],
+            ..SourceTypeGraphParts::default()
+        };
+        let graph = SourceTypeGraph::from_parts(parts).expect("the graph states");
+        let record = CTypeLike::Struct(AggregateName::tag("held"));
+        let unproven = crate::unproven_parameter;
+        let doubles = CTypeLike::Array(Box::new(unproven(64)), Some(2));
+        for (id, loss, ty) in [
+            (0, None, CTypeLike::Bool),
+            (1, Some(Volatile), crate::unproven_pointer()),
+            (2, Some(Volatile), crate::unproven_pointer()),
+            (3, Some(FloatFormat), unproven(128)),
+            (5, None, CTypeLike::ptr(record)),
+            (6, Some(Volatile), unproven(64)),
+            (7, Some(Volatile), doubles),
+        ] {
+            assert_eq!(declared_type_loss(&graph, id), loss, "node {id}");
+            let by = crate::Declaration::of_test(r2source::Basis::Declared);
+            let whole = by.of_node(&graph, id).is_some();
+            assert_eq!(whole, loss.is_none(), "node {id}");
+            assert_eq!(source_type_like(&graph, id), Some(ty), "node {id}");
+        }
+    }
+
+    /// Each level of a declarator, in C's order (C17 6.7.6).
+    #[test]
+    fn a_pointer_to_a_code_pointer_is_declared_inside_it() {
+        let code = CTypeLike::Function {
+            ret: Box::new(CTypeLike::Void),
+            params: Box::new([CTypeLike::i32()]),
+        };
+        let constant = |ty| CTypeLike::Const(Box::new(ty));
+        let row = CTypeLike::Array(Box::new(CTypeLike::i32()), Some(4));
+        for (ty, declared, spelled) in [
+            (
+                CTypeLike::ptr(code.clone()),
+                "void (**p)(int32_t)",
+                "void(**)(int32_t)",
+            ),
+            (
+                CTypeLike::ptr(constant(code.clone())),
+                "void (*const *p)(int32_t)",
+                "void(*const *)(int32_t)",
+            ),
+            (
+                constant(code.clone()),
+                "void (*const p)(int32_t)",
+                "void(*const)(int32_t)",
+            ),
+            (
+                CTypeLike::ptr(CTypeLike::ptr(row)),
+                "int32_t (**p)[4]",
+                "int32_t(**)[4]",
+            ),
+            (
+                CTypeLike::ptr(constant(CTypeLike::ptr(CTypeLike::Bool))),
+                "_Bool* const* p",
+                "_Bool* const*",
+            ),
+        ] {
+            assert_eq!(c_object_declaration(&ty, "p"), declared);
+            assert_eq!(render_c_type_like(&ty), spelled);
+        }
     }
 
     /// `p[i]` needs a complete element: through `void *` it is not C, and a
