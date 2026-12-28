@@ -261,7 +261,8 @@ readable struct:
 | `typedef union {...} T;`, an attribute after the brace, a tag and a typedef in one definition, two declarators | missing: not read |
 | a readable `T` beside any of these or beside a different `T`, in either order | missing: the two disagree |
 
-A typedef's record held by value is flattened in its holder, as a tag's is. A recovered record is always a tag, so
+A typedef's record held by value is flattened in its holder, as a tag's is; an array of either grades silently wrong,
+since DWARF's array of structs is read whole. A recovered record is always a tag, so
 `recovered_verdict` reads `struct fcn_...` alone. The verdict on the type itself does not change: `T*` and `struct T*`
 differ, and `size_align` sizes a typedef only where the C gives it a readable struct.
 

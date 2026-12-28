@@ -586,7 +586,10 @@ class TypedefRecordTest(unittest.TestCase):
         source = ("typedef struct { int a; unsigned long b; } T;\nstruct T { long c; };\n"
                   "typedef struct { short s; T in; } Outer;\ntypedef unsigned long Word;\n"
                   "int f(T *p) { return p->a; }\nlong g(struct T *p) { return p->c; }\n"
-                  "int h(Outer *p) { return p->in.a; }\nlong w(Word *p) { return *p; }\n")
+                  "int h(Outer *p) { return p->in.a; }\nlong w(Word *p) { return *p; }\n"
+                  "typedef struct { short s; T in[2]; } Many;\nstruct Twin { int a; unsigned long b; };\n"
+                  "struct Many { short s; struct Twin in[2]; };\n"
+                  "int m(Many *p) { return p->in[1].a; }\nint n(struct Many *p) { return p->in[1].a; }\n")
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "s.c").write_text(source)
             subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
@@ -626,6 +629,17 @@ class TypedefRecordTest(unittest.TestCase):
                 self.assertEqual(self.members("f", "T*", self.T + other), self.MISSING)
         self.assertEqual(self.members("f", "T*", "typedef struct r2sleigh_incomplete_T T;\n"), self.MISSING)
         self.assertEqual(self.members("f", "uint64_t*", self.T), self.MISSING)
+
+    def test_an_array_of_a_typedefs_record_is_graded_as_an_array_of_a_tags(self) -> None:
+        # An array of structs is read whole from DWARF, so its elements' members never match it, under either name.
+        many = "typedef struct {\n    int16_t s;\n    T in[2];\n} Many;\n"
+        tags = ("struct Twin {\n    int32_t a;\n    uint64_t b;\n};\n"
+                "struct Many {\n    int16_t s;\n    struct Twin in[2];\n};\n")
+        for old, new in (("", ""), ("int32_t a", "uint32_t a"), ("int16_t s", "int32_t s")):
+            typedefs = self.members("m", "Many*", (self.T + many).replace(old, new))
+            tagged = self.members("n", "struct Many*", tags.replace(old, new))
+            self.assertEqual(list(typedefs.values()), list(tagged.values()), new)
+        self.assertEqual(self.members("m", "Many*", self.T + many), {"m p->s": "correct", "m p->in": "silently_wrong"})
 
     def test_a_scalars_typedef_is_no_record(self) -> None:
         self.assertEqual(self.members("w", "Word*", self.T.replace(" T;", " Word;")), {})
