@@ -103,27 +103,39 @@ impl<'a> Interned<'a> {
         sized.then_some(id)
     }
 
-    /// The node of a variable or a member declared at `ty`: a volatile one is its own node, which
-    /// says so, and a volatile record has none, since one layout names one node.
+    /// The node of a variable or a member declared at `ty`: a volatile or atomic one is its own node,
+    /// which says so, and such a record has none, since one layout names one node.
     pub(crate) fn variable(&mut self, ty: TypeId) -> Option<u32> {
         let id = self.node(ty)?;
-        if !self.volatile(ty) {
+        let Some(loss) = self.unheld_qualifier(ty) else {
             return Some(id);
-        }
+        };
         let source = &self.parts.types[id as usize];
         let (kind, size, align) = (source.kind(), source.size_bits(), source.align_bits());
         if self.records.contains(&id) {
-            r2il::refusal_evidence!("declared-types", "a volatile record has no node of its own");
+            r2il::refusal_evidence!(
+                "declared-types",
+                "a {} record has no node of its own",
+                loss.name()
+            );
             return None;
         }
         let copy = self.push(kind, size, align);
-        self.lose(copy, Some(SourceTypeLoss::Volatile));
+        self.lose(copy, Some(loss));
         self.copies.push((copy, id));
         Some(copy)
     }
 
-    fn volatile(&self, ty: TypeId) -> bool {
-        self.graph.peel(ty).1.contains(Qualifiers::VOLATILE)
+    /// The qualifier on `ty` that no node holds. `volatile` stands for the two together, since a
+    /// node names one loss.
+    fn unheld_qualifier(&self, ty: TypeId) -> Option<SourceTypeLoss> {
+        let qualifiers = self.graph.peel(ty).1;
+        [
+            (Qualifiers::VOLATILE, SourceTypeLoss::Volatile),
+            (Qualifiers::ATOMIC, SourceTypeLoss::Atomic),
+        ]
+        .into_iter()
+        .find_map(|(qualifier, loss)| qualifiers.contains(qualifier).then_some(loss))
     }
 
     /// The same graph, continued from the declarations of `graph`: its nodes keep their places, a
@@ -393,7 +405,7 @@ impl<'a> Interned<'a> {
     fn pointer(&mut self, id: TypeId, target: TypeId) -> u32 {
         let bits = u64::from(self.model.pointer_bits);
         let const_target = self.graph.peel(target).1.contains(Qualifiers::CONST);
-        let loss = (self.volatile(target)).then_some(SourceTypeLoss::Volatile);
+        let loss = self.unheld_qualifier(target);
         let placeholder = SourceTypeKind::Pointer {
             target_type_id: 0,
             const_target,
@@ -417,7 +429,7 @@ impl<'a> Interned<'a> {
     /// one, has no size and is only a record's last member or a pointer's
     /// target, which the graph checks where it is used.
     fn array(&mut self, element: TypeId, count: Option<u64>) -> Option<u32> {
-        let loss = (self.volatile(element)).then_some(SourceTypeLoss::Volatile);
+        let loss = self.unheld_qualifier(element);
         let element = self.object(element)?;
         let element_type = &self.parts.types[element as usize];
         let (element_bits, align) = (element_type.size_bits(), element_type.align_bits());
@@ -871,7 +883,7 @@ mod tests {
     /// and the type without it stays whole.
     #[test]
     fn what_a_declaration_loses_is_named_on_its_node() {
-        use SourceTypeLoss::{FloatFormat, Volatile};
+        use SourceTypeLoss::{Atomic, FloatFormat, Volatile};
         let mut graph = TypeGraph::new();
         let integer = int(&mut graph);
         let scalar = |kind, bits, name: &str| {
@@ -895,6 +907,19 @@ mod tests {
             count: Some(2),
         });
         let to_integer = graph.add(Type::Pointer { target: integer });
+        let atomic = graph.add(Type::Qualified {
+            qualifiers: Qualifiers::ATOMIC,
+            target: integer,
+        });
+        let to_atomic = graph.add(Type::Pointer { target: atomic });
+        let atomic_row = graph.add(Type::Array {
+            element: atomic,
+            count: Some(2),
+        });
+        let both = graph.add(Type::Qualified {
+            qualifiers: Qualifiers::ATOMIC.union(Qualifiers::VOLATILE),
+            target: integer,
+        });
         let held = graph.add(Type::Record(Record {
             kind: RecordKind::Struct,
             name: Some(AggregateName::tag("held")),
@@ -910,6 +935,10 @@ mod tests {
             qualifiers: Qualifiers::VOLATILE,
             target: held,
         });
+        let atomic_held = graph.add(Type::Qualified {
+            qualifiers: Qualifiers::ATOMIC,
+            target: held,
+        });
         let mut interned = Interned::new(&graph, CDataModel::unstated(64));
         interned
             .variable(byte)
@@ -919,6 +948,7 @@ mod tests {
             None,
             "one layout, one node"
         );
+        assert_eq!(interned.variable(atomic_held), None);
         let ids = [
             boolean,
             wide,
@@ -928,6 +958,10 @@ mod tests {
             volatile_row,
             to_integer,
             held,
+            atomic,
+            to_atomic,
+            atomic_row,
+            both,
         ]
         .map(|ty| interned.variable(ty).expect("a node"));
         let placed = interned.finish().expect("the graph states");
@@ -941,6 +975,10 @@ mod tests {
             Some(Volatile),
             None,
             None,
+            Some(Atomic),
+            Some(Atomic),
+            Some(Atomic),
+            Some(Volatile),
         ];
         assert_eq!(losses, expected);
         assert_eq!(placed.types()[ids[0] as usize].kind(), SourceTypeKind::Bool);

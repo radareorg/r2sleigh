@@ -180,3 +180,27 @@ fn a_pointer_to_a_const_array_is_spelled() {
     assert!(text.contains(cast), "{text}");
     assert!(text.contains("var const int64_t(*)[2] t @"), "{text}");
 }
+
+/// `_Atomic` is stated and not held, as `volatile` is: a parameter, a member and a global.
+#[test]
+fn an_atomic_object_claims_its_width() {
+    let fixture = "declarators_clang_x64_O0g";
+    let text = decompiled(fixture, "bump");
+    assert!(
+        text.contains("int32_t bump(r2sleigh_unproven_u8* p)"),
+        "{text}"
+    );
+    let clause = "; declared, but not held whole: parameter 0 (atomic)";
+    assert!(text.contains(clause), "{text}");
+    let text = decompiled(fixture, "end_of");
+    for member in [
+        "r2sleigh_unproven_u32 hits;",
+        "r2sleigh_unproven_u8* last;",
+        "r2sleigh_unproven_u32 log[2];",
+        "int64_t end;",
+    ] {
+        assert!(text.contains(member), "no `{member}` in {text}");
+    }
+    let text = decompiled(fixture, "beat");
+    assert!(text.contains("extern char beats[];"), "{text}");
+}

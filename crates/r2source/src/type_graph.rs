@@ -96,6 +96,8 @@ impl SourceTypeKind {
 pub enum SourceTypeLoss {
     /// `volatile` on the object, or on what a pointer or an array reaches.
     Volatile,
+    /// `_Atomic`, in the same two places: an access of the object is an atomic one.
+    Atomic,
     /// Which float format a width other than `float`'s and `double`'s is: x87 and binary128 are
     /// both 128 bits wide.
     FloatFormat,
@@ -105,6 +107,7 @@ impl SourceTypeLoss {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Volatile => "volatile",
+            Self::Atomic => "atomic",
             Self::FloatFormat => "float-format",
         }
     }

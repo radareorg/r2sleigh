@@ -72,6 +72,7 @@ would be a false claim, so the node names what it lacks (`r2source::SourceTypeLo
 | Loss | Set on | Example |
 |---|---|---|
 | `Volatile` | the pointer or array that reaches the object, or the member, local or global itself | `volatile int *status` |
+| `Atomic` | the same places; an object that is also `volatile` names that alone, since a node names one loss | `_Atomic int *hits` |
 | `FloatFormat` | a float that is neither 32 nor 64 bits wide: x87 and binary128 are both 128 bits | `long double wide` |
 
 - `r2types::source_type_like` prints a type whose spelling reaches a loss by its width: `r2sleigh_unproven_u8*`,
