@@ -411,6 +411,12 @@ def said(doubts: graded.Doubts = graded.Doubts(), **extra) -> graded.Said:
     return graded.Said(**{**fields, **extra})
 
 
+def defines(code: str) -> graded.Said:
+    """What r2s said where its C defines the records of ``code``."""
+    structs, arrays = graded.records(code)
+    return said(structs=structs, arrays=arrays)
+
+
 class NoStructs:
     """A debug build that states no struct: a pointer's members are only what a test patches in."""
     index: dict = {}
@@ -536,7 +542,7 @@ class ArrayMemberTest(unittest.TestCase):
         cls.names = next(s for s in cls.dwarf.subprograms() if s.name == "h").parameters[0].type_offset
 
     def facts(self, *fields: str, pointer: int | None = None) -> dict[str, graded.Fact]:
-        answer = said(structs=graded.layouts("struct fcn_10_arg0 {\n" + "".join(f"    {f};\n" for f in fields) + "};\n"))
+        answer = defines("struct fcn_10_arg0 {\n" + "".join(f"    {f};\n" for f in fields) + "};\n")
         actual = c_types.parse_type("struct fcn_10_arg0*")
         at = self.pointer if pointer is None else pointer
         return {f.label: f for f in graded.member_facts(self.dwarf, "f", "p", at, actual, answer)}
@@ -574,6 +580,100 @@ class ArrayMemberTest(unittest.TestCase):
         self.assertEqual(self.members("uint8_t _pad_0[38]", "int32_t f_26")["f p->t"], "silently_wrong")
 
 
+class RecordArrayTest(unittest.TestCase):
+    """An array of records is one member of its full size (ruling 2026-12-29); its count and its element are compared."""
+
+    T = "struct T {\n    int16_t x;\n    int32_t y;\n    char* s;\n};\n"
+    U = T.replace("struct T", "struct U")
+    S = "struct S {\n    int32_t n;\n    struct T t[4];\n    int64_t z;\n};\n"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        fields = "short x; int y; char *s;"
+        source = (f"struct T {{ {fields} }};\nstruct U {{ {fields} }};\n"
+                  "struct S { int n; struct T t[4]; long z; };\nint f(struct S *p, struct U *u) { return p->n + u->y; }\n"
+                  "struct V { struct T t[2]; };\nstruct W { struct V v[3]; };\nint g(struct W *p) { return p->v[1].t[1].y; }\n"
+                  "struct One { struct T t[1]; };\nint h(struct One *p) { return p->t[0].y; }\n"
+                  "struct B { int a; int b : 3; };\nstruct Q { int a; union { int i; float f; } u; };\n"
+                  "struct R { struct B b[2]; struct Q q[2]; };\nint k(struct R *p) { return p->b[1].a + p->q[1].a; }\n"
+                  "struct G { struct T t[2][3]; };\nint m(struct G *p) { return p->t[1][2].y; }\n"
+                  "struct L { long a; };\nstruct Held { struct L w[1]; };\nlong w(struct Held *p) { return p->w[0].a; }\n"
+                  "struct Y { long a; struct S s; };\nint y(struct Y *p) { return p->s.t[1].y; }\n")
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "s.c").write_text(source)
+            subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
+            cls.dwarf = truths.Dwarf.read(Path(directory) / "s.o")
+        cls.pointers = {s.name: s.parameters[0].type_offset for s in cls.dwarf.subprograms()}
+
+    def members(self, name: str, tag: str, code: str) -> dict[str, str]:
+        found = graded.member_facts(self.dwarf, name, "p", self.pointers[name], c_types.parse_type(f"struct {tag}*"),
+                                    defines(code))
+        return {fact.label.removeprefix(f"{name} p->"): fact.verdict for fact in found}
+
+    def test_the_whole_array_is_right(self) -> None:
+        self.assertEqual(self.members("f", "S", self.T + self.S), {"n": "correct", "t": "correct", "z": "correct"})
+
+    def test_a_near_wrong_array_stays_wrong(self) -> None:
+        for old, new in (("struct T t[4]", "struct T t[3]"), ("struct T t[4]", "struct T t[5]"),
+                         ("struct T t[4]", "struct U t[4]"), ("struct T t[4]", "struct T t"),
+                         ("struct T t[4]", "uint8_t t[64]"), ("struct T t[4]", "uint64_t t[8]"),
+                         ("    struct T t", "    int64_t w;\n    struct T t"),
+                         ("int32_t y", "uint32_t y"), ("char* s", "uint64_t s"),
+                         ("int32_t y;", "int32_t y;\n    int64_t w;"), ("char* s;", "char* s;\n    int64_t w;")):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.members("f", "S", (self.T + self.U + self.S).replace(old, new))["t"], "silently_wrong")
+
+    def test_an_array_of_one_is_no_single_record(self) -> None:
+        one = "struct One {\n    struct T t[1];\n};\n"
+        self.assertEqual(self.members("h", "One", self.T + one), {"t": "correct"})
+        self.assertEqual(self.members("h", "One", self.T + one.replace("[1]", "")), {"t": "silently_wrong"})
+
+    def test_a_scalar_over_the_whole_array_is_wrong(self) -> None:
+        for spelled in ("int64_t w;", "int64_t w[1];"):
+            code = f"struct Held {{\n    {spelled}\n}};\n"
+            self.assertEqual(self.members("w", "Held", code), {"w": "silently_wrong"})
+
+    def test_an_array_inside_the_element_is_compared_too(self) -> None:
+        inner = "struct V {\n    struct T t[2];\n};\n"
+        outer = "struct W {\n    struct V v[3];\n};\n"
+        self.assertEqual(self.members("g", "W", self.T + inner + outer), {"v": "correct"})
+        self.assertEqual(self.members("g", "W", self.T.replace("int32_t y", "float y") + inner + outer),
+                         {"v": "silently_wrong"})
+        self.assertEqual(self.members("g", "W", self.T + self.U + inner.replace("struct T", "struct U") + outer),
+                         {"v": "silently_wrong"})
+
+    def test_an_element_the_layout_leaves_open_is_missing(self) -> None:
+        code = self.T.replace("int16_t x;", "uint8_t _pad_0[2];") + self.S
+        self.assertEqual(self.members("f", "S", code)["t"], "missing")
+        code = ("struct B {\n    int32_t a;\n    uint8_t _pad_4[4];\n};\nstruct Q {\n    int32_t a;\n    int32_t u;\n};\n"
+                "struct R {\n    struct B b[2];\n    struct Q q[2];\n};\n")
+        self.assertEqual(self.members("k", "R", code), {"b": "missing", "q": "missing"})
+        self.assertEqual(self.members("k", "R", code.replace("q[2]", "q[3]")), {"b": "missing", "q": "silently_wrong"})
+        named = "struct Z {\n    int32_t a;\n    int32_t u;\n};\n" + code.replace("struct Q q", "struct Z q")
+        self.assertEqual(self.members("k", "R", named), {"b": "missing", "q": "silently_wrong"})
+
+    def test_a_part_that_cannot_be_compared_hides_no_wrong_member(self) -> None:
+        code = ("struct B {\n    int32_t a;\n    uint8_t _pad_4[4];\n};\nstruct Q {\n    int32_t a;\n    int32_t u;\n};\n"
+                "struct R {\n    struct B b[2];\n    struct Q q[2];\n};\n")
+        self.assertEqual(self.members("k", "R", code.replace("int32_t a", "float a")),
+                         {"b": "silently_wrong", "q": "silently_wrong"})
+
+    def test_an_array_in_a_record_held_by_value_is_read_there(self) -> None:
+        outer = "struct Y {\n    int64_t a;\n    struct S s;\n};\n"
+        right = {"a": "correct", "s.n": "correct", "s.t": "correct", "s.z": "correct"}
+        self.assertEqual(self.members("y", "Y", self.T + self.S + outer), right)
+        self.assertEqual(self.members("y", "Y", self.T + self.U + self.S.replace("struct T", "struct U") + outer),
+                         {**right, "s.t": "silently_wrong"})
+
+    def test_a_flat_spelling_of_two_dimensions_is_wrong(self) -> None:
+        self.assertEqual(self.members("m", "G", self.T + "struct G {\n    struct T t[6];\n};\n"), {"t": "silently_wrong"})
+
+    def test_two_definitions_that_count_the_array_apart_state_none(self) -> None:
+        twice = self.S.replace("struct T t[4]", "struct T t[3];\n    struct T u")
+        for code in (self.S + twice, twice + self.S):
+            self.assertEqual(self.members("f", "S", self.T + code)["t"], "silently_wrong")
+
+
 class TypedefRecordTest(unittest.TestCase):
     """A record's members are read under its tag or its typedef's name, and each is compared (ruling 2026-12-28)."""
 
@@ -598,7 +698,7 @@ class TypedefRecordTest(unittest.TestCase):
 
     def members(self, name: str, spelled: str, code: str) -> dict[str, str]:
         found = graded.member_facts(self.dwarf, name, "p", self.pointers[name], c_types.parse_type(spelled),
-                                    said(structs=graded.layouts(code)))
+                                    defines(code))
         return {fact.label: fact.verdict for fact in found}
 
     def test_a_typedefs_record_is_graded_member_by_member(self) -> None:
@@ -631,7 +731,6 @@ class TypedefRecordTest(unittest.TestCase):
         self.assertEqual(self.members("f", "uint64_t*", self.T), self.MISSING)
 
     def test_an_array_of_a_typedefs_record_is_graded_as_an_array_of_a_tags(self) -> None:
-        # An array of structs is read whole from DWARF, so its elements' members never match it, under either name.
         many = "typedef struct {\n    int16_t s;\n    T in[2];\n} Many;\n"
         tags = ("struct Twin {\n    int32_t a;\n    uint64_t b;\n};\n"
                 "struct Many {\n    int16_t s;\n    struct Twin in[2];\n};\n")
@@ -639,7 +738,7 @@ class TypedefRecordTest(unittest.TestCase):
             typedefs = self.members("m", "Many*", (self.T + many).replace(old, new))
             tagged = self.members("n", "struct Many*", tags.replace(old, new))
             self.assertEqual(list(typedefs.values()), list(tagged.values()), new)
-        self.assertEqual(self.members("m", "Many*", self.T + many), {"m p->s": "correct", "m p->in": "silently_wrong"})
+        self.assertEqual(self.members("m", "Many*", self.T + many), {"m p->s": "correct", "m p->in": "correct"})
 
     def test_a_scalars_typedef_is_no_record(self) -> None:
         self.assertEqual(self.members("w", "Word*", self.T.replace(" T;", " Word;")), {})

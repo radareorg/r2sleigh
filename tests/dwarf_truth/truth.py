@@ -349,11 +349,18 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
 def struct_members(dwarf: Dwarf, pointer_offset: int | None) -> list[tuple[int, int, c_types.CType | None, str, int | None]] | None:
     """``(offset, size, type, name, type DIE)`` of each member of the struct a pointer type points at, laid out by
     ``source_verdict.members_of``; None where it is no pointer to a struct DWARF defines. Bit-fields are left out."""
-    struct = source_verdict.pointed_struct(dwarf, pointer_offset)
-    laid = source_verdict.members_of(dwarf, struct) if struct is not None else None
-    if laid is None:
+    laid = record_members(dwarf, source_verdict.pointed_struct(dwarf, pointer_offset))
+    return laid[0] or None if laid is not None else None
+
+
+def record_members(dwarf: Dwarf, struct: int | None) -> tuple[list, list] | None:
+    """A struct's members as ``struct_members`` states them, and the byte ranges DWARF leaves unstated; None where
+    ``struct`` is no struct DWARF defines or a member states no size."""
+    die = dwarf.index.get(struct) if struct is not None else None
+    if die is None or die.tag != "DW_TAG_structure_type" or die.flag("DW_AT_declaration"):
         return None
-    return [(o, s, expressible(dwarf, t), name, t) for o, s, t, name in laid[0]] or None
+    laid = source_verdict.members_of(dwarf, struct)
+    return None if laid is None else ([(o, s, expressible(dwarf, t), name, t) for o, s, t, name in laid[0]], laid[1])
 
 
 def preprocessed_shapes(units: dict[str, Path]) -> dict[str, dict[str, source.Shape]]:

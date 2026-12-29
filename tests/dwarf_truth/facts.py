@@ -11,7 +11,7 @@ import hashlib
 import re
 import sys
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -24,7 +24,7 @@ from truth import c_types, scalar  # noqa: E402
 sys.path.insert(0, str(corpus.REPO / "scripts"))
 sys.path.insert(0, str(corpus.REPO / "tests" / "equiv"))
 import source_verdict  # noqa: E402
-from source_verdict import layouts  # noqa: E402,F401  (the layout reader's owner)
+from source_verdict import layouts, records  # noqa: E402,F401  (the layout reader's owner)
 import r2s_batch  # noqa: E402
 
 CLASSES = (
@@ -120,6 +120,8 @@ class Said:
     body: str
     shape: source.Shape | None
     structs: dict[str, list]
+    # Each struct's arrays of structs, whole (`source_verdict.records`).
+    arrays: dict[str, list] = field(default_factory=dict)
 
 
 def read_answer(answer: r2s_batch.Answer) -> Said | str:
@@ -143,11 +145,12 @@ def read_answer(answer: r2s_batch.Answer) -> Said | str:
         found = _ADDR_LOCATION.fullmatch(var.get("location", ""))
         if found:
             referenced[int(found.group(1), 16)] = False
+    structs, arrays = records(code)
     return Said(
         proto=proto, doubts=doubts_of(record),
         locals=[(v["name"], v["type"], v["location"]) for v in variables if v.get("kind") == "local"],
         globals=referenced, code=code, body=body, shape=source.shape_of(code, record["definition"]),
-        structs=layouts(code),
+        structs=structs, arrays=arrays,
     )
 
 
@@ -259,19 +262,41 @@ def innermost(dwarf, ty: c_types.CType | None, type_offset: int | None) -> tuple
     return ty, type_offset
 
 
+def record_array(dwarf, label: str, expected: c_types.CType, element: str, element_offset: int | None,
+                 actual: c_types.CType, said: Said) -> Fact:
+    """An array of records r2s states over the source's whole extent: its count and its element's name as one type, then
+    the element's own members, the worst of which is the fact. A part of the element nothing here compares (a union, a
+    bit-field, a member r2s leaves out) makes it missing at best, and hides no wrong member. O(the element's members)."""
+    laid = truths.record_members(dwarf, dwarf.strip(element_offset))
+    members, unstated = laid if laid is not None else ([], [])
+    judged = [judge_type("struct.member", label, expected, actual, False),
+              *laid_facts(dwarf, label, members, element, said)]
+    if not members or unstated or any(not scalar(member[2]) for member in members):
+        judged.append(Fact("struct.member", "missing", label))
+    order = ("silently_wrong", "marked", "missing", "correct")
+    return dataclasses.replace(min(judged, key=lambda fact: order.index(fact.verdict)), label=label)
+
+
 def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CType | None, said: Said | None):
     members = truths.struct_members(dwarf, pointer_offset)
     if members is None:
         return
-    layout = None
-    if said is not None and actual is not None and actual.kind == c_types.PTR and actual.target is not None:
+    record = None
+    if actual is not None and actual.kind == c_types.PTR and actual.target is not None:
         # `layouts` keys a record as C spells it, by its tag or its typedef's name; another pointee's name is no key.
-        layout = said.structs.get(actual.target.name)
+        record = actual.target.name
+    yield from laid_facts(dwarf, f"{fn} {where}", members, record, said)
+
+
+def laid_facts(dwarf, of: str, members: list, record: str | None, said: Said | None):
+    """Each member DWARF states, against what r2s's C defines under the name ``record``."""
+    layout = said.structs.get(record) if said is not None else None
+    arrays = said.arrays.get(record, []) if said is not None else []
     if layout is not None:
         # The members laid before one the gate cannot lay out; DWARF's members past them are missing.
         layout = [m for m in layout if m != source_verdict.UNKNOWN] or None
     for offset, size, ty, name, type_offset in members:
-        label = f"{fn} {where}->{name or offset}"
+        label = f"{of}->{name or offset}"
         if layout is None:
             yield Fact("struct.member", "missing", label)
             continue
@@ -281,12 +306,19 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
         element, element_offset = innermost(dwarf, whole, type_offset)
         elements = whole is not None and whole.kind == c_types.ARRAY and scalar(element)
         width = dwarf.type(element_offset).size if elements else 0
+        # An array of records is one member of its full size, though the layout flattens r2s's into its elements' members.
+        records_held = whole is not None and whole.kind == c_types.ARRAY and element.kind == c_types.NAMED
+        held = [m for m in arrays if m[0] < offset + size and offset < m[0] + m[1]] if records_held else []
+        overlap = overlap or held
         inside = all(offset <= m[0] and m[0] + m[1] <= offset + size for m in overlap)
-        if exact and elements:
+        if held and held[0][:2] == (offset, size):
+            yield record_array(dwarf, label, whole, element.name, element_offset, held[0][2], said)
+        elif exact and elements:
             # A layout states an array as its element over the whole extent, so the elements are compared.
             yield judge_type("struct.member", label, element, exact[0][2], False, pointee_of(dwarf, element_offset, said))
         elif exact and scalar(ty):
-            yield judge_type("struct.member", label, ty, exact[0][2], False, pointee_of(dwarf, type_offset, said))
+            yield judge_type("struct.member", label, whole if records_held else ty, exact[0][2], False,
+                             pointee_of(dwarf, type_offset, said))
         elif exact:
             yield Fact("struct.member", "correct", label)
         elif overlap and elements and width and inside and all((m[0] - offset) % width == 0 and m[1] == width for m in overlap):

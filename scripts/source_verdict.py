@@ -184,19 +184,30 @@ def size_align(ty: c_types.CType, extents: dict[str, tuple[int, int]]) -> tuple[
 
 
 def layouts(code: str) -> dict[str, list[tuple[int, int, c_types.CType]]]:
+    """Each struct's members, an array of structs flattened element by element (``records``)."""
+    return records(code)[0]
+
+
+def records(code: str) -> tuple[dict[str, list[tuple[int, int, c_types.CType]]],
+                                dict[str, list[tuple[int, int, c_types.CType]]]]:
     """``name -> [(offset, size, type)]`` of each struct the C defines, laid out as the target ABI's C compiler lays out
     the members r2s prints (``size_align``), a nested struct's members in its place at their offsets in the outer one;
     ``_pad`` members hold bytes and state no field. The name is the type as C spells it, ``struct T`` for a tag and ``T``
     for a typedef of an untagged struct, so the two name spaces stay apart (C17 6.2.3). A member the gate cannot lay out
     ends the list with ``UNKNOWN``. Every name of a definition it cannot read (a union, a tag and a typedef at once,
-    more than a name after the brace), and a name with a second, different definition, holds ``UNKNOWN`` alone."""
+    more than a name after the brace), and a name with a second, different definition, holds ``UNKNOWN`` alone.
+
+    The second map holds each struct's arrays of structs whole, ``name -> [(offset, size, array type)]``: the first
+    flattens them, and its elements no longer say how many there are or of which type."""
     out: dict[str, list] = {name: [UNKNOWN] for name in _ALIAS.findall(code)}
+    arrays: dict[str, list[tuple[int, int, c_types.CType]]] = {}
     extents: dict[str, tuple[int, int]] = {}
     for found in _RECORD.finditer(code):
         typedef, keyword, tag, body, after = found.groups()
         names = ([f"{keyword} {tag}"] if tag else []) + (_NAME.findall(after) if typedef else [])
         readable = keyword == "struct" and after.strip() in ("", *names[:1])
         at, strictest, layout = 0, 1, []
+        whole: list[tuple[int, int, c_types.CType]] = []
         for line in body.splitlines() if readable else [""]:
             member = _MEMBER.match(line)
             try:
@@ -218,6 +229,8 @@ def layouts(code: str) -> dict[str, list[tuple[int, int, c_types.CType]]]:
                 # Flattened in place, as `members_of` lays DWARF's nested structs; `size_align` sized it, so it is whole.
                 step = size // count if count else 0
                 layout += [(at + k * step + o, n, t) for k in range(count) for o, n, t in nested]
+                whole += [(at, size, ty)] if ty.kind == c_types.ARRAY else [
+                    (at + o, n, t) for o, n, t in arrays[element.name]]
             elif not member.group(2).startswith("_pad"):
                 layout.append((at, size, element))
             at += size
@@ -225,11 +238,12 @@ def layouts(code: str) -> dict[str, list[tuple[int, int, c_types.CType]]]:
         for name in names:
             agrees = name not in out or (out[name], extents.get(name)) == (layout, extent)
             out[name] = layout if agrees else [UNKNOWN]
+            arrays[name] = whole if agrees and arrays.get(name, whole) == whole else []
             if agrees and extent is not None:
                 extents[name] = extent
             else:
                 extents.pop(name, None)
-    return out
+    return out, arrays
 
 
 def _bit_field_bytes(dwarf, member, base: int) -> tuple[int, int] | None:

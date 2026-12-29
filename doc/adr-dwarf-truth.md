@@ -67,7 +67,8 @@ Read from the debug build, per function placed at a FUNC symbol's start, from gc
   (`DW_TAG_member`, `DW_AT_data_member_location`), a nested struct flattened into its members at their outer
   offsets (a layout states scalars, not nesting); arrays and unions stay whole, and a part of one stated inside it
   is missing, not wrong; an array's extent is every dimension's (`int a[2][3]` is 24 bytes); a scalar array stated
-  whole, or element by element at its element's offsets and width, is graded by its innermost element's type;
+  whole, or element by element at its element's offsets and width, is graded by its innermost element's type, and an
+  array of structs is one member ("An array of records" below);
 - **globals referenced**: every data object (an `OBJECT` symbol with a DWARF variable at its address) that an
   instruction of the function addresses, in every range of its code ("Globals" below): on x86-64 the disassembler's resolved `# addr` and absolute operands
   inside a data section, on aarch64 the `R_AARCH64_*` relocations `--emit-relocs` kept. gcc addresses static data
@@ -261,8 +262,7 @@ readable struct:
 | `typedef union {...} T;`, an attribute after the brace, a tag and a typedef in one definition, two declarators | missing: not read |
 | a readable `T` beside any of these or beside a different `T`, in either order | missing: the two disagree |
 
-A typedef's record held by value is flattened in its holder, as a tag's is; an array of either grades silently wrong,
-since DWARF's array of structs is read whole. A recovered record is always a tag, so
+A typedef's record held by value is flattened in its holder, as a tag's is. A recovered record is always a tag, so
 `recovered_verdict` reads `struct fcn_...` alone. The verdict on the type itself does not change: `T*` and `struct T*`
 differ, and `size_align` sizes a typedef only where the C gives it a readable struct.
 
@@ -283,6 +283,23 @@ The same answers under both harnesses (192 debug cells; correct, marked, silentl
 The 100 members that turn silent are silent at e54266b38 too. 70 are the engine's: sdb's `bool` members print as
 `uint8_t`. 30 are the grader's: zstd's `const BYTE *ip[4]` prints right, but the element of an array member is read
 with every qualifier dropped (`truth.expressible`), so `const uint8_t*` is compared with `uint8_t*`. That stands.
+
+### An array of records
+
+DWARF states `struct T t[4]` as one member of 64 bytes. The layout of r2s's C flattened the same line into 12 members,
+so a right answer was silently wrong (`expected 64 bytes at 8, said 2 at 8`). Now `source_verdict.records` also keeps
+each such array whole, and `struct.member` compares it as one member (ROADMAP D896, ruling 2026-12-29):
+
+| r2s states | Verdict |
+|---|---|
+| the same offset, size, count and element name, and every member of the element right | correct |
+| another count, element name, offset or size, `struct T t` for `struct T t[1]`, or `t[6]` for `t[2][3]` | silently wrong |
+| the array right and a member of the element wrong | silently wrong |
+| the array right and a member of the element missing, a union or a bit-field in it | missing |
+
+The element is compared by name, as a pointer's target is, and then member by member, so a record under the right name
+with a wrong body does not pass. Arrays inside the element are compared the same way. Every other member, and
+`recovered_verdict`, still reads the flattened layout.
 
 ### A local's origin
 
