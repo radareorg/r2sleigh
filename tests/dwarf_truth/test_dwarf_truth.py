@@ -397,6 +397,51 @@ class SilentGateTest(unittest.TestCase):
             if ok:
                 self.assertIn("not this run's", run.stderr)
 
+    def attempts(self, reports: dict[str, dict | None]) -> subprocess.CompletedProcess:
+        """The gate as ci.yml runs it, over a download holding these files (None: an empty artifact directory)."""
+        with tempfile.TemporaryDirectory() as scratch:
+            for name, report in reports.items():
+                path = Path(scratch) / name
+                (path if report is None else path.parent).mkdir(parents=True, exist_ok=True)
+                if report is not None:
+                    path.write_text(json.dumps(report))
+            return subprocess.run([sys.executable, str(Path(grade.__file__)), "--silent-gate", scratch,
+                                   "--require-base", "--expect-head", "h1", "--expect-base", "b1"],
+                                  capture_output=True, text=True)
+
+    def test_a_download_of_every_attempt_is_gated_on_the_newest_alone(self) -> None:
+        ours = {"head": "h1", "base": "b1"}
+        clean = dict(self.report(cell(5, []), cell(5, [])), graded=ours)
+        silent = dict(self.report(cell(5, ["h return"]), cell(5, [])), graded=ours)
+        other = dict(clean, graded={"head": "h0", "base": "b1"})
+        unbased = dict(self.report(cell(5, []), None), graded=ours)
+        nine, ten = "dwarf-truth-fast-7-9/report-fast.json", "dwarf-truth-fast-7-10/report-fast.json"
+        for reports, code, said in (
+                # One attempt made a report: the action extracts a lone match flat.
+                ({"report-fast.json": clean}, 0, "0 silent-gate failures"),
+                ({"report-fast.json": silent}, 1, "newly silent: h return"),
+                ({"report-fast.json": other}, 1, "not this run's"),
+                # Attempt 10 is newer than 9, whichever way they differ.
+                ({nine: silent, ten: clean}, 0, "0 silent-gate failures"),
+                ({nine: clean, ten: silent}, 1, "newly silent: h return"),
+                # A newest report that cannot say fails: the older clean one does not stand in.
+                ({nine: clean, ten: other}, 1, "not this run's"),
+                ({nine: clean, ten: unbased}, 1, "no base was graded"),
+                ({nine: clean, "dwarf-truth-fast-7-10": None}, 2, "0 reports from the run's newest attempt"),
+                # No attempt made a report, which the action does not fail on, or their order is not stated.
+                ({}, 2, "0 reports from the run's newest attempt"),
+                ({"report-fast.json": clean, ten: clean}, 2, "no attempt order"),
+                ({nine: clean, "dwarf-truth-fast/report-fast.json": clean}, 2, "no attempt order")):
+            with self.subTest(reports=sorted(reports), said=said):
+                run = self.attempts(reports)
+                self.assertEqual(run.returncode, code, run.stderr)
+                self.assertIn(said, run.stderr)
+
+    def test_a_download_that_matched_nothing_and_made_no_directory_fails(self) -> None:
+        run = subprocess.run([sys.executable, str(Path(grade.__file__)), "--silent-gate", "/no/such/download",
+                              "--require-base"], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 2, run.stderr)
+
     def test_grading_removes_the_report_it_would_write_before_it_grades(self) -> None:
         # A run that dies before writing (an unreadable head) leaves no earlier report behind to be uploaded.
         with tempfile.TemporaryDirectory() as scratch:

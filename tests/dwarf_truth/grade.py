@@ -2,7 +2,7 @@
 """Grade r2s on the stripped DWARF-truth corpus against what its debug build says (doc/adr-dwarf-truth.md).
 
     grade.py --r2s R2S --tier fast|full [--json OUT] [--baseline B] [--accept-baseline [--truth-changed WHY]]
-    grade.py --r2s R2S --base-r2s BASE ... --json OUT; grade.py --silent-gate OUT... [--require-base]
+    grade.py --r2s R2S --base-r2s BASE ... --json OUT; grade.py --silent-gate OUT|DIR... [--require-base]
 
 Every fact (``facts.py``) lands in one of the four classes the source-gold gate uses: ``correct``, ``marked`` (wrong,
 and r2s states its doubt about that fact), ``silently_wrong`` (wrong and asserted), ``missing`` (the source has it,
@@ -258,7 +258,8 @@ def run() -> int:
                         help="with --accept-baseline: the harness or corpus changed what is graded, and why")
     parser.add_argument("--base-r2s", help="also grade this shell, the PR base's, on the same builds (fast tier)")
     parser.add_argument("--silent-gate", type=Path, nargs="+", metavar="REPORT",
-                        help="grade nothing: fail on a newly silent fact in these --json reports")
+                        help="grade nothing: fail on a newly silent fact in these --json reports; a directory holds one "
+                             "run's downloaded attempts, and its newest is read")
     parser.add_argument("--require-base", action="store_true",
                         help="with --silent-gate: a report graded without --base-r2s fails")
     parser.add_argument("--head-sha", help="record the commit --r2s was built from in the report")
@@ -330,7 +331,24 @@ def grade_all(builds: list[corpus.Build], r2s: str, jobs: int, label: str,
     return dict(sorted(cells.items()))
 
 
+def newest_report(downloads: Path) -> Path:
+    """The one report of a run's newest attempt under `downloads`, as actions/download-artifact@v8 lays a pattern out:
+    a lone match flat, several each in a directory of its artifact's name, which ends in the attempt."""
+    attempts = [entry for entry in downloads.glob("*") if entry.is_dir()]
+    flat = [entry for entry in downloads.glob("*.json") if entry.is_file()]
+    numbered = {entry: re.search(r"-([0-9]+)$", entry.name) for entry in attempts}
+    if (attempts and flat) or not all(numbered.values()):
+        raise ValueError(f"{downloads}: no attempt order over {sorted(e.name for e in attempts + flat)}")
+    # Chosen before it is read: a newest report that is stale or has no base fails, and no older one stands in.
+    found = sorted(max(attempts, key=lambda entry: int(numbered[entry][1])).glob("*.json")) if attempts else flat
+    if len(found) != 1:
+        raise ValueError(f"{downloads}: {len(found)} reports from the run's newest attempt, not 1")
+    return found[0]
+
+
 def gate_reports(paths: list[Path], require_base: bool, expect: dict[str, str]) -> int:
+    paths = [newest_report(path) if path.is_dir() else path for path in paths]
+    print(f"silent gate over {', '.join(map(str, paths))}", file=sys.stderr)
     reports = {path.name: json.loads(path.read_text()) for path in paths}
     failures = silent_gate(reports, require_base, expect)
     for line in failures:

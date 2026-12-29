@@ -1651,7 +1651,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: dwarf-truth-fast-${{ github.run_id }}-${{ github.run_attempt }}
+          # Every attempt's: a rerun that graded nothing reads the newest earlier one. No match fails in grade.py.
+          pattern: dwarf-truth-fast-${{ github.run_id }}-*
           path: target/dwarf-truth
       # A report recording other commits than this run's head and base is stale and fails.
       - name: No fact newly silent against the base
@@ -1659,7 +1660,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           set -o pipefail
-          python3 tests/dwarf_truth/grade.py --silent-gate target/dwarf-truth/report-fast.json --require-base \
+          python3 tests/dwarf_truth/grade.py --silent-gate target/dwarf-truth --require-base \
             --expect-head "$GITHUB_SHA" --expect-base "$BASE" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ── Whole-binary render coverage ────────────────────────────────────

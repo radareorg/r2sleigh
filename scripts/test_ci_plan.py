@@ -255,7 +255,14 @@ def silent_gate_wiring(text: str) -> list[str]:
     # A stale report (a restored cache, a run that died before writing) must not pass for this run's.
     if "--expect-head" not in gate["text"] or "--expect-base" not in gate["text"]:
         problems.append("silent-facts does not require the report to name this run's head and base")
+    # A partial rerun uploads no report of its own: every attempt's is fetched apart, and grade.py takes the newest.
+    download = gate["text"][gate["text"].find("actions/download-artifact@"):]
+    if ("pattern: dwarf-truth-fast-${{ github.run_id }}-*\n" not in download or "run_attempt" in download
+            or "merge-multiple" in download or not re.search(r"--silent-gate target/dwarf-truth\s", gate["text"])):
+        problems.append("silent-facts does not read the newest attempt's report of this run")
     truth = jobs["dwarf-truth"]["text"]
+    if "-${{ github.run_id }}-${{ github.run_attempt }}\n" not in truth:
+        problems.append("dwarf-truth does not name its report by run and attempt")
     if "--head-sha" not in truth or "--base-sha" not in truth:
         problems.append("dwarf-truth does not record the head and base it graded")
     if "!target/dwarf-truth/report-*.json" not in truth:
@@ -287,6 +294,19 @@ class Workflow(unittest.TestCase):
                       silent_gate_wiring(text.replace("            !target/dwarf-truth/report-*.json\n", "")))
         self.assertIn("dwarf-truth does not remove its report before grading",
                       silent_gate_wiring(text.replace('rm -f "$REPORT"\n', "")))
+        # Reading this attempt's report alone, another run's, or every attempt's over one another, is caught.
+        pattern = "pattern: dwarf-truth-fast-${{ github.run_id }}-*\n"
+        for old, new in ((pattern, "name: dwarf-truth-fast-${{ github.run_id }}-${{ github.run_attempt }}\n"),
+                         (pattern, "pattern: dwarf-truth-fast-*\n"),
+                         (pattern, pattern + "          merge-multiple: true\n"),
+                         ("--silent-gate target/dwarf-truth ", "--silent-gate target/dwarf-truth/report-fast.json ")):
+            self.assertIn(old, text)
+            self.assertIn("silent-facts does not read the newest attempt's report of this run",
+                          silent_gate_wiring(text.replace(old, new)), new)
+        named = "${{ matrix.opt }}-${{ github.run_id }}-${{ github.run_attempt }}\n"
+        self.assertIn(named, text)
+        self.assertIn("dwarf-truth does not name its report by run and attempt",
+                      silent_gate_wiring(text.replace(named, "${{ matrix.opt }}\n")))
         # 6672aabf9's guard: under `set -eu` in the shapes loop, a silent fact in any shape but the last passed.
         negated = text.replace(SHAPES_GUARD, '! grep -q "^NEWLY SILENT VS BASE" "target/source-gold/${shape}.err"')
         self.assertIn('a `!` guard that errexit ignores: ! grep -q "^NEWLY SILENT VS BASE" '
