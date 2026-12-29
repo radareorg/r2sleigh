@@ -780,14 +780,17 @@ class MemberFormTest(unittest.TestCase):
     T = "struct T {\n    int16_t x;\n    int32_t y;\n};\n"
     I = "struct I {\n    int64_t q;\n    int16_t h[4];\n    int32_t u;\n    int32_t v;\n};\n"
     K = ("struct K {\n    int32_t n;\n    int32_t a[4];\n    char* s[2];\n    int32_t d[6];\n    struct T t[2];\n"
-         "    struct I i;\n    int8_t c;\n    int64_t z;\n    int64_t w;\n    int32_t e;\n    int32_t o[1];\n};\n")
+         "    struct I i;\n    int8_t c;\n    int64_t z;\n    int64_t w;\n    int32_t e;\n    int32_t o[1];\n    int16_t r;\n};\n")
     P = "struct P {\n    struct K k[2];\n};\n"
 
     @classmethod
     def setUpClass(cls) -> None:
         source = ("struct T { short x; int y; };\nstruct I { long q; short h[4]; int u; int v; };\n"
                   "struct K { int n; int a[4]; char *s[2]; int d[2][3]; struct T t[2]; struct I i; signed char c; long z;\n"
-                  "           long w; int e; int o[1]; };\n"
+                  "           long w; int e; int o[1]; short r; };\n"
+                  "struct B { int n; unsigned b : 3; long z; };\nint b(struct B *p) { return p->n; }\n"
+                  "struct F { long n; int k; char tail[]; };\nint f(struct F *p) { return p->k; }\n"
+                  "union V { long l; char s[3]; };\nstruct U { char c; union V v; };\nint u(struct U *p) { return p->c; }\n"
                   "struct P { struct K k[2]; };\nint k(struct K *p) { return p->n; }\nint c(struct P *p) { return p->k[1].n; }\n")
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "s.c").write_text(source)
@@ -840,6 +843,47 @@ class MemberFormTest(unittest.TestCase):
                                ("t", "struct T t[2];", "struct T t0;\n    uint8_t _pad_t[8];")):
             with self.subTest(new=new):
                 self.assertEqual(self.moved((old, new)), ({name: "silently_wrong"}, "silently_wrong"))
+
+    def test_a_member_in_padding_is_wrong(self) -> None:
+        for at, old, new in ((20, "int32_t a[4];", "int32_t a[4];\n    int32_t zz;"),
+                             (22, "int32_t a[4];", "int32_t a[4];\n    uint8_t _pad_a[2];\n    int16_t zz;"),
+                             (105, "int8_t c;", "int8_t c;\n    uint8_t zz[7];"),
+                             (108, "int8_t c;", "int8_t c;\n    float zz;"),
+                             (138, "int16_t r;", "int16_t r;\n    int16_t zz;"),
+                             (138, "int16_t r;", "int16_t r;\n    uint8_t zz[10];")):
+            with self.subTest(new=new):
+                self.assertEqual(self.moved((old, new)), ({f"padding at {at}": "silently_wrong"}, "silently_wrong"))
+        self.assertEqual(self.moved(("int16_t x;", "int16_t x;\n    int16_t zz;")),
+                         ({"t": "silently_wrong"}, "silently_wrong"))
+        self.assertEqual(self.moved(("int8_t c;", "int8_t c;\n    r2sleigh_unproven_u32 zz;"))[0], {"padding at 108": "marked"})
+
+    def test_a_pad_member_in_padding_is_right(self) -> None:
+        for old, new in (("int32_t a[4];", "int32_t a[4];\n    uint8_t _pad_14[4];"),
+                         ("int8_t c;", "int8_t c;\n    r2sleigh_unproven_u8 _pad_69[7];"),
+                         ("int16_t r;", "int16_t r;\n    int16_t _pad;"), ("int16_t x;", "int16_t x;\n    int16_t _pad;")):
+            with self.subTest(new=new):
+                self.assertEqual(self.moved((old, new)), ({}, "correct"))
+
+    def test_only_bytes_the_source_pads_are_padding(self) -> None:
+        for name, right, wrong in (
+                ("b", "    int32_t n;\n    uint8_t bits;\n    int64_t z;\n",
+                 "    int32_t n;\n    uint8_t bits;\n    uint8_t zz;\n    int64_t z;\n"),
+                ("f", "    int64_t n;\n    int32_t k;\n    int8_t tail[4];\n", None),
+                ("u", "    int8_t c;\n    int64_t v;\n", "    int8_t c;\n    int8_t zz;\n    int64_t v;\n")):
+            with self.subTest(name=name):
+                tag = name.upper()
+                invented = [f for f in self.facts(name, tag, f"struct {tag} {{\n{right}}};\n") if f.claimed]
+                self.assertEqual(invented, [])
+                if wrong is not None:
+                    (fact,) = [f for f in self.facts(name, tag, f"struct {tag} {{\n{wrong}}};\n") if f.claimed]
+                    self.assertEqual((fact.verdict, fact.bucket), ("silently_wrong", "invented_member"))
+
+    def test_a_recovered_tags_member_in_padding_is_judged_once(self) -> None:
+        code = "struct fcn_10_arg0 {\n    int32_t f_0;\n    uint8_t _pad_4[16];\n    int32_t f_14;\n};\n"
+        self.assertEqual([f for f in self.facts("k", "fcn_10_arg0", code) if f.claimed], [])
+        actual = c_types.parse_type("struct fcn_10_arg0*")
+        pointee = graded.pointee_of(self.dwarf, self.pointers["k"], defines(code))
+        self.assertEqual(graded.source_verdict.recovered_verdict(actual, pointee), ("silent", "recovered_member"))
 
     def test_one_element_for_an_array_of_one_is_right(self) -> None:
         self.assertEqual(self.moved(("int32_t o[1];", "int32_t o;")), ({}, "correct"))
@@ -937,7 +981,9 @@ class TypedefRecordTest(unittest.TestCase):
                 self.assertEqual(self.members("f", "T*", self.T.replace(old, new)),
                                  {"f p->a": "silently_wrong", "f p->b": "correct"})
         self.assertEqual(self.members("f", "T*", self.T.replace("    int32_t a", "    uint8_t x[4];\n    int32_t a")),
-                         {"f p->a": "silently_wrong", "f p->b": "correct"})
+                         {"f p->a": "silently_wrong", "f p->b": "correct", "f p->padding at 4": "silently_wrong"})
+        self.assertEqual(self.members("f", "T*", self.T.replace("    uint64_t b;", "    uint8_t x[12];")),
+                         {"f p->a": "correct", "f p->b": "silently_wrong"})
 
     def test_a_tag_and_a_typedef_of_one_name_are_never_exchanged(self) -> None:
         for code in (self.T + self.TAG, self.TAG + self.T):

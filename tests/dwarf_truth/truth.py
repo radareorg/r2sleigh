@@ -377,6 +377,21 @@ def record_members(dwarf: Dwarf, struct: int | None) -> tuple[list, list] | None
     return None if laid is None else ([(o, s, expressible(dwarf, t), name, t) for o, s, t, name in laid[0]], laid[1])
 
 
+def padding(dwarf: Dwarf, struct: int | None) -> list[tuple[int, int]]:
+    """Each ``[start, end)`` of a struct's bytes that no member holds and that DWARF does not leave unstated."""
+    laid = record_members(dwarf, struct)
+    size = dwarf.index[struct].number("DW_AT_byte_size") if laid is not None else None
+    if size is None:
+        return []
+    held = [(m[0], m[0] + m[1]) for m in laid[0]] + [(start, size if end is None else end) for start, end in laid[1]]
+    out, at = [], 0
+    for start, end in sorted([*held, (size, size)]):
+        if start > at:
+            out.append((at, start))
+        at = max(at, end)
+    return out
+
+
 def preprocessed_shapes(units: dict[str, Path]) -> dict[str, dict[str, source.Shape]]:
     """``unit -> name -> Shape`` for each unit's preprocessed text, the unit named as the compiler named it."""
     out: dict[str, dict[str, source.Shape]] = {}

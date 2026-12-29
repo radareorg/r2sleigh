@@ -271,11 +271,12 @@ def record_array(dwarf, label: str, expected: c_types.CType, element: str, eleme
     laid = truths.record_members(dwarf, dwarf.strip(element_offset))
     members, unstated = laid if laid is not None else ([], [])
     judged = [judge_type("struct.member", label, expected, actual, False),
-              *laid_facts(dwarf, label, members, element, said)]
+              *laid_facts(dwarf, label, members, element, said),
+              *invented_members(dwarf, label, dwarf.strip(element_offset), element, said)]
     if not members or unstated or any(not scalar(member[2]) for member in members):
         judged.append(Fact("struct.member", "missing", label))
     order = ("silently_wrong", "marked", "missing", "correct")
-    return dataclasses.replace(min(judged, key=lambda fact: order.index(fact.verdict)), label=label)
+    return dataclasses.replace(min(judged, key=lambda fact: order.index(fact.verdict)), label=label, claimed=False)
 
 
 def separate_members(label: str, offset: int, size: int, stated: list) -> Fact:
@@ -284,6 +285,20 @@ def separate_members(label: str, offset: int, size: int, stated: list) -> Fact:
         return Fact("struct.member", "missing", label)
     return Fact("struct.member", "silently_wrong", label, "separate_members",
                 f": expected one array of {size} bytes at {offset}, said {len(stated)} members")
+
+
+def invented_members(dwarf, of: str, struct: int | None, record: str | None, said: Said):
+    """Each member r2s's C states in bytes the source pads (``_pad`` members state none), a claim of r2s's alone.
+    O(r2s's members * the record's gaps)."""
+    gaps = truths.padding(dwarf, struct)
+    extent = dwarf.index[struct].number("DW_AT_byte_size") if gaps else 0
+    for at, size, ty in said.structs.get(record, []):
+        # One that also covers a member of the source is judged there; only the tail's padding ends at no member.
+        if (at, size, ty) != source_verdict.UNKNOWN and any(
+                start <= at < end and (at + size <= end or end == extent) for start, end in gaps):
+            yield Fact("struct.member", "marked" if source_verdict.unproven(ty) else "silently_wrong",
+                       f"{of}->padding at {at}", "invented_member",
+                       f": the source pads these bytes, said {size} bytes of {c_types.spell(ty)}", claimed=True)
 
 
 def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CType | None, said: Said | None):
@@ -295,6 +310,10 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
         # `layouts` keys a record as C spells it, by its tag or its typedef's name; another pointee's name is no key.
         record = actual.target.name
     yield from laid_facts(dwarf, f"{fn} {where}", members, record, said)
+    # A recovered tag's member in padding is judged once, by its pointer's type (`recovered_verdict`).
+    if said is not None and record is not None and source_verdict.recovered_tag(actual) is None:
+        yield from invented_members(dwarf, f"{fn} {where}", source_verdict.pointed_struct(dwarf, pointer_offset),
+                                    record, said)
 
 
 def laid_facts(dwarf, of: str, members: list, record: str | None, said: Said | None):

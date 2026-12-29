@@ -324,6 +324,21 @@ Two shorter arrays (`int32_t a[2]; int32_t b[2];`), and records written one by o
 silently wrong before and stay so. One element for an array of one (`int32_t a;` for `int a[1]`) stays correct.
 `recovered_verdict`, which source-gold shares, still grades an element of an array alone.
 
+**An invented member in padding** (ROADMAP D904). `struct.member` walked the source's members only, so a member r2s's C
+states in bytes the source pads was read by nothing. `truths.padding` lists each run of bytes no member holds; a
+bit-field's bytes, a flexible array's tail and a union's extent are not padding. `facts.invented_members` yields one
+fact for each member of r2s's that starts in such a run and covers no member of the source. It is silently wrong, or
+marked where the member's own type states r2s's doubt. On a plain record the fact is a claim of r2s's alone, as a
+global the code does not reference is, so the counts of the truth do not move with the engine. In an element of an
+array of records it makes the array wrong. Three cases are left as they were:
+
+- a `_pad` member is never invented;
+- a member in padding of a tag r2s recovered (`fcn_1234_arg0`) is judged once, by the pointer's type ("Marked"
+  above: silently wrong). Those are the 12 such members of the stripped answers, lua's `GCObject` read as the
+  larger object that holds it and sqlite's `Index`;
+- a member that starts past the size of a plain record is not compared, and neither is a member after one whose size
+  the grader cannot read (`UNKNOWN`).
+
 ### The `const` a pointer points at
 
 A parameter's type keeps the `const` of its pointee, and a local's and an array member's dropped it, so a right `const
