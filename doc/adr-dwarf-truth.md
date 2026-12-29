@@ -317,7 +317,7 @@ a[4]` was correct, because each element was graded alone. `facts.separate_member
 | each right, and together they fill the array | silently wrong |
 | each right, and a part of the array is left out (`int32_t a;` and `int32_t _pad[3];`) | missing, as in an element of an array of records (D896) |
 
-The last row holds for an element of an array of records too, so D896's own check of a part (`stated_whole`) is gone:
+The last row holds for an element of an array of records too, so D896's own check of a part is gone:
 a member is correct only where r2s's C states its whole extent.
 
 Two shorter arrays (`int32_t a[2]; int32_t b[2];`), and records written one by one for an array of records, were
@@ -333,7 +333,7 @@ global the code does not reference is, so the counts of the truth do not move wi
 array of records it makes the array wrong. Three cases are left as they were:
 
 - a `_pad` member is never invented;
-- a member in padding of a tag r2s recovered (`fcn_1234_arg0`) is judged once, by the pointer's type ("Marked"
+- a member in padding of a tag r2s recovered and named after a function is judged once, by the pointer's type ("Marked"
   above: silently wrong). Those are the 12 such members of the stripped answers, lua's `GCObject` read as the
   larger object that holds it and sqlite's `Index`;
 - a member that starts past the size of a plain record is not compared, and neither is a member after one whose size
