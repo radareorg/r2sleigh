@@ -181,7 +181,14 @@ MUTANTS += [
     m("prototype-semicolon-unread", C, '    if parser.peek() == ";":\n        parser.take()\n', ''),
     m("prototype-result-not-decayed", C, "    return Prototype(name, decay(ret), params, variadic)", "    return Prototype(name, ret, params, variadic)"),
     m("prototype-variadic-lost", C, "    return Prototype(name, decay(ret), params, variadic)", "    return Prototype(name, decay(ret), params, False)"),
-    m("prototype-name-any-word", C, "    name = parser.identifier()\n    params, variadic = parser.parameters()", "    name = parser.take()\n    params, variadic = parser.parameters()"),
+    m("prototype-name-any-word", C, "        ret, name = ty, parser.identifier()\n", "        ret, name = ty, parser.take()\n"),
+    # A result that is a function pointer, spelled as C does (D898).
+    m("prototype-c-result-unread", C, "        self.name = nested.name\n", ""),
+    m("prototype-parameter-names-it", C, "        self.name = declared\n", ""),
+    m("prototype-any-name-is-a-function", C, "        if ty.kind != FUNC or ty.target.kind in (ARRAY, FUNC):", "        if False:"),
+    m("prototype-returns-an-array", C, "        if ty.kind != FUNC or ty.target.kind in (ARRAY, FUNC):", "        if ty.kind != FUNC:"),
+    m("prototype-returns-an-array-pointer", C, "        if any(at.kind == ARRAY for at in pointees(ty.target)):", "        if False:"),
+    m("prototype-array-pointer-one-level", C, "        out.append(ty)\n    return out", "        return [ty]\n    return out"),
     # The spelling.
     m("spell-pointer-const-lost", C, '        qualifiers = (" const" if ty.const else "") + (" volatile" if ty.volatile else "")', '        qualifiers = (" volatile" if ty.volatile else "")'),
     m("spell-pointer-volatile-lost", C, '        qualifiers = (" const" if ty.const else "") + (" volatile" if ty.volatile else "")', '        qualifiers = (" const" if ty.const else "")'),
@@ -824,6 +831,9 @@ MUTANTS += [
 
 # D887: a braced `do { } while (0)` is no loop, and a switch is graded where the binary jumps through its table.
 MUTANTS += [
+    m("definition-c-result-unread", S, "        opened = inner\n", "        break\n", (DWARF_TRUTH,)),
+    m("definition-group-of-any-kind", S, ' or seen[groups[group] + 1][1] != "*"', "", (DWARF_TRUTH,)),
+    m("definition-stale-group-read", S, 'groups.get(group - 1) if seen[group - 1][1] == ")" else None', "groups.get(group - 1)", (DWARF_TRUTH,)),
     m("do-zero-is-a-loop", S, "if ends_do and [", "if False and [", (DWARF_TRUTH,)),
     m("do-any-condition-is-no-loop", S, '== ["(", "0", ")"]', '!= []', (DWARF_TRUTH,)),
     m("do-zero-prefix-is-enough", S, 'body[at + 1:at + 4]] == ["(", "0", ")"]', 'body[at + 1:at + 3]] == ["(", "0"]', (DWARF_TRUTH,)),

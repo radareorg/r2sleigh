@@ -108,6 +108,7 @@ class Parser:
     def __init__(self, tokens: list[str]) -> None:
         self.tokens = tokens
         self.at = 0
+        self.name = ""  # the name the declaration read so far declares
 
     def peek(self, ahead: int = 0) -> str:
         return self.tokens[self.at + ahead] if self.at + ahead < len(self.tokens) else ""
@@ -169,7 +170,7 @@ class Parser:
         if self.peek() == "(" and self.peek(1) in ("*", "("):
             inner = self.group()
         elif named and is_name(self.peek()):
-            self.take()
+            self.name = self.take()
         suffixes: list[tuple[str, object]] = []
         while self.peek() in ("[", "("):
             if self.peek() == "[":
@@ -190,6 +191,7 @@ class Parser:
         nested = Parser(inner)
         base = nested.declarator(base, named)
         nested.finish()
+        self.name = nested.name
         return base
 
     def group(self) -> list[str]:
@@ -204,6 +206,7 @@ class Parser:
 
     def parameters(self) -> tuple[tuple[CType, ...], bool]:
         self.expect("(")
+        declared = self.name  # a parameter's own name is not the declaration's
         params: list[CType] = []
         variadic = False
         if self.peek() != ")":
@@ -217,6 +220,7 @@ class Parser:
                     break
                 self.take()
         self.expect(")")
+        self.name = declared
         if NO_VALUE in params:
             if len(params) > 1 or variadic:
                 raise ParseError("`void` is a parameter only on its own")
@@ -258,16 +262,33 @@ def parse_type(text: str) -> CType:
 
 
 def parse_prototype(text: str) -> Prototype:
-    """r2s's header `ret name(params)`: the result is a type name, so a function pointer is spelled
-    `int32_t(*)(int32_t, int32_t) pick(int32_t sel)`, which is no C declaration but is read as one type name and a name."""
+    """A function's declaration or a definition's header. A result that is a function pointer is read in C's spelling,
+    `int32_t (*pick(int32_t sel))(int32_t, int32_t)`, and as r2s wrote it before D898, a type name and then a name:
+    `int32_t(*)(int32_t, int32_t) pick(int32_t sel)`."""
     parser = Parser(tokenize(text))
-    ret = parser.declarator(parser.specifiers(), named=False)
-    name = parser.identifier()
-    params, variadic = parser.parameters()
+    ty = parser.declarator(parser.specifiers(), named=True)
+    if parser.name:
+        if ty.kind != FUNC or ty.target.kind in (ARRAY, FUNC):
+            raise ParseError(f"{parser.name!r} is declared as no function")
+        if any(at.kind == ARRAY for at in pointees(ty.target)):
+            raise ParseError(f"{parser.name!r} returns a pointer to an array, which no ruling admits")
+        name, ret, params, variadic = parser.name, ty.target, ty.params, ty.variadic
+    else:
+        ret, name = ty, parser.identifier()
+        params, variadic = parser.parameters()
     if parser.peek() == ";":
         parser.take()
     parser.finish()
     return Prototype(name, decay(ret), params, variadic)
+
+
+def pointees(ty: CType) -> list[CType]:
+    """What a type points at, through every pointer: `T**` is `T*` and `T`."""
+    out = []
+    while ty.kind == PTR:
+        ty = ty.target
+        out.append(ty)
+    return out
 
 
 def spell(ty: CType) -> str:

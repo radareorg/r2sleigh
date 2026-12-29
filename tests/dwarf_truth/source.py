@@ -120,12 +120,14 @@ def opens_a_brace(body: list[tuple[str, str, str, int]], at: int) -> bool:
 
 
 def functions(text: str) -> list[Shape]:
-    """Every function definition at file scope: a ``{`` at depth 0 right after a ``)`` whose ``(`` follows a name."""
+    """Every function definition at file scope: a ``{`` at depth 0 right after a ``)`` whose ``(`` follows a name, or
+    closes the declarator of a result that is a pointer to a function (``int (*f(int x))(int) {``)."""
     out: list[Shape] = []
     depth = 0
     seen: list[tuple[str, str, str, int]] = []
     parens: list[int] = []
     opened = -1
+    groups: dict[int, int] = {}  # each ``)``'s index in ``seen``, and its ``(``'s
     current: Shape | None = None
     body: list[tuple[str, str, str, int]] = []
     for token in tokens(text):
@@ -147,6 +149,7 @@ def functions(text: str) -> list[Shape]:
                 seen, parens, opened = [], [], -1
             continue
         if word == "{":
+            opened = declared_parameters(seen, groups, opened)
             if seen and seen[-1][1] == ")" and not parens and opened > 0 and seen[opened - 1][0] == "name":
                 name = seen[opened - 1]
                 current = Shape(name[1], name[2], name[3], 0, 0, 0)
@@ -158,11 +161,23 @@ def functions(text: str) -> list[Shape]:
         if word == "(":
             parens.append(len(seen))
         elif word == ")" and parens:
-            at = parens.pop()
+            at = groups[len(seen)] = parens.pop()
             if not parens:
                 opened = at
         seen.append(token)
     return out
+
+
+def declared_parameters(seen: list[tuple[str, str, str, int]], groups: dict[int, int], opened: int) -> int:
+    """The ``(`` of the declared function's own parameters, ``opened`` being the last parenthesis group's: in
+    ``(*f(int x))(int)`` it is inside the group before. O(nesting)."""
+    while opened > 0 and seen[opened - 1][1] == ")":
+        group = opened - 1
+        inner = groups.get(group - 1) if seen[group - 1][1] == ")" else None
+        if inner is None or group not in groups or seen[groups[group] + 1][1] != "*":
+            break
+        opened = inner
+    return opened
 
 
 def shape_of(code: str, name: str) -> Shape | None:

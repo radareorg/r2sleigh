@@ -312,6 +312,17 @@ or invented `const`, or one at another level, is silently wrong. What stays as i
 - `volatile` is dropped from the truth at every level, so a printed `volatile uint8_t*` local is silently wrong though
   the source declares it. 24 -O0 locals of the corpus declare one. The ruling names `const` alone.
 
+### A result that is a function pointer
+
+C spells such a function `int (*f(int x))(int)`. `c_types.parse_prototype` read only r2s's own `int(*)(int) f(int x)`, no
+C, so an engine that prints valid C lost every fact of the function. Both spellings are now read, as a declaration
+(`parse_prototype`) and as a definition (`source.functions`), and grade the same type (ROADMAP D898, ruling 2026-12-29).
+A variable (`int (*f)(int)`) is still no function. A result that is a pointer to an array, `int (*f(void))[4]`, is
+still refused: the ruling does not name it and no function of the corpus returns one.
+
+`source.functions` reads the source by the same rule, so a source function of this form has a control shape at last, and
+its -O0 loops, switches and cases are graded where they were not in the truth before.
+
 ### A local's origin
 
 r2dec declares names to spell a value more than one place reads, and objects to spell the frame's bytes. Neither is a

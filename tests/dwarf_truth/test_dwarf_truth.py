@@ -117,6 +117,17 @@ class ShapeTest(unittest.TestCase):
         (shape,) = source.functions(text)
         self.assertEqual((shape.file, shape.line), ("a.c", 40))
 
+    def test_a_definition_whose_result_is_a_function_pointer_is_read(self) -> None:
+        text = ("int (*declared(int x))(int);\n"
+                "int (*f(int x))(int) { while (x) x--; return 0; }\n"
+                "int (*var)(int) = 0;\nint (*tab[2])(int) = { 0 };\n"
+                "void (*(*chain(int a, void (*q)(int)))(int))(int)\n{ for (;;) while (a) ; }\n"
+                "int g(int (*c)(int)) { switch (1) { case 1: ; } }\n"
+                "int32_t(*)(int) old(int a) { for (;;) ; }\n"
+                "MACRO((f)(int)) (g(int a))(int) { }\nint (*f(int))(int); int (*h[2])(int) { }\n")
+        found = [(s.name, s.line, s.loops, s.switches) for s in source.functions(text)]
+        self.assertEqual(found, [("f", 2, 1, 0), ("chain", 5, 2, 0), ("g", 7, 0, 1), ("old", 8, 1, 0)])
+
     def test_shape_of_reads_the_named_definition_in_rendered_c(self) -> None:
         code = "static int helper(void) { while (1) {} }\nint fcn_10(int a)\n{\n    switch (a) { case 0: break; }\n}\n"
         shape = source.shape_of(code, "fcn_10")
@@ -909,6 +920,34 @@ class SplitFunctionTest(unittest.TestCase):
             truth = self.read("cold.gcc.O2.txt", {})
         self.assertEqual(truth.functions, {})
         self.assertEqual(truth.ungradable[truths.NO_EXTENT], ["main", "must_alloc"])
+
+
+class FunctionPointerResultTest(unittest.TestCase):
+    """A header C's own way (``T (*f(..))(..)``) is graded as any other: a right result passes, a wrong one does not."""
+
+    def verdicts(self, signature: str) -> dict[str, str]:
+        code = f"{signature} {{\n    while (a) a--;\n    return 0;\n}}\n"
+        record = {"signature": signature, "code": code, "definition": "f", "variables": [], "residuals": []}
+        answer = graded.read_answer(grade.r2s_batch.Answer(0x10, "ok", record=record))
+        self.assertIsInstance(answer, graded.Said)
+        fn = function(ret=c_types.parse_type("int32_t (*)(int32_t)"), params=[INT], param_offsets=[None],
+                      shape=source.Shape("f", "", 1, 1, 0, 0), tables=())
+        return {f.ident: f.verdict for f in graded.facts(fn, answer, NoStructs(), [], [], True, {})}
+
+    def test_a_right_header_is_right_and_a_wrong_one_wrong(self) -> None:
+        right = self.verdicts("int32_t (*f(int32_t a))(int32_t)")
+        self.assertEqual(set(right.values()), {"correct"}, right)
+        self.assertEqual(right["control.loops: f loops"], "correct")
+        for wrong, fact in (("int64_t (*f(int32_t a))(int32_t)", "signature.return: f return"),
+                            ("int32_t (*f(int32_t a))(int64_t)", "signature.return: f return"),
+                            ("int32_t (*f(int32_t a))(void)", "signature.return: f return"),
+                            ("int32_t f(int32_t a)", "signature.return: f return"),
+                            ("int32_t (*f(uint32_t a))(int32_t)", "signature.param_type: f parameter 0"),
+                            ("int32_t (*f(int32_t a, int32_t b))(int32_t)", "signature.param_count: f parameters")):
+            with self.subTest(wrong=wrong):
+                found = self.verdicts(wrong)
+                self.assertEqual([key for key, how in found.items() if how != "correct"], [fact])
+                self.assertEqual(found[fact], "silently_wrong")
 
 
 class VerdictTest(unittest.TestCase):

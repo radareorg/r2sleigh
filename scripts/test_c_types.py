@@ -283,6 +283,29 @@ class Prototypes(unittest.TestCase):
                 self.assertEqual((ct.spell(proto.ret), proto.name, [ct.spell(p) for p in proto.params]),
                                  (ret, name, params))
 
+    def test_a_result_that_is_a_function_pointer_is_read_as_c_spells_it(self) -> None:
+        for text, old in [
+            ("int (*f(int x))(int)", "int(*)(int) f(int x)"),
+            ("int32_t (*pick(int32_t sel, char* s))(int32_t, int32_t);", "int32_t(*)(int32_t, int32_t) pick(int32_t sel, char* s)"),
+            ("static const char* (*g(void))(void)", "const char*(*)(void) g(void)"),
+            ("void (*(*chain(int a, void (*q)(int)))(int8_t))(int)", "void(*(*)(int8_t))(int) chain(int a, void (*q)(int))"),
+            ("void (**h(int a, ...))(int)", "void(**)(int) h(int a, ...)"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(ct.parse_prototype(text), ct.parse_prototype(old))
+        right = ct.parse_prototype("int (*f(int x))(int)")
+        for wrong in ("char (*f(int x))(int)", "int (*f(int x))(char)", "int (*f(int x))(int, int)", "int (**f(int x))(int)",
+                      "int f(int x)", "int* f(int x)", "void* f(int x)"):
+            with self.subTest(wrong=wrong):
+                self.assertNotEqual(ct.parse_prototype(wrong).ret, right.ret)
+        self.assertNotEqual(ct.parse_prototype("int (*f(char x))(int)").params, right.params)
+
+    def test_a_pointer_an_array_and_what_c_cannot_return_are_no_function(self) -> None:
+        for text in ("int (*f)(int)", "int (*f[2])(int)", "int (*(int x))(int)", "int f(int)[3]", "int f(int)(int)",
+                     "int (*f(int x))(int) g", "int f", "int (*f(int x))[4]", "int (**f(int x))[4]"):
+            with self.subTest(text=text), self.assertRaises(ct.ParseError):
+                ct.parse_prototype(text)
+
     def test_no_parameters(self) -> None:
         for text in ("int main(void)", "int main()", "int main(void);"):
             with self.subTest(text=text):
