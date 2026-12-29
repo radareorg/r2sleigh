@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "harness": "f07c1dd05f0c13bf6385683e7aa210064a8b4c0849b0e3ca63a33269952fb3c1",
+ "harness": "eb7a21238e65c4ac2eab65305d8302a2ab25f009d0d70814b216d9cc9cb024df",
  "toolchain": {
   "gcc aarch64": "aarch64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
   "gcc x86-64": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
@@ -48,7 +48,8 @@
   "GRADER (rulings 2026-12-27, D881, D883, D886, D887): a function's code is every range its DWARF states; a doubted pointee is marked; a wrong locals.count is marked where r2s states the source's count unknown; a braced do-while(0) is no loop; a switch is graded where the debug build jumps through its table, and a case count beside compare switches is the tables' cases plus those of as many compare switches as r2s printed. Only the moves these harnesses make against 32bfe0bfb's harness are applied, on one r2s per comparison (32bfe0bfb for D881 and D883, f89892443 with D886's field left out for D886 and D887): 8 cells of globals.referenced +158 correct -154 silent -4 marked +24 missing, and 52 -O0 cells of control.*: loops +791 correct -3 marked -788 silent; switches -29 correct -61 marked -465 silent -1 missing; cases +5 correct -63 marked -498 silent -1 missing. One fact is newly silent by it: x86-64/O0/zstd ZSTD_CCtxParams_init_internal loops. D886's 15885 locals.count from silent to marked are the engine's and are not recorded. No regression is absorbed: of the 503 standing at 32bfe0bfb, 497 stand; D887 grades the other 6 correct (x86-64/O0/zstd control.loops, not recorded as correct); 97 more, all locals.count, are marked by D886's engine and stay out of this record",
   "GRADER (ruling 2026-12-27, D883 widened): `r2sleigh_unproven_u8*` is marked against a source pointer of any depth, no longer of depth one alone; an integer, a struct and an array stay silently wrong. No recorded fact can move: the spelling is in 0 of the 33588 answers 32bfe0bfb's r2s gives over the 192 cells, and the two harnesses grade those answers alike, fact by fact. Only the fingerprint is recorded",
   "ENGINE (ruling 2026-12-28, D884): a printed type states only what is declared, so 26702 facts recorded correct become marked: 7968 signature.param_type, 17905 struct.member, 824 locals.slot_type, 5 signature.return, in 341 cell-and-class entries. Only these moves are recorded. The 150 standing falls keep their size and the 10 standing silent facts still print red; no silent fact and no gain is recorded",
-  "GRADER (ruling 2026-12-28, D889): a record's members are read under its tag or its typedef's name, and each is compared as before. No recorded fact can move: a typedef names a record in 0 of the 33588 answers 5b27e9906's r2s gives over the 192 stripped cells, and the two harnesses grade those answers alike, fact by fact. Only the fingerprint is recorded"
+  "GRADER (ruling 2026-12-28, D889): a record's members are read under its tag or its typedef's name, and each is compared as before. No recorded fact can move: a typedef names a record in 0 of the 33588 answers 5b27e9906's r2s gives over the 192 stripped cells, and the two harnesses grade those answers alike, fact by fact. Only the fingerprint is recorded",
+  "GRADER (ruling 2026-12-29, D896, D897, D898): an array of records is one member of its full size, its count, element name and element members compared; the const a local's or an array member's pointer points at is compared; a function pointer result is read as C spells it. The two harnesses grade the same saved answers of 55e9536f4's r2s over the 192 stripped cells, and 12 facts move, all by D898: loops, switches and cases of sqlite's memdbDlSym and apndDlSym, whose source definitions had no control shape, enter the truth in x86-64/O0/sqlite and aarch64/O0/sqlite and are correct. Only these moves are recorded. No fact turns silent and no regression is absorbed"
  ],
  "cells": {
   "aarch64/O0/bzip2": {
@@ -13823,19 +13824,19 @@
      "missing": 67
     },
     "control.loops": {
-     "correct": 2844,
+     "correct": 2846,
      "marked": 0,
      "silently_wrong": 8,
      "missing": 0
     },
     "control.switches": {
-     "correct": 2743,
+     "correct": 2745,
      "marked": 0,
      "silently_wrong": 21,
      "missing": 0
     },
     "control.cases": {
-     "correct": 2728,
+     "correct": 2730,
      "marked": 0,
      "silently_wrong": 35,
      "missing": 0
@@ -13849,9 +13850,9 @@
     "locals.slot_type": 9155,
     "struct.member": 180539,
     "globals.referenced": 658,
-    "control.loops": 2852,
-    "control.switches": 2763,
-    "control.cases": 2763
+    "control.loops": 2854,
+    "control.switches": 2765,
+    "control.cases": 2765
    },
    "silent": [
     "000c1dc46b70",
@@ -69611,19 +69612,19 @@
      "missing": 84
     },
     "control.loops": {
-     "correct": 2842,
+     "correct": 2844,
      "marked": 0,
      "silently_wrong": 10,
      "missing": 0
     },
     "control.switches": {
-     "correct": 2768,
+     "correct": 2770,
      "marked": 0,
      "silently_wrong": 26,
      "missing": 0
     },
     "control.cases": {
-     "correct": 2735,
+     "correct": 2737,
      "marked": 0,
      "silently_wrong": 58,
      "missing": 0
@@ -69637,9 +69638,9 @@
     "locals.slot_type": 9155,
     "struct.member": 180671,
     "globals.referenced": 665,
-    "control.loops": 2852,
-    "control.switches": 2793,
-    "control.cases": 2793
+    "control.loops": 2854,
+    "control.switches": 2795,
+    "control.cases": 2795
    },
    "silent": [
     "000c1dc46b70",
@@ -111645,19 +111646,19 @@
    "missing": 2178
   },
   "control.loops": {
-   "correct": 17491,
+   "correct": 17495,
    "marked": 23,
    "silently_wrong": 109,
    "missing": 53
   },
   "control.switches": {
-   "correct": 16943,
+   "correct": 16947,
    "marked": 7,
    "silently_wrong": 118,
    "missing": 52
   },
   "control.cases": {
-   "correct": 16774,
+   "correct": 16778,
    "marked": 27,
    "silently_wrong": 266,
    "missing": 52

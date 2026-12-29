@@ -295,7 +295,7 @@ each such array whole, and `struct.member` compares it as one member (ROADMAP D8
 | the same offset, size, count and element name, and every member of the element right | correct |
 | another count, element name, offset or size, `struct T t` for `struct T t[1]`, or `t[6]` for `t[2][3]` | silently wrong |
 | the array right and a member of the element wrong | silently wrong |
-| the array right and a member of the element missing, a union or a bit-field in it | missing |
+| the array right, and in the element a missing member, a union, a bit-field or a type DWARF only declares | missing |
 
 The element is compared by name, as a pointer's target is, and then member by member, so a record under the right name
 with a wrong body does not pass. Arrays inside the element are compared the same way. Every other member, and
@@ -303,10 +303,10 @@ with a wrong body does not pass. Arrays inside the element are compared the same
 
 ### The `const` a pointer points at
 
-A parameter's type keeps the `const` of its pointee, and a local's and an array member's dropped it, so a right
-`const char*` was silently wrong and a `char*` that leaves the `const` out was correct. `truth.held` now keeps it at every
-level below the object itself, inside a pointed-at function's parameters too (ROADMAP D897, ruling 2026-12-29). A missing
-or invented `const`, or one at another level, is silently wrong. What stays as it was:
+A parameter's type keeps the `const` of its pointee, and a local's and an array member's dropped it, so a right `const
+char*` was silently wrong and a `char*` that leaves the `const` out was correct. `truth.held` now keeps it at every
+level below the object itself, inside a pointed-at function's parameters too (ROADMAP D897, ruling 2026-12-29). A
+missing or invented `const`, or one at another level, is silently wrong. What stays as it was:
 
 - the object's own `const` (`char *const p`, `const int a[4]`) is dropped from the truth;
 - `volatile` is dropped from the truth at every level, so a printed `volatile uint8_t*` local is silently wrong though
@@ -314,14 +314,36 @@ or invented `const`, or one at another level, is silently wrong. What stays as i
 
 ### A result that is a function pointer
 
-C spells such a function `int (*f(int x))(int)`. `c_types.parse_prototype` read only r2s's own `int(*)(int) f(int x)`, no
-C, so an engine that prints valid C lost every fact of the function. Both spellings are now read, as a declaration
-(`parse_prototype`) and as a definition (`source.functions`), and grade the same type (ROADMAP D898, ruling 2026-12-29).
-A variable (`int (*f)(int)`) is still no function. A result that is a pointer to an array, `int (*f(void))[4]`, is
-still refused: the ruling does not name it and no function of the corpus returns one.
+C spells such a function `int (*f(int x))(int)`. `c_types.parse_prototype` read only r2s's own `int(*)(int) f(int x)`,
+no C, so an engine that prints valid C lost every fact of the function. Both spellings are now read, as a declaration
+(`parse_prototype`) and as a definition (`source.functions`), and grade the same type (ROADMAP D898, ruling
+2026-12-29). A variable (`int (*f)(int)`) is still no function. A result that is a pointer to an array, `int
+(*f(void))[4]`, is still refused: the ruling does not name it and no function of the corpus returns one.
 
-`source.functions` reads the source by the same rule, so a source function of this form has a control shape at last, and
-its -O0 loops, switches and cases are graded where they were not in the truth before.
+`source.functions` reads the source by the same rule, so a source function of this form has a control shape at last,
+and its -O0 loops, switches and cases are graded where they were not in the truth before.
+
+### Two source loops at one start
+
+The ruling of 2026-12-29 counts two source loops as one where the binary confirms that they start at one instruction.
+The binary does not confirm it, so every source loop is still counted. The first body has two such loops. The second has
+two loops with different starts, and its outer loop never comes back to its own:
+
+```c
+while (1) { while (c()) a(); if (!d()) break; b(); }
+while (1) { goto t; do { a(); t:; } while (c()); if (!d()) break; b(); goto t; }
+```
+
+gcc 13.3 at -O0 gives both the same instructions, on x86-64 and on aarch64, so the code alone cannot tell them apart. The
+line table names a line and no loop. With each body as one macro its line and address rows are equal too. With the loops
+on lines of their own the rows differ, and only the source says which loop a line belongs to. A rule on both could
+perhaps confirm some shared starts; it is not built, because the ruling asks for the binary alone.
+
+- Two back edges to one block do not tell: a `goto`, or one loop's `continue`, makes a second one.
+- In aarch64/O0/md4c `render_url_escaped` (external) the source has `while(1)` on line 130 and a `while` on 131. No row
+  states line 130, and both back edges (0x4152f0, 0x4153f8) state 131.
+
+So md4c's count (2 in the source, 1 printed) stays silently wrong where the function renders.
 
 ### A local's origin
 

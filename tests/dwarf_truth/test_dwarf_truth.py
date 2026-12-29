@@ -128,6 +128,13 @@ class ShapeTest(unittest.TestCase):
         found = [(s.name, s.line, s.loops, s.switches) for s in source.functions(text)]
         self.assertEqual(found, [("f", 2, 1, 0), ("chain", 5, 2, 0), ("g", 7, 0, 1), ("old", 8, 1, 0)])
 
+    def test_two_loops_at_one_start_stay_two(self) -> None:
+        # One start, then two starts: gcc -O0 compiles both to the same instructions (doc/adr-dwarf-truth.md, D899).
+        for body in ("while (1) { while (c()) a(); if (!d()) break; b(); }",
+                     "while (1) { goto t; do { a(); t:; } while (c()); if (!d()) break; b(); goto t; }"):
+            with self.subTest(body=body):
+                self.assertEqual(source.shape_of(f"void f(void) {{ {body} }}", "f").loops, 2)
+
     def test_shape_of_reads_the_named_definition_in_rendered_c(self) -> None:
         code = "static int helper(void) { while (1) {} }\nint fcn_10(int a)\n{\n    switch (a) { case 0: break; }\n}\n"
         shape = source.shape_of(code, "fcn_10")
