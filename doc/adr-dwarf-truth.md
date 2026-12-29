@@ -163,6 +163,7 @@ A fact is marked only by r2s's doubt about that fact, never by a residual elsewh
 | a spurious `globals.referenced` | every statement that forms the address is a residual's |
 | `control.*` | a gap that ends control (`GapKind::ends_control`: an unresolved indirect branch, a transfer not followed) |
 | `locals.count` | `verdict.source_local_count_unknown` ("A local's origin"), and nothing else is marked by it |
+| `control.loops` | also `verdict.loop_count_incomplete` ("A cycle written with goto"), and nothing else is marked by it |
 
 `r2sleigh_unproven_u8*` is how r2s spells a pointer whose pointee no evidence proves (ROADMAP D883). It makes two
 claims: that the type is a pointer, which r2s asserts, and what it points at, which r2s doubts. Only the second is
@@ -430,6 +431,32 @@ does not show there is silently wrong.
 Measured 2026-12-27 on all 192 cells, the same r2s answers under both graders: 15,885 wrong counts move from silent to
 marked, 1,713 stay correct, and the 75 still silent are the functions r2s declares no local in. The field, the proof line
 and the origins agree in all 33,473 rendered functions. No `locals.slot_type` fact moves.
+
+### A cycle written with goto
+
+r2dec writes a loop statement for a cycle with one entry: some block of it dominates the others. A cycle entered at two
+or more blocks has no such block, and `goto` writes it ([structure ADR](adr-structure-dominator-tree.md) §4). The grader
+counts loop statements on both sides, so such a cycle is missing from the count (ruling 2026-12-29, ROADMAP D910).
+
+Invariant: `loop_count_incomplete` holds exactly where the graph r2dec prints has a cycle with more than one entry. The
+evidence is `r2ssa`'s `unstructured_cycle_blocks`: take away every edge to a block that dominates its source, and what
+is still cyclic is such a cycle, inside a natural loop or not. Cost: O(blocks + edges), one search. A `goto` is no
+evidence: a jump to a merge, or from an inner loop to an outer head, leaves every cycle printed as a loop. An edge
+`r2ssa` proved never taken is not in that graph, so the machine code can show an entry the C does not.
+
+`ProofClauses` holds the fact once. The proof line says `the loop count is incomplete because goto writes a cycle with
+more than one entry`, and `pddj` prints `verdict.loop_count_incomplete`. The grader marks `control.loops` by that field,
+only where the count is wrong; switches and cases never read it. A missing field is no doubt.
+
+Over the 192 debug and 192 stripped cells, against 6a0a6df6d, only `control.loops` moves:
+
+| Answers | Functions with the clause | At -O0 | Silent to marked | Correct in a function with the clause |
+|---|---|---|---|---|
+| debug | 502 | 24 | 12 (113 to 101 silent) | 0 |
+| stripped | 579 | 32 | 14 (107 to 93 silent) | 0 |
+
+The other 12 and 18 at -O0 are lz4 functions with no loop fact. `sqlite3VdbeExec` and `quickscan` print one loop more than
+the source, so the clause says that a cycle is left out of the count and not that the count is too low.
 
 ### Switches
 

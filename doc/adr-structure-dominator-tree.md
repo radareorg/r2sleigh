@@ -122,7 +122,9 @@ Every arm ends every path in a transfer. An indirect branch with declared
 successors is a `switch` on its own target value (a `SwitchCertificate` with
 `cases = {(addr, addr)}`); with none, or an unrenderable target, it is a gap.
 An irreducible cycle needs nothing special: its closing edges are `goto`s,
-and it has a complete obligation inventory, only no loop certificate.
+and it has a complete obligation inventory, only no loop certificate. The
+verdict states the loop count incomplete there, from `unstructured_cycle_blocks`
+(D910, [DWARF truth](adr-dwarf-truth.md), "A cycle written with goto").
 
 **Table holes.** A compiler fills the rows of a jump table that no case names with the default's address, and the
 bounds check in front of the dispatch sends every value past the rows there too. `SwitchCertificate` states that block as

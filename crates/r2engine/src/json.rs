@@ -79,6 +79,9 @@ pub struct VerdictJson {
     /// Whether some local in `variables` is not one the source declares, so their number is not
     /// the source's (D886).
     source_local_count_unknown: bool,
+    /// Whether `goto` writes a cycle with more than one entry, so the code holds more loops than
+    /// its loop statements (D910).
+    loop_count_incomplete: bool,
 }
 
 /// `r2dec::UnprovenTypes`: the result, the parameters by index, the locals and members by count.
@@ -179,6 +182,7 @@ impl VerdictJson {
                     value: unsolved.value.clone(),
                 }),
             source_local_count_unknown: clauses.source_local_count_unknown(),
+            loop_count_incomplete: clauses.loop_count_incomplete(),
         }
     }
 }

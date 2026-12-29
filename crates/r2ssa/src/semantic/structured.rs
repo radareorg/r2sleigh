@@ -150,28 +150,26 @@ pub(crate) fn member_run_slices(
     (members.len() > 1).then_some(members)
 }
 
-/// The blocks on a cycle no structured loop covers: a strongly connected component of several
-/// blocks, or a block that is its own successor. O(B + E), where a walk per block cost O(B · (B + E)).
+/// The blocks on a cycle with more than one entry, inside a natural loop or not: the cyclic components
+/// left once every back edge is taken away. The graph holds reached blocks alone. O(B + E).
 pub(crate) fn collect_unstructured_cycle_blocks(
     graph: &SsaGraph,
-    loops: &BTreeMap<LoopId, StructuredLoopFact>,
+    dom: &crate::domtree::DomTree,
 ) -> BTreeSet<u64> {
-    let covered = loops
-        .values()
-        .flat_map(|loop_fact| loop_fact.body.iter().copied())
-        .collect::<BTreeSet<_>>();
     use crate::dense::{Condensation, Csr, DenseId};
     let count = graph.blocks.len();
     let edges = (graph.blocks.iter()).flat_map(|block| {
         let successors = block.successors.iter().copied();
         successors
-            .filter(|successor| successor.index() < count)
+            .filter(|successor| {
+                let to = graph.blocks.get(successor.index());
+                to.is_some_and(|to| !dom.is_back_edge(block.addr, to.addr))
+            })
             .map(move |successor| (block.id, successor))
     });
     let condensation = Condensation::of(&Csr::from_pairs(count, edges), []);
     (graph.blocks.iter())
         .filter(|block| condensation.is_cyclic(condensation.component(block.id)))
-        .filter(|block| !covered.contains(&block.addr))
         .map(|block| block.addr)
         .collect()
 }
@@ -442,33 +440,64 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_block_is_on_a_cycle_through_a_component_or_its_own_edge() {
+    /// The blocks the collector names in `blocks`, whose entry is the first.
+    fn unstructured(blocks: &[R2ILBlock]) -> BTreeSet<u64> {
         let mut arch = ArchSpec::new("cycles");
         arch.add_register(RegisterDef::new("cond", 32, 1));
         arch.add_register(RegisterDef::new("pc", 0x80, 8));
-        let blocks = [
-            block(0x1000, cbranch(0x100c)),
-            block(
-                0x1004,
-                R2ILOp::Branch {
-                    target: Varnode::constant(0x1008, 8),
-                },
-            ),
-            block(0x1008, cbranch(0x1004)),
-            block(0x100c, cbranch(0x100c)),
-            block(
-                0x1010,
-                R2ILOp::Return {
-                    target: Varnode::new(SpaceId::Register, 0x80, 8),
-                },
-            ),
-        ];
-        let function = SSAFunction::from_blocks_raw(&blocks, Some(&crate::Arch::from(arch)))
+        let function = SSAFunction::from_blocks_raw(blocks, Some(&crate::Arch::from(arch)))
             .expect("fixture SSA");
         let graph = SsaGraph::from_function_with_storage(&function);
-        let cycles = collect_unstructured_cycle_blocks(&graph, &BTreeMap::new());
-        assert_eq!(cycles, BTreeSet::from([0x1004, 0x1008, 0x100c]));
+        collect_unstructured_cycle_blocks(&graph, function.domtree())
+    }
+
+    fn branch(target: u64) -> R2ILOp {
+        R2ILOp::Branch {
+            target: Varnode::constant(target, 8),
+        }
+    }
+
+    fn ret() -> R2ILOp {
+        R2ILOp::Return {
+            target: Varnode::new(SpaceId::Register, 0x80, 8),
+        }
+    }
+
+    #[test]
+    fn a_cycle_with_one_entry_is_a_loop_and_not_unstructured() {
+        // 0x1004 and 0x1008 are a loop headed by 0x1004; 0x100c branches to itself.
+        let loops = [
+            block(0x1000, cbranch(0x100c)),
+            block(0x1004, branch(0x1008)),
+            block(0x1008, cbranch(0x1004)),
+            block(0x100c, cbranch(0x100c)),
+            block(0x1010, ret()),
+        ];
+        assert_eq!(unstructured(&loops), BTreeSet::new());
+    }
+
+    #[test]
+    fn a_cycle_with_two_entries_is_unstructured_inside_a_loop_too() {
+        // 0x1004 heads a loop to 0x1010 and enters the cycle of 0x1008 and 0x100c at both blocks.
+        let nested = [
+            block(0x1000, branch(0x1004)),
+            block(0x1004, cbranch(0x100c)),
+            block(0x1008, branch(0x100c)),
+            block(0x100c, cbranch(0x1008)),
+            block(0x1010, cbranch(0x1004)),
+            block(0x1014, ret()),
+        ];
+        assert_eq!(unstructured(&nested), BTreeSet::from([0x1008, 0x100c]));
+    }
+
+    #[test]
+    fn a_cycle_the_entry_does_not_reach_is_not_unstructured() {
+        let unreached = [
+            block(0x1000, ret()),
+            block(0x1004, branch(0x1008)),
+            block(0x1008, branch(0x1004)),
+        ];
+        assert_eq!(unstructured(&unreached), BTreeSet::new());
     }
 
     /// `struct pair { int a, b; } local` at entry SP - 16, written by one 8-byte constant store:

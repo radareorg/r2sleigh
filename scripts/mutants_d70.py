@@ -857,7 +857,20 @@ MUTANTS += [
     m("local-count-always-marked", F, "                          doubts.local_count)", "                          True)", (DWARF_TRUTH,)),
     m("local-count-marked-by-control", F, "                          doubts.local_count)", "                          doubts.control)", (DWARF_TRUTH,)),
     m("local-count-doubt-marks-slot-types", F, 'judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), False,', 'judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), doubts.local_count,', (DWARF_TRUTH,)),
-    m("local-count-doubt-marks-loops", F, "shape.loops if shape else None,\n                                  doubts.control)", "shape.loops if shape else None,\n                                  doubts.control or doubts.local_count)", (DWARF_TRUTH,)),
+    m("local-count-doubt-marks-loops", F, "doubts.control or doubts.loop_count)", "doubts.control or doubts.loop_count or doubts.local_count)", (DWARF_TRUTH,)),
+]
+
+# D910: only the output's own doubt marks the loop count, and it marks nothing else.
+MUTANTS += [
+    m("loop-count-doubt-assumed", F, 'verdict.get("loop_count_incomplete") is True', 'True', (DWARF_TRUTH,)),
+    m("loop-count-doubt-unread", F, 'verdict.get("loop_count_incomplete") is True', 'False', (DWARF_TRUTH,)),
+    m("loop-count-doubt-absent-is-doubt", F, 'verdict.get("loop_count_incomplete") is True', 'verdict.get("loop_count_incomplete") is not False', (DWARF_TRUTH,)),
+    m("loop-count-doubt-any-truth", F, 'verdict.get("loop_count_incomplete") is True', 'bool(verdict.get("loop_count_incomplete"))', (DWARF_TRUTH,)),
+    m("loop-count-never-marked-by-its-doubt", F, "doubts.control or doubts.loop_count)", "doubts.control)", (DWARF_TRUTH,)),
+    m("loop-count-control-doubt-lost", F, "doubts.control or doubts.loop_count)", "doubts.loop_count)", (DWARF_TRUTH,)),
+    m("loop-count-always-marked", F, "doubts.control or doubts.loop_count)", "True)", (DWARF_TRUTH,)),
+    m("loop-count-doubt-marks-switches", F, "yield from switch_facts(key, name, fn.shape, fn.tables, shape, doubts.control)", "yield from switch_facts(key, name, fn.shape, fn.tables, shape, doubts.control or doubts.loop_count)", (DWARF_TRUTH,)),
+    m("loop-count-doubt-marks-locals", F, "                          doubts.local_count)", "                          doubts.local_count or doubts.loop_count)", (DWARF_TRUTH,)),
 ]
 
 # D887: a braced `do { } while (0)` is no loop, and a switch is graded where the binary jumps through its table.

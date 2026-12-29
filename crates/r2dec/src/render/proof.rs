@@ -219,16 +219,26 @@ fn counted(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
-/// What the text leaves open, as one statement: its residuals, the types no applied declaration
-/// states and the unknown local count. A declaration r2s did not apply may exist (D884, D886).
-fn marked(residuals: usize, types: &UnprovenTypes, local_count_unknown: bool) -> String {
+/// What the text leaves open, as one statement: residuals, types no applied declaration states (one
+/// may exist unapplied, D884), the unknown local count (D886), the incomplete loop count (D910).
+fn marked(
+    residuals: usize,
+    types: &UnprovenTypes,
+    local_count_unknown: bool,
+    loop_count_incomplete: bool,
+) -> String {
     let constructs = (residuals > 0).then(|| {
         let verb = if residuals == 1 { "is" } else { "are" };
         format!("{} {verb} marked below", counted(residuals, "construct"))
     });
     let types = (types.spelled()).map(|types| format!("no applied declaration states the {types}"));
     let count = local_count_unknown.then(|| "the source local count is unknown".to_owned());
-    let mut open: Vec<_> = [constructs, types, count].into_iter().flatten().collect();
+    let loops = loop_count_incomplete.then(|| {
+        "the loop count is incomplete because goto writes a cycle with more than one entry"
+            .to_owned()
+    });
+    let open = [constructs, types, count, loops];
+    let mut open: Vec<_> = open.into_iter().flatten().collect();
     match open.pop() {
         None => "no individual construct is marked".to_owned(),
         Some(only) if open.is_empty() => only,
@@ -256,6 +266,7 @@ pub(crate) fn note_unproven_constructs(
             clauses.marked,
             &clauses.unproven_types,
             clauses.source_local_count_unknown,
+            clauses.loop_count_incomplete,
         )
     };
     let mut detail = match ledger.map(|ledger| (ledger, ledger.close())) {
@@ -857,6 +868,8 @@ pub struct ProofClauses {
     unsolved_ranges: Option<UnsolvedRanges>,
     /// `report::source_local_count_unknown` of the body (D886).
     source_local_count_unknown: bool,
+    /// `goto` writes a cycle with more than one entry, so the loops printed are not all (D910).
+    loop_count_incomplete: bool,
 }
 
 /// Where the value-range solve stopped (`r2ssa::RangeRefusal`), by address and SSA name.
@@ -917,13 +930,15 @@ impl UnsolvedRanges {
 }
 
 impl ProofClauses {
-    /// The verdict of `func`, whose body and declarations are final, with the reads left unassigned.
+    /// The verdict of `func`, whose body and declarations are final, with the reads left unassigned
+    /// and whether r2ssa finds a cycle with more than one entry in it.
     pub(crate) fn of(
         func: &CFunction,
         unassigned: &[UnassignedRead],
         arity: Arity,
         result: ResultVerdict,
         unsolved_ranges: Option<UnsolvedRanges>,
+        unstructured_cycle: bool,
     ) -> Self {
         let refused_object_types = (func.extern_objects.iter())
             .filter(|object| object.type_fact.is_none() && object.type_refusal.is_some())
@@ -949,6 +964,7 @@ impl ProofClauses {
             unassigned: by_cause,
             unsolved_ranges,
             source_local_count_unknown: crate::report::source_local_count_unknown(func),
+            loop_count_incomplete: unstructured_cycle,
         }
     }
 
@@ -978,6 +994,11 @@ impl ProofClauses {
     /// Whether the source's local count is unknown, as the declarations' origins state (D886).
     pub const fn source_local_count_unknown(&self) -> bool {
         self.source_local_count_unknown
+    }
+
+    /// Whether some cycle is written with `goto`, which counts as no loop (D910).
+    pub const fn loop_count_incomplete(&self) -> bool {
+        self.loop_count_incomplete
     }
 
     /// The data objects whose type was refused, by name, in declaration order.
@@ -1032,19 +1053,30 @@ mod tests {
     #[test]
     fn the_lead_clause_names_what_is_unproven() {
         let none = UnprovenTypes::default();
-        assert_eq!(marked(0, &none, false), "no individual construct is marked");
-        assert_eq!(marked(2, &none, false), "2 constructs are marked below");
+        assert_eq!(
+            marked(0, &none, false, false),
+            "no individual construct is marked"
+        );
+        assert_eq!(
+            marked(2, &none, false, false),
+            "2 constructs are marked below"
+        );
         let count = "the source local count is unknown";
-        assert_eq!(marked(0, &none, true), count);
+        assert_eq!(marked(0, &none, true, false), count);
         let both = format!("1 construct is marked below, and {count}");
-        assert_eq!(marked(1, &none, true), both);
+        assert_eq!(marked(1, &none, true, false), both);
+        let loops =
+            "the loop count is incomplete because goto writes a cycle with more than one entry";
+        assert_eq!(marked(0, &none, false, true), loops);
+        let both = format!("{count}, and {loops}");
+        assert_eq!(marked(0, &none, true, true), both);
         let types = |result, parameters, locals, members| UnprovenTypes {
             result,
             parameters,
             locals,
             members,
         };
-        let stated = |types: UnprovenTypes| marked(0, &types, false);
+        let stated = |types: UnprovenTypes| marked(0, &types, false, false);
         let cases = [
             (types(true, vec![], 0, 0), "type of the result"),
             (types(false, vec![1], 0, 0), "type of parameter 1"),
@@ -1063,7 +1095,7 @@ mod tests {
             );
         }
         assert_eq!(
-            marked(2, &types(true, vec![0, 2], 1, 3), true),
+            marked(2, &types(true, vec![0, 2], 1, 3), true, false),
             "2 constructs are marked below, no applied declaration states the types of 3 members, \
              the result, parameters 0 2 and 1 local, and the source local count is unknown"
         );
@@ -1252,7 +1284,7 @@ mod tests {
             floor: Some((2, vec![r2source::SourceFloorCause::UnresolvedTransfer])),
             unclassed: None,
         };
-        let clauses = ProofClauses::of(&func, &reads, arity, void_result(), None);
+        let clauses = ProofClauses::of(&func, &reads, arity, void_result(), None, false);
         assert_eq!(clauses.marked(), 1);
         let groups = (clauses.unassigned().iter()).map(|(cause, reads)| (*cause, reads.len()));
         let groups = groups.collect::<Vec<_>>();
@@ -1383,7 +1415,7 @@ mod tests {
         let line = |result| {
             let mut func = CFunction::new("f", crate::ast::CType::uint(32));
             func.body.push(CStmt::Break);
-            let clauses = ProofClauses::of(&func, &[], no_parameters(), void_result(), None);
+            let clauses = ProofClauses::of(&func, &[], no_parameters(), void_result(), None, false);
             let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
             let ledger = ledger(result);
             note_unproven_constructs(&mut func, Some(&ledger), 0, 0, 0, parameters, 0);
@@ -1409,7 +1441,7 @@ mod tests {
             unclassed: Some(0),
             ..no_parameters()
         };
-        let clauses = ProofClauses::of(&func, &[], arity, void_result(), None);
+        let clauses = ProofClauses::of(&func, &[], arity, void_result(), None, false);
         let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
         note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, 0);
         let mut codegen =
@@ -1460,7 +1492,7 @@ mod tests {
             let mut func = func.clone();
             let verdict = void_result();
             let some = Some(unsolved.clone());
-            let clauses = ProofClauses::of(&func, &[], no_parameters(), verdict, some);
+            let clauses = ProofClauses::of(&func, &[], no_parameters(), verdict, some, false);
             assert_eq!(clauses.unsolved_ranges(), Some(&unsolved));
             assert!(
                 !clauses.source_local_count_unknown(),
@@ -1477,7 +1509,7 @@ mod tests {
     #[test]
     fn the_verdict_states_whether_the_local_count_is_known() {
         let unknown = |func: &crate::ast::CFunction| {
-            ProofClauses::of(func, &[], no_parameters(), void_result(), None)
+            ProofClauses::of(func, &[], no_parameters(), void_result(), None, false)
                 .source_local_count_unknown()
         };
         let mut func = crate::ast::CFunction::new("f", crate::ast::CType::Void);
@@ -1491,6 +1523,23 @@ mod tests {
             init: None,
         });
         assert!(unknown(&func));
+    }
+
+    /// The verdict states the loop count incomplete where a cycle has more than one entry, and only
+    /// there; the line says it once, after the other clauses (D910).
+    #[test]
+    fn the_verdict_states_whether_the_loop_count_is_complete() {
+        for cycle in [false, true] {
+            let mut func = CFunction::new("f", crate::ast::CType::Void);
+            func.body.push(CStmt::Break);
+            let clauses = ProofClauses::of(&func, &[], no_parameters(), void_result(), None, cycle);
+            assert_eq!(clauses.loop_count_incomplete(), cycle);
+            let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
+            note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, 0);
+            let proof = func.proof.expect("a proof line");
+            let stated = proof.matches("the loop count is incomplete").count();
+            assert_eq!(stated, usize::from(cycle), "{proof}");
+        }
     }
 
     /// Each premise in its own clause: a check's own among the compiler-inserted columns, header

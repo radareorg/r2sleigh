@@ -1765,7 +1765,7 @@ pub struct StructuredDataflowFacts {
     /// Loop-carried values whose motion round the latch is known exactly,
     /// keyed by the header merge that carries them.
     pub inductions: crate::dense::IdMap<ValueId, InductionFact>,
-    /// Cyclic CFG blocks not represented by a structured loop fact.
+    /// Blocks on a cycle with more than one entry, inside a loop fact's body or not; `goto` writes it.
     pub unstructured_cycle_blocks: BTreeSet<u64>,
     pub memory_accesses:
         crate::dense::Metered<BTreeMap<StructuredAccessId, StructuredMemoryAccessFact>>,

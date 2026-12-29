@@ -356,10 +356,6 @@ const STANDING_BLOCK_KEYS: &[(&str, usize)] = &[
     ("r2ssa::semantic::reaching::ReachingStorage::entries", 1),
     ("r2ssa::semantic::reaching::ReachingStorage::scanned", 1),
     ("r2ssa::semantic::shared::loop_carrier_peer_candidates", 1),
-    (
-        "r2ssa::semantic::structured::collect_unstructured_cycle_blocks",
-        1,
-    ),
     ("r2ssa::semantic::trips::TripCounter::<'a>::defined_in", 1),
     ("r2ssa::slot_promotion::index_accesses", 1),
     ("r2ssa::slot_promotion::live_in", 2),

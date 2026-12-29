@@ -2225,6 +2225,7 @@ mod tests {
             "refused_types": ["__dso_handle", "__TMC_END__"],
             "unassigned": [{"cause": "never-assigned", "name": "RAX_2", "owed": "call-gap"}],
             "source_local_count_unknown": true,
+            "loop_count_incomplete": false,
         });
         assert_eq!(document["verdict"], verdict, "{document}");
         let said = said("j", Err(Refusal::Said("no".into())), Vec::new());

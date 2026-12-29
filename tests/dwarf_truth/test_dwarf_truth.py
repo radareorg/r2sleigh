@@ -537,6 +537,32 @@ class MarkedTest(unittest.TestCase):
             self.assertFalse(graded.doubts_of({"verdict": verdict}).local_count)
         self.assertFalse(graded.doubts_of({"residuals": [{"cause": "source_local_count_unknown"}]}).local_count)
 
+    def test_the_loop_count_doubt_marks_a_wrong_loop_count_and_nothing_else(self) -> None:
+        # Ruling 2026-12-29 (D910): one source loop, one table switch of one case and one local; r2s prints two of each.
+        site = source.Switch("f.c", 3, 1)
+        fn = function(locals=[truths.Local("n", INT, None, -16)],
+                      shape=source.Shape("f", "f.c", 1, 1, 1, 1, (site,)), tables=(site,))
+
+        def every(doubts: graded.Doubts, loops: int) -> dict[str, str]:
+            answer = said(doubts, locals=[("t1", "uint64_t", "carrier"), ("t2", "uint64_t", "carrier")],
+                          shape=source.Shape("f", "", 1, loops, 2, 2))
+            return {f.ident: f.verdict for f in graded.facts(fn, answer, NoStructs(), [], [], True, {})}
+
+        doubt = graded.doubts_of({"verdict": {"loop_count_incomplete": True}})
+        self.assertEqual(doubt, graded.Doubts(loop_count=True))
+        stated, silent = every(doubt, 2), every(graded.Doubts(), 2)
+        for wrong in ("control.loops: f loops", "control.switches: f switches", "control.cases: f cases"):
+            self.assertEqual(silent[wrong], "silently_wrong")
+        self.assertEqual({k: v for k, v in stated.items() if silent[k] != v}, {"control.loops: f loops": "marked"})
+        # A count that is right stays correct beside the doubt, as a local count does.
+        self.assertEqual(every(doubt, 1)["control.loops: f loops"], "correct")
+        self.assertEqual(every(graded.Doubts(control=True), 2)["control.loops: f loops"], "marked")
+
+    def test_only_a_stated_doubt_marks_the_loop_count(self) -> None:
+        for verdict in (None, {}, {"loop_count_incomplete": False}, {"loop_count_incomplete": "true"}):
+            self.assertFalse(graded.doubts_of({"verdict": verdict}).loop_count)
+        self.assertFalse(graded.doubts_of({"residuals": [{"cause": "loop_count_incomplete"}]}).loop_count)
+
     def test_a_type_marker_marks_its_own_type(self) -> None:
         answer = said(proto=c_types.parse_prototype("r2sleigh_result_u32 f(r2sleigh_word_u32 a)"))
         self.assertEqual(verdicts(function(), answer)["signature.param_type: f parameter 0"], "marked")

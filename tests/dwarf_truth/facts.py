@@ -90,12 +90,13 @@ RESULT_GAPS = {"UnprovenReturn"}
 
 @dataclass(frozen=True)
 class Doubts:
-    """What the record says r2s does not trust: its result, its parameter list, its control shape, and that its
-    locals are as many as the source's."""
+    """What the record says r2s does not trust: its result, its parameter list, its control shape, that its
+    locals are as many as the source's, and that its loop statements are all its loops."""
     result: bool = False
     arity: bool = False
     control: bool = False
     local_count: bool = False
+    loop_count: bool = False
 
 
 def doubts_of(record: dict) -> Doubts:
@@ -106,7 +107,8 @@ def doubts_of(record: dict) -> Doubts:
     return Doubts(result=bool(causes & RESULT_CAUSES or gaps & RESULT_GAPS),
                   arity=bool((causes | unassigned) & ARITY_CAUSES),
                   control=bool(gaps & CONTROL_GAPS),
-                  local_count=verdict.get("source_local_count_unknown") is True)
+                  local_count=verdict.get("source_local_count_unknown") is True,
+                  loop_count=verdict.get("loop_count_incomplete") is True)
 
 
 @dataclass
@@ -499,6 +501,6 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
         for key in source.SHAPE:
             if key == "loops":
                 yield judge_count(f"control.{key}", f"{name} {key}", fn.shape.loops, shape.loops if shape else None,
-                                  doubts.control)
+                                  doubts.control or doubts.loop_count)
             else:
                 yield from switch_facts(key, name, fn.shape, fn.tables, shape, doubts.control)

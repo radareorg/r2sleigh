@@ -192,7 +192,15 @@ fn verdict(
     };
     let unassigned = unassigned.as_deref().unwrap_or_default();
     let unsolved = proof::UnsolvedRanges::of(input.artifact());
-    proof::ProofClauses::of(c, unassigned, arity, result_verdict(input), unsolved)
+    let cycles = &input.artifact().structured().unstructured_cycle_blocks;
+    proof::ProofClauses::of(
+        c,
+        unassigned,
+        arity,
+        result_verdict(input),
+        unsolved,
+        !cycles.is_empty(),
+    )
 }
 
 /// The result's verdict as the function's interface and return fact state it.

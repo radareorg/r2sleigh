@@ -421,7 +421,7 @@ impl PreparedFunctionFacts {
         );
         phase!("loops", loops.len());
         let structured = StructuredDataflowFacts::new(StructuredParts {
-            unstructured_cycle_blocks: collect_unstructured_cycle_blocks(graph, &loops),
+            unstructured_cycle_blocks: collect_unstructured_cycle_blocks(graph, function.domtree()),
             inductions,
             loops,
             memory_accesses,

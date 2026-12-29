@@ -186,6 +186,10 @@ fn check_origins(label: &str, answer: &Value, code: &str) {
     if answer["refused"].is_null() {
         let verdict = &answer["verdict"]["source_local_count_unknown"];
         assert_eq!(verdict.as_bool(), Some(unknown), "{label}");
+        // The loop count's doubt is one fact in the verdict and in the code (D910).
+        let verdict = &answer["verdict"]["loop_count_incomplete"];
+        let stated = code.contains("the loop count is incomplete");
+        assert_eq!(verdict.as_bool(), Some(stated), "{label}");
     }
 }
 

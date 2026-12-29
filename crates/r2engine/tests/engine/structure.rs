@@ -479,6 +479,61 @@ fn a_merge_entered_late_by_an_irreducible_edge_reads_as_a_variable_when_every_co
     }
 }
 
+/// `xor eax, eax; top: test edi, edi; je y; x: add eax, 1; y: add eax, 2; cmp eax, edx; jl x; add eax, 3;
+/// cmp eax, ecx; jl top; ret`: the loop at `top` enters the cycle x, y at both blocks.
+const IRREDUCIBLE_IN_A_LOOP: &[u8] = &[
+    0x31, 0xc0, 0x85, 0xff, 0x74, 0x03, 0x83, 0xc0, 0x01, 0x83, 0xc0, 0x02, 0x39, 0xd0, 0x7c, 0xf6,
+    0x83, 0xc0, 0x03, 0x39, 0xc8, 0x7c, 0xeb, 0xc3,
+];
+
+/// `xor eax, eax; outer: add eax, 3; inner: add eax, 1; cmp eax, esi; je outer; cmp eax, edx; jl inner;
+/// cmp eax, ecx; jl outer; ret`: two loops of one entry each, and an edge from the inner to `outer`.
+const LEAVES_TO_THE_OUTER_HEAD: &[u8] = &[
+    0x31, 0xc0, 0x83, 0xc0, 0x03, 0x83, 0xc0, 0x01, 0x39, 0xf0, 0x74, 0xf6, 0x39, 0xd0, 0x7c, 0xf5,
+    0x39, 0xc8, 0x7c, 0xee, 0xc3,
+];
+
+/// What `code` prints, and its verdict's `loop_count_incomplete`.
+fn loop_count_of(code: &'static [u8]) -> (String, serde_json::Value) {
+    let size = code.len() as u64;
+    let mut program = OpenProgram::of(Literal::of_code(code, &[("f", BASE, size)]));
+    let output = program.rendered(BASE).expect("it renders").response.output;
+    let verdict = serde_json::to_value(output.verdict()).expect("JSON");
+    (output.into_text(), verdict["loop_count_incomplete"].clone())
+}
+
+const INCOMPLETE: &str =
+    "the loop count is incomplete because goto writes a cycle with more than one entry;";
+
+#[test]
+fn a_cycle_with_two_entries_states_the_loop_count_incomplete() {
+    for (code, loops) in [
+        (IRREDUCIBLE, 0),
+        (IRREDUCIBLE_GAPPED, 0),
+        (IRREDUCIBLE_IN_A_LOOP, 1),
+    ] {
+        let (c, stated) = loop_count_of(code);
+        assert_eq!(stated, serde_json::json!(true), "{c}");
+        assert_eq!(c.matches(INCOMPLETE).count(), 1, "{c}");
+        assert!(c.contains("goto L"), "{c}");
+        let written = c.matches("for (").count() + c.matches("while (").count();
+        assert_eq!(written, loops, "{c}");
+    }
+}
+
+#[test]
+fn a_goto_among_loops_of_one_entry_leaves_the_loop_count_complete() {
+    let (c, stated) = loop_count_of(LEAVES_TO_THE_OUTER_HEAD);
+    assert!(c.contains("goto L"), "{c}");
+    assert_eq!(
+        c.matches("for (").count() + c.matches("while (").count(),
+        2,
+        "{c}"
+    );
+    assert_eq!(stated, serde_json::json!(false), "{c}");
+    assert!(!c.contains("loop count"), "{c}");
+}
+
 /// `sub rsp, 0x18; xor eax, eax; test edi, edi; je y; x: lea rax, [rsp + 8]; test esi, esi; jne y; add rsp,
 /// 0x18; ret; y: add eax, 1; test edx, edx; jne x; add rsp, 0x18; ret`: the late edge carries a frame address.
 const IRREDUCIBLE_GAPPED: &[u8] = &[
