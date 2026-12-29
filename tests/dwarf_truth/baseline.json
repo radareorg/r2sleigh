@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "harness": "515e8a45080b971ed761d397ae2294f65e2be6de78c0536ef940741c3cf57d78",
+ "harness": "e46a43eced1bf6c2fa1a37bc21db976b22e0b88329f5cb8e1929917c9c3f3536",
  "toolchain": {
   "gcc aarch64": "aarch64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
   "gcc x86-64": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
@@ -52,7 +52,8 @@
   "GRADER (ruling 2026-12-29, D896, D897, D898): an array of records is one member of its full size, its count, element name and element members compared; the const a local's or an array member's pointer points at is compared; a function pointer result is read as C spells it. The two harnesses grade the same saved answers of 55e9536f4's r2s over the 192 stripped cells, and 12 facts move, all by D898: loops, switches and cases of sqlite's memdbDlSym and apndDlSym, whose source definitions had no control shape, enter the truth in x86-64/O0/sqlite and aarch64/O0/sqlite and are correct. Only these moves are recorded. No fact turns silent and no regression is absorbed",
   "GRADER (D896, a correction): a member stated only in part inside an element of an array of records makes the array missing, where the grader called it correct. The two harnesses grade the same saved answers of three r2s builds (55e9536f4's and two later ones) over the 192 debug and 192 stripped cells, and 0 facts move. Only the fingerprint is recorded",
   "GRADER (ruling 2026-12-29, D903): a scalar array r2s states by single elements is no array: right elements that fill it are silently wrong, and right elements that leave a part out are missing, where both were correct. The two harnesses grade the same saved answers of three r2s builds (55e9536f4's and two later ones) over the 192 debug and 192 stripped cells, and 0 facts move. Only the fingerprint is recorded",
-  "GRADER (ruling 2026-12-29, D904): a member r2s's C states in bytes the source pads is silently wrong, where nothing read it: a claim of r2s's on a plain record, and a wrong array in an element of an array of records. Its own _pad members state none, and a recovered tag's member in padding stays judged by its pointer's type. The two harnesses grade the same saved answers of three r2s builds (55e9536f4's and two later ones) over the 192 debug and 192 stripped cells, and 0 facts move. Only the fingerprint is recorded"
+  "GRADER (ruling 2026-12-29, D904): a member r2s's C states in bytes the source pads is silently wrong, where nothing read it: a claim of r2s's on a plain record, and a wrong array in an element of an array of records. Its own _pad members state none, and a recovered tag's member in padding stays judged by its pointer's type. The two harnesses grade the same saved answers of three r2s builds (55e9536f4's and two later ones) over the 192 debug and 192 stripped cells, and 0 facts move. Only the fingerprint is recorded",
+  "GRADER (ruling 2026-12-29, D905): a member whose bytes r2s's C gives the source's name for another member of the same type (two members swapped) is silently wrong, where no name was read. A name the source does not state is no swap, and a recovered tag's names state offsets. The two harnesses grade the same saved answers of three r2s builds (55e9536f4's and two later ones) over the 192 debug and 192 stripped cells, and 0 facts move. Only the fingerprint is recorded"
  ],
  "cells": {
   "aarch64/O0/bzip2": {

@@ -476,8 +476,8 @@ def said(doubts: graded.Doubts = graded.Doubts(), **extra) -> graded.Said:
 
 def defines(code: str) -> graded.Said:
     """What r2s said where its C defines the records of ``code``."""
-    structs, arrays = graded.records(code)
-    return said(structs=structs, arrays=arrays)
+    structs, arrays, members = graded.records(code)
+    return said(structs=structs, arrays=arrays, members=members)
 
 
 class NoStructs:
@@ -791,6 +791,8 @@ class MemberFormTest(unittest.TestCase):
                   "struct B { int n; unsigned b : 3; long z; };\nint b(struct B *p) { return p->n; }\n"
                   "struct F { long n; int k; char tail[]; };\nint f(struct F *p) { return p->k; }\n"
                   "union V { long l; char s[3]; };\nstruct U { char c; union V v; };\nint u(struct U *p) { return p->c; }\n"
+                  "struct L { long a; long long b; };\nint l(struct L *p) { return p->a; }\n"
+                  "struct R { int f_4; int f_0; };\nint r(struct R *p) { return p->f_4; }\n"
                   "struct P { struct K k[2]; };\nint k(struct K *p) { return p->n; }\nint c(struct P *p) { return p->k[1].n; }\n")
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "s.c").write_text(source)
@@ -843,6 +845,45 @@ class MemberFormTest(unittest.TestCase):
                                ("t", "struct T t[2];", "struct T t0;\n    uint8_t _pad_t[8];")):
             with self.subTest(new=new):
                 self.assertEqual(self.moved((old, new)), ({name: "silently_wrong"}, "silently_wrong"))
+
+    def test_two_members_swapped_are_wrong(self) -> None:
+        for names, *edits in (
+                (("z", "w"), ("int64_t z;\n    int64_t w;", "int64_t w;\n    int64_t z;")),
+                (("n", "e"), ("int32_t n;", "int32_t e;"), ("int64_t w;\n    int32_t e;", "int64_t w;\n    int32_t n;")),
+                (("i.u", "i.v"), ("int32_t u;\n    int32_t v;", "int32_t v;\n    int32_t u;"))):
+            with self.subTest(names=names):
+                self.assertEqual(self.moved(*edits), (dict.fromkeys(names, "silently_wrong"), "silently_wrong"))
+        # One name moved and the other lost: the bytes that carry the moved name are wrong, the unknown name is not.
+        self.assertEqual(self.moved(("int64_t z;\n    int64_t w;", "int64_t w;\n    int64_t zz;")),
+                         ({"z": "silently_wrong"}, "silently_wrong"))
+        # `long` and `long long` are two DIEs of one type.
+        two = "struct L {\n    int64_t b;\n    int64_t a;\n};\n"
+        self.assertEqual([f.verdict for f in self.facts("l", "L", two)], ["silently_wrong"] * 2)
+
+    def test_names_exchanged_between_two_types_are_not_the_ruling(self) -> None:
+        self.assertEqual(self.moved(("int16_t x;\n    int32_t y;", "int16_t y;\n    int32_t x;")), ({}, "correct"))
+
+    def test_a_name_the_source_does_not_state_is_no_swap(self) -> None:
+        for old, new in (("int64_t z;", "int64_t f_70;"), ("int32_t a[4];", "int32_t values[4];"),
+                         ("struct I i;", "struct I inner;"), ("int32_t u;\n", "int32_t n;\n")):
+            with self.subTest(new=new):
+                self.assertEqual(self.moved((old, new)), ({}, "correct"))
+
+    def test_two_definitions_that_name_the_members_apart_state_no_name(self) -> None:
+        apart = self.T.replace("int32_t y;", "int32_t zz;")
+        self.assertEqual(graded.records(self.T + self.T)[2]["struct T"], [(0, 2, c_types.parse_type("int16_t"), "x"), (4, 4, INT, "y")])
+        for code in (self.T + apart, apart + self.T):
+            self.assertEqual(graded.records(code)[2]["struct T"], [])
+
+    def test_a_recovered_tags_names_state_offsets(self) -> None:
+        body = " {\n    int32_t f_0;\n    int32_t f_4;\n};\n"
+        for tag, how in (("fcn_10_arg0", "correct"), ("R", "silently_wrong")):
+            with self.subTest(tag=tag):
+                self.assertEqual([f.verdict for f in self.facts("r", tag, f"struct {tag}{body}")], [how, how])
+
+    def test_a_doubted_swapped_member_keeps_its_doubt(self) -> None:
+        self.assertEqual(self.moved(("int64_t z;\n    int64_t w;", "r2sleigh_word_u64 w;\n    int64_t z;"))[0],
+                         {"z": "marked", "w": "silently_wrong"})
 
     def test_a_member_in_padding_is_wrong(self) -> None:
         for at, old, new in ((20, "int32_t a[4];", "int32_t a[4];\n    int32_t zz;"),

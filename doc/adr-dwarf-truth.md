@@ -339,6 +339,22 @@ array of records it makes the array wrong. Three cases are left as they were:
 - a member that starts past the size of a plain record is not compared, and neither is a member after one whose size
   the grader cannot read (`UNKNOWN`).
 
+**Two members swapped** (ROADMAP D905). Two members of one type that trade places leave every offset, size and type
+right. `facts.swapped` reads the name r2s's C gives the bytes of each member of the source, through the structs held by
+value that enclose them (`i.u`):
+
+| The name r2s's C gives the bytes of a source member | Verdict |
+|---|---|
+| the source's name for them | as the bytes and the type say |
+| the source's name for another member of the same type in that record | silently wrong |
+| the source's name for a member of another type | as the bytes and the type say: the ruling names two members of one type |
+| a name the source's record does not state (a renamed member, `f_70`) | as the bytes and the type say: it claims no field of the source |
+| any name in a tag r2s recovered, whose `f_<offset>` states an offset | as the bytes and the type say |
+
+So a swap is counted only where r2s's C uses a declared name for the wrong bytes. Two members have one type where their
+DIEs agree under typedefs and qualifiers, or the grader spells both alike (`long`, `long long`). An undeclared name is never one, and
+a doubted member stays marked. A name DWARF repeats (anonymous members) is right at each of its offsets.
+
 ### The `const` a pointer points at
 
 A parameter's type keeps the `const` of its pointee, and a local's and an array member's dropped it, so a right `const

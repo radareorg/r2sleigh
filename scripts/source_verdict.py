@@ -189,7 +189,8 @@ def layouts(code: str) -> dict[str, list[tuple[int, int, c_types.CType]]]:
 
 
 def records(code: str) -> tuple[dict[str, list[tuple[int, int, c_types.CType]]],
-                                dict[str, list[tuple[int, int, c_types.CType]]]]:
+                                dict[str, list[tuple[int, int, c_types.CType]]],
+                                dict[str, list[tuple[int, int, c_types.CType, str]]]]:
     """``name -> [(offset, size, type)]`` of each struct the C defines, laid out as the target ABI's C compiler lays out
     the members r2s prints (``size_align``), a nested struct's members in its place at their offsets in the outer one;
     ``_pad`` members hold bytes and state no field. The name is the type as C spells it, ``struct T`` for a tag and ``T``
@@ -198,9 +199,13 @@ def records(code: str) -> tuple[dict[str, list[tuple[int, int, c_types.CType]]],
     more than a name after the brace), and a name with a second, different definition, holds ``UNKNOWN`` alone.
 
     The second map holds each struct's arrays of structs whole, ``name -> [(offset, size, array type)]``: the first
-    flattens them, and its elements no longer say how many there are or of which type."""
+    flattens them, and its elements no longer say how many there are or of which type.
+
+    The third map holds each struct's members as its C states them, ``name -> [(offset, size, type, member name)]``:
+    a nested struct and an array are one member each."""
     out: dict[str, list] = {name: [UNKNOWN] for name in _ALIAS.findall(code)}
     arrays: dict[str, list[tuple[int, int, c_types.CType]]] = {}
+    members: dict[str, list[tuple[int, int, c_types.CType, str]]] = {}
     extents: dict[str, tuple[int, int]] = {}
     for found in _RECORD.finditer(code):
         typedef, keyword, tag, body, after = found.groups()
@@ -208,6 +213,7 @@ def records(code: str) -> tuple[dict[str, list[tuple[int, int, c_types.CType]]],
         readable = keyword == "struct" and after.strip() in ("", *names[:1])
         at, strictest, layout = 0, 1, []
         whole: list[tuple[int, int, c_types.CType]] = []
+        named: list[tuple[int, int, c_types.CType, str]] = []
         for line in body.splitlines() if readable else [""]:
             member = _MEMBER.match(line)
             try:
@@ -233,17 +239,20 @@ def records(code: str) -> tuple[dict[str, list[tuple[int, int, c_types.CType]]],
                     (at + o, n, t) for o, n, t in arrays[element.name]]
             elif not member.group(2).startswith("_pad"):
                 layout.append((at, size, element))
+            if not member.group(2).startswith("_pad"):
+                named.append((at, size, ty, member.group(2)))
             at += size
         extent = None if UNKNOWN in layout else ((at + strictest - 1) // strictest * strictest, strictest)
         for name in names:
             agrees = name not in out or (out[name], extents.get(name)) == (layout, extent)
             out[name] = layout if agrees else [UNKNOWN]
             arrays[name] = whole if agrees and arrays.get(name, whole) == whole else []
+            members[name] = named if agrees and members.get(name, named) == named else []
             if agrees and extent is not None:
                 extents[name] = extent
             else:
                 extents.pop(name, None)
-    return out, arrays
+    return out, arrays, members
 
 
 def _bit_field_bytes(dwarf, member, base: int) -> tuple[int, int] | None:

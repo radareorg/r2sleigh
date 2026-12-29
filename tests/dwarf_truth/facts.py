@@ -122,6 +122,8 @@ class Said:
     structs: dict[str, list]
     # Each struct's arrays of structs, whole (`source_verdict.records`).
     arrays: dict[str, list] = field(default_factory=dict)
+    # Each struct's members with their names, as its C states them (`source_verdict.records`).
+    members: dict[str, list] = field(default_factory=dict)
 
 
 def read_answer(answer: r2s_batch.Answer) -> Said | str:
@@ -145,12 +147,12 @@ def read_answer(answer: r2s_batch.Answer) -> Said | str:
         found = _ADDR_LOCATION.fullmatch(var.get("location", ""))
         if found:
             referenced[int(found.group(1), 16)] = False
-    structs, arrays = records(code)
+    structs, arrays, members = records(code)
     return Said(
         proto=proto, doubts=doubts_of(record),
         locals=[(v["name"], v["type"], v["location"]) for v in variables if v.get("kind") == "local"],
         globals=referenced, code=code, body=body, shape=source.shape_of(code, record["definition"]),
-        structs=structs, arrays=arrays,
+        structs=structs, arrays=arrays, members=members,
     )
 
 
@@ -316,8 +318,51 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
                                     record, said)
 
 
+def stated_path(said: Said, record: str | None, offset: int, size: int) -> list:
+    """The members r2s's C states exactly ``size`` bytes at ``offset`` of ``record`` through, outermost first: a struct
+    held by value, then its member. Empty where none does. O(nesting * a record's members)."""
+    path: list = []
+    while True:
+        holder = next((m for m in said.members.get(record, []) if m[0] <= offset and offset + size <= m[0] + m[1]), None)
+        if holder is None:
+            return []
+        path.append(holder)
+        if holder[2].kind != c_types.NAMED or holder[2].name not in said.members:
+            return path if holder[:2] == (offset, size) else []
+        record, offset = holder[2].name, offset - holder[0]
+
+
 def laid_facts(dwarf, of: str, members: list, record: str | None, said: Said | None):
-    """Each member DWARF states, against what r2s's C defines under the name ``record``."""
+    """Each member DWARF states, against what r2s's C defines under the name ``record``: the bytes and their type, then
+    the form its C states them in (doc/adr-dwarf-truth.md, "The form of a member"); a wrong or doubted one is kept."""
+    named: dict[str, list[tuple]] = {}
+    for member in members:
+        named.setdefault(member[3], []).append(member)
+    for member, fact in zip(members, placed_facts(dwarf, of, members, record, said), strict=True):
+        path = stated_path(said, record, *member[:2]) if said is not None and fact.verdict in ("correct", "missing") else []
+        yield swapped(dwarf, fact, member, path, record, named) or fact if path else fact
+
+
+def swapped(dwarf, fact: Fact, member: tuple, path: list, record: str | None, named: dict[str, list[tuple]]) -> Fact | None:
+    """The fact made wrong where r2s names the member's bytes as the source names another member of the same type. A
+    name the source does not state is no evidence, and a recovered tag's names state offsets."""
+    said = ".".join(m[3] for m in path)
+    others = named.get(said, [])
+    if source_verdict.RECOVERED_TAG.fullmatch(record or "") or any(m[0] == member[0] for m in others) or not any(
+            same_type(dwarf, member, m) for m in others):
+        return None
+    return Fact(fact.cls, "silently_wrong", fact.label, "swapped_member",
+                f": the source's {member[3]!r} is at {member[0]}, said {said!r}, its member at {others[0][0]}")
+
+
+def same_type(dwarf, one: tuple, other: tuple) -> bool:
+    """Two members of the source hold one type: the same DIE under typedefs and qualifiers, or one spelling of it."""
+    spelled = [truths.expressible(dwarf, m[4], decay=False) for m in (one, other)]
+    return dwarf.strip(one[4]) == dwarf.strip(other[4]) or spelled[0] is not None and spelled[0] == spelled[1]
+
+
+def placed_facts(dwarf, of: str, members: list, record: str | None, said: Said | None):
+    """Each member DWARF states, against what r2s's C lays at its offset."""
     layout = said.structs.get(record) if said is not None else None
     arrays = said.arrays.get(record, []) if said is not None else []
     if layout is not None:
