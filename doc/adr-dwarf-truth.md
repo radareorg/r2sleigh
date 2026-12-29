@@ -281,8 +281,8 @@ The same answers under both harnesses (192 debug cells; correct, marked, silentl
 | 5b27e9906 (D888) | 297,613 / 16,106 / 1,749 / 1,108,591 | 313,761 / 16,106 / 1,849 / 1,092,343 |
 
 The 100 members that turn silent are silent at e54266b38 too. 70 are the engine's: sdb's `bool` members print as
-`uint8_t`. 30 are the grader's: zstd's `const BYTE *ip[4]` prints right, but the element of an array member is read
-with every qualifier dropped (`truth.expressible`), so `const uint8_t*` is compared with `uint8_t*`. That stands.
+`uint8_t`. 30 were the grader's: zstd's `const BYTE *ip[4]` printed right, but the element of an array member was read
+with every qualifier dropped, so `const uint8_t*` was compared with `uint8_t*`. D897 (below) reads its `const`.
 
 ### An array of records
 
@@ -300,6 +300,17 @@ each such array whole, and `struct.member` compares it as one member (ROADMAP D8
 The element is compared by name, as a pointer's target is, and then member by member, so a record under the right name
 with a wrong body does not pass. Arrays inside the element are compared the same way. Every other member, and
 `recovered_verdict`, still reads the flattened layout.
+
+### The `const` a pointer points at
+
+A parameter's type keeps the `const` of its pointee, and a local's and an array member's dropped it, so a right
+`const char*` was silently wrong and a `char*` that leaves the `const` out was correct. `truth.held` now keeps it at every
+level below the object itself, inside a pointed-at function's parameters too (ROADMAP D897, ruling 2026-12-29). A missing
+or invented `const`, or one at another level, is silently wrong. What stays as it was:
+
+- the object's own `const` (`char *const p`, `const int a[4]`) is dropped from the truth;
+- `volatile` is dropped from the truth at every level, so a printed `volatile uint8_t*` local is silently wrong though
+  the source declares it. 24 -O0 locals of the corpus declare one. The ruling names `const` alone.
 
 ### A local's origin
 

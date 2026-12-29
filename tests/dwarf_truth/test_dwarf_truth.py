@@ -674,6 +674,57 @@ class RecordArrayTest(unittest.TestCase):
             self.assertEqual(self.members("f", "S", self.T + code)["t"], "silently_wrong")
 
 
+class PointeeConstTest(unittest.TestCase):
+    """The ``const`` a local's or an array member's pointer points at is compared, as a parameter's is (2026-12-29)."""
+
+    # name, the source's declaration, the right answer, and wrong ones: a `const` missing, invented or a level off.
+    LOCALS = (
+        ("a", "const char *a", "const char*", ("char*", "const char* const*", "const int32_t*")),
+        ("b", "char *b", "char*", ("const char*",)),
+        ("c", "const char *const *c", "const char* const*", ("const char**", "const const char**", "char* const*", "char**")),
+        ("d", "const char **d", "const char**", ("const char* const*", "char**")),
+        ("e", "char *const *e", "char* const*", ("const char**", "char**", "const char* const*")),
+        ("g", "char *const g = 0", "char*", ("const char*",)),
+        ("h", "int (*h)(const char *)", "int32_t (*)(const char*)", ("int32_t (*)(char*)",)),
+        ("i", "volatile int *i", "int32_t*", ("const int32_t*",)),
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        source = ("struct N { const char *s[2]; char *t[2]; const char *const u[2]; const int v[2]; };\n"
+                  "const char *m(struct N *n) { return n->s[1]; }\n"
+                  "void f(void) { " + " ".join(f"{declared};" for _, declared, _, _ in cls.LOCALS) + " }\n")
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "s.c").write_text(source)
+            subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
+            cls.dwarf = truths.Dwarf.read(Path(directory) / "s.o")
+        cls.pointer = next(s for s in cls.dwarf.subprograms() if s.name == "m").parameters[0].type_offset
+        cls.offsets = {die.text("DW_AT_name"): die.ref("DW_AT_type") for die in cls.dwarf.index.values()
+                       if die.tag == "DW_TAG_variable"}
+
+    def test_a_locals_pointee_const_is_compared(self) -> None:
+        for name, declared, right, wrong in self.LOCALS:
+            local = truths.Local(name, truths.expressible(self.dwarf, self.offsets[name], decay=False), None, -16)
+            fact = f"locals.slot_type: f local {name} at -16"
+            for spelled, how in [(right, "correct"), *((text, "silently_wrong") for text in wrong)]:
+                with self.subTest(declared=declared, spelled=spelled):
+                    answer = said(locals=[("stack_m16", spelled, "carrier")])
+                    self.assertEqual(verdicts(function(locals=[local]), answer)[fact], how)
+
+    def test_an_array_members_pointee_const_is_compared(self) -> None:
+        right = ["const char* s[2]", "char* t[2]", "const char* u[2]", "int32_t v[2]"]
+        for at, line, how in ((0, right[0], "correct"), (0, "char* s[2]", "silently_wrong"),
+                              (1, "const char* t[2]", "silently_wrong"), (2, "char* u[2]", "silently_wrong"),
+                              (0, "const char* s;\n    char* s1", "silently_wrong"),
+                              (0, "const char* s;\n    const char* s1", "correct")):
+            with self.subTest(line=line):
+                fields = [*right[:at], line, *right[at + 1:]]
+                code = "struct N {\n" + "".join(f"    {f};\n" for f in fields) + "};\n"
+                found = [fact.verdict for fact in graded.member_facts(self.dwarf, "m", "p", self.pointer,
+                                                                     c_types.parse_type("struct N*"), defines(code))]
+                self.assertEqual(found, ["correct"] * at + [how] + ["correct"] * (3 - at))
+
+
 class TypedefRecordTest(unittest.TestCase):
     """A record's members are read under its tag or its typedef's name, and each is compared (ruling 2026-12-28)."""
 

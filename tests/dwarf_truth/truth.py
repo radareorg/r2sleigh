@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -87,12 +87,26 @@ class Truth:
 
 
 def expressible(dwarf: Dwarf, offset: int | None, decay: bool = True) -> c_types.CType | None:
-    """The type c_types spells for a DIE, decayed as a parameter's is where ``decay``; None where it cannot."""
+    """The type c_types spells for a DIE, decayed as a parameter's is where ``decay``, else as an object holds it
+    (``held``); None where it cannot."""
     try:
         ty = c_types.from_dwarf(dwarf, offset)
-        return c_types.decay(ty) if decay else c_types.unqualified(ty)
+        return c_types.decay(ty) if decay else held(ty)
     except c_types.NotExpressible:
         return None
+
+
+def held(ty: c_types.CType) -> c_types.CType:
+    """The type of an object: its own qualifiers dropped, an array's being its elements' (C17 6.7.3p9), and the ``const``
+    of whatever it points at kept, as a parameter's is. ``volatile`` is dropped at every level."""
+    if ty.kind == c_types.ARRAY:
+        return replace(ty, target=held(ty.target), const=False, volatile=False)
+    return replace(_without_volatile(ty), const=False)
+
+
+def _without_volatile(ty: c_types.CType) -> c_types.CType:
+    return replace(ty, volatile=False, target=_without_volatile(ty.target) if ty.target is not None else None,
+                               params=tuple(_without_volatile(param) for param in ty.params))
 
 
 def scalar(ty: c_types.CType | None) -> bool:

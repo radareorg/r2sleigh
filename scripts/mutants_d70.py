@@ -340,6 +340,11 @@ MUTANTS += [
     m("member-array-element-misaligned", F, "(m[0] - offset) % width == 0 and m[1] == width", "m[1] == width", (DWARF_TRUTH,)),
     m("member-array-element-any-width", F, "(m[0] - offset) % width == 0 and m[1] == width", "(m[0] - offset) % width == 0", (DWARF_TRUTH,)),
     m("member-array-first-element-only", F, "            yield min(judged, key=lambda fact: (\"silently_wrong\", \"marked\", \"correct\").index(fact.verdict))", "            yield judged[0]", (DWARF_TRUTH,)),
+    # The `const` a local's or an array member's pointer points at (D897).
+    m("held-const-lost", R, "return replace(_without_volatile(ty), const=False)", "return c_types.unqualified(ty)", (DWARF_TRUTH,)),
+    m("held-own-const-kept", R, "return replace(_without_volatile(ty), const=False)", "return _without_volatile(ty)", (DWARF_TRUTH,)),
+    m("held-array-const-lost", R, "return replace(ty, target=held(ty.target), const=False, volatile=False)", "return c_types.unqualified(ty)", (DWARF_TRUTH,)),
+    m("held-volatile-kept", R, "return replace(_without_volatile(ty), const=False)", "return replace(ty, const=False, volatile=False)", (DWARF_TRUTH,)),
     m("abi-member-unaligned", V, "            at = (at + align - 1) // align * align\n", "", (GATE,)),
     m("abi-nested-not-flattened", V, "            if nested is not None and not member.group(2).startswith(\"_pad\"):", "            if False:", (GATE,)),
     m("abi-unknown-dropped", V, "                layout.append(UNKNOWN)\n", "", (GATE,)),
