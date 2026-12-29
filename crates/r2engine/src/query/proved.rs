@@ -115,12 +115,8 @@ impl Anchored {
             let Some(dispatch) = transfer_line(graph, switch.block_addr) else {
                 continue;
             };
-            let guarded = switch.guard.and_then(|guard| {
-                let line = transfer_line(graph, guard.block_addr)?;
-                Some((guard.default, line))
-            });
-            // A default the dispatch itself names is reached from the dispatch.
-            let default = guarded.or(switch.default.map(|target| (target, dispatch)));
+            let default = (switch.out_of_range())
+                .and_then(|(target, from)| Some((target, transfer_line(graph, from)?)));
             let kind = AnnotationKind::Switch {
                 arms: switch.cases.clone(),
                 default: default.map(|(target, _)| target),

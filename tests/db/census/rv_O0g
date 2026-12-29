@@ -357,7 +357,7 @@ int32_t classify(int32_t x)
                     rax_14 = 10;
                     return (int32_t)rax_14;
                 }
-            case 6:
+            default:
                 break;
             }
         }

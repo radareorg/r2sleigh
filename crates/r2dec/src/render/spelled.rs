@@ -212,12 +212,13 @@ impl<'i> Spelling<'_, 'i> {
                 let (test, assumed) = self.operand(addr, Values::condition, &CType::Bool);
                 (edges, End::Test((test, assumed)))
             }
-            BlockTerminator::Switch { cases, default } => {
-                let (selector, assumed) =
-                    self.operand(addr, Values::selector, &super::word(self.input));
-                let targets = cases.iter().map(|(_, target)| *target);
-                let edges = self.edges(addr, *default, targets);
-                (edges, End::Selector((selector, assumed)))
+            BlockTerminator::Switch { .. } => {
+                let selector = self.operand(addr, Values::selector, &super::word(self.input));
+                let edges = self.input.switch(addr).map(|switch| {
+                    let targets = switch.cases.iter().map(|(_, target)| *target);
+                    self.edges(addr, switch.default, targets)
+                });
+                (edges.unwrap_or_default(), End::Selector(selector))
             }
             // No CFG edge leaves an indirect branch (`CFG::add_edges_for_block`): a table's
             // targets make it a `Switch`, so this one's are unknown.

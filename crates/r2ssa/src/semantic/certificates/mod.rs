@@ -171,7 +171,10 @@ pub struct SwitchCertificate {
     pub proof_node: ProofNodeId,
     pub block_addr: u64,
     pub selector: Option<ValueId>,
+    /// Every selector value the dispatch reaches a target with: for a table, its rows.
     pub cases: Vec<(u64, u64)>,
+    /// Where the switch goes for a value that is no case: the dispatch's own default, or the guard's where a
+    /// row enters that block as the guard does (doc/adr-structure-dominator-tree.md §4, "Table holes").
     pub default: Option<u64>,
     /// The operations the dispatch performs to reach its target: scaling the
     /// selector, addressing the table, reading the entry, transferring to it.
@@ -183,6 +186,21 @@ pub struct SwitchCertificate {
     pub dispatch: Vec<InstId>,
     /// The bound test that alone admits control to the dispatch, where it admits exactly the case values.
     pub guard: Option<SwitchGuardCertificate>,
+}
+
+impl SwitchCertificate {
+    /// The rows that are cases: a row that reaches the default is a hole of the table. O(rows).
+    pub fn named_cases(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        (self.cases.iter().copied()).filter(|(_, target)| Some(*target) != self.default)
+    }
+
+    /// Where a selector value past the rows goes, and the block that sends it there.
+    pub fn out_of_range(&self) -> Option<(u64, u64)> {
+        match self.guard {
+            Some(guard) => Some((guard.default, guard.block_addr)),
+            None => Some((self.default?, self.block_addr)),
+        }
+    }
 }
 
 /// A predicate whose one edge into the dispatch holds exactly when the selector is a case value, so its other edge is the default.
@@ -243,6 +261,51 @@ fn switch_guard(
         block_addr: guard,
         default,
     })
+}
+
+/// The guard's default, where a row of the table enters it in the state the guard's own edge leaves: the
+/// dispatch's block writes nothing, and each read merge takes one value from both. O(block + merges).
+fn holes_default(
+    graph: &SsaGraph,
+    unobserved: &crate::deadphi::DeadPhis,
+    fact: &SwitchPredicateFact,
+    guard: SwitchGuardCertificate,
+) -> Option<u64> {
+    let holed = (fact.cases.iter()).any(|(_, target)| *target == guard.default);
+    let (from_dispatch, from_guard) = (
+        graph.block_id_for_addr(fact.block_addr)?,
+        graph.block_id_for_addr(guard.block_addr)?,
+    );
+    let entered = graph.block_id_for_addr(guard.default).filter(|_| holed)?;
+    let only_transfers = graph.op_insts(from_dispatch).iter().all(|inst| {
+        graph.op(*inst).is_some_and(|op| {
+            matches!(op, SSAOp::BranchInd { .. } | SSAOp::Switch { .. })
+                || !op.has_observable_effects(false)
+        })
+    });
+    let alike = |phi: &InstId| {
+        let inst = graph.inst(*phi)?;
+        let crate::graph::InstPayload::Phi { predecessors } = &inst.payload else {
+            return None;
+        };
+        if inst
+            .output
+            .is_some_and(|merged| unobserved.contains(merged))
+        {
+            return Some(());
+        }
+        let arm = |from| {
+            let at = predecessors.iter().position(|block| *block == from)?;
+            graph.inputs(*phi).get(at)
+        };
+        (arm(from_dispatch)? == arm(from_guard)?).then_some(())
+    };
+    (only_transfers
+        && graph
+            .phi_insts(entered)
+            .iter()
+            .all(|phi| alike(phi).is_some()))
+    .then_some(guard.default)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -854,6 +917,7 @@ pub(crate) fn collect_prepared_function_certificates(
         .iter()
         .filter(|(_, fact)| !fact.cases.is_empty())
         .map(|(block_addr, fact)| {
+            let guard = switch_guard(function, graph, predicates, fact);
             (
                 *block_addr,
                 SwitchCertificate {
@@ -861,14 +925,15 @@ pub(crate) fn collect_prepared_function_certificates(
                     block_addr: *block_addr,
                     selector: fact.selector,
                     cases: fact.cases.clone(),
-                    default: fact.default,
+                    default: (fact.default)
+                        .or_else(|| holes_default(graph, unobserved, fact, guard?)),
                     dispatch: dispatch_operations(
                         graph,
                         (obligations, readers.as_ref().expect("built for a switch")),
                         *block_addr,
                         fact.selector,
                     ),
-                    guard: switch_guard(function, graph, predicates, fact),
+                    guard,
                 },
             )
         })

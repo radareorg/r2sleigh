@@ -206,8 +206,11 @@ impl Writer<'_, '_> {
                 let test = CStmt::if_stmt(test, then_body, Some(else_body));
                 vec![self.observe_assuming(addr, (test, assumed))]
             }
-            (BlockTerminator::Switch { cases, default }, End::Selector(selector)) => {
-                self.switch(addr, selector, (&cases, default), &mut text.edges)
+            (BlockTerminator::Switch { .. }, End::Selector(selector)) => {
+                match self.input.switch(addr) {
+                    Some(switch) => vec![self.switch(selector, switch, &mut text.edges)],
+                    None => vec![self.observe(addr, values_not_rendered(addr, 0))],
+                }
             }
             (BlockTerminator::Return, End::Return { stmt, at, assumed }) => {
                 vec![self.observe_at(addr, at, (stmt, assumed))]
@@ -238,23 +241,21 @@ impl Writer<'_, '_> {
         }
     }
 
-    /// A switch on `selector`, one arm per target; values reaching the default are its own.
+    /// A switch on `selector`, one arm per target, with the cases and the default r2ssa certified.
     fn switch(
         &mut self,
-        addr: u64,
         selector: (CExpr, AssumedSite),
-        (cases, default): (&[(u64, u64)], Option<u64>),
+        switch: &r2types::SwitchSelectorFact,
         edges: &mut Edges,
-    ) -> Vec<CStmt> {
+    ) -> CStmt {
+        let addr = switch.block_addr;
         let mut by_target = BTreeMap::<u64, Vec<u64>>::new();
-        for (value, target) in cases {
-            if Some(*target) != default {
-                by_target.entry(*target).or_default().push(*value);
-            }
+        for (value, target) in &switch.cases {
+            by_target.entry(*target).or_default().push(*value);
         }
         let mut order = by_target.keys().copied().collect::<Vec<_>>();
         order.sort_by_key(|target| self.placement.rpo_of(*target));
-        let default_body = default.map(|target| self.edge(edges, addr, target));
+        let default_body = switch.default.map(|target| self.edge(edges, addr, target));
         let mut switch_cases = Vec::new();
         for target in order {
             let body = self.edge(edges, addr, target);
@@ -276,7 +277,7 @@ impl Writer<'_, '_> {
             cases: switch_cases,
             default: default_body,
         };
-        vec![self.observe_assuming(addr, (stmt, selector.1))]
+        self.observe_assuming(addr, (stmt, selector.1))
     }
 
     /// One edge: its merge copies, then the target written here, a `continue`, a `goto`, or a

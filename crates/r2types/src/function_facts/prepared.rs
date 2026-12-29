@@ -551,6 +551,7 @@ pub struct SwitchSelectorFact {
     pub proof_node: String,
     pub block_addr: u64,
     pub selector: Option<r2ssa::ValueId>,
+    /// The certificate's named cases: no value here reaches `default`.
     pub cases: Vec<(u64, u64)>,
     pub default: Option<u64>,
     /// The operations a table dispatch performs to reach its case, which the `switch` stands for.
@@ -1732,7 +1733,7 @@ pub(crate) fn prepared_control_facts(prepared: &r2ssa::SsaArtifact) -> FunctionC
                     proof_node: switch.proof_node.to_string(),
                     block_addr: switch.block_addr,
                     selector: switch.selector,
-                    cases: switch.cases.clone(),
+                    cases: switch.named_cases().collect(),
                     default: switch.default,
                     dispatch: switch.dispatch.clone(),
                 },

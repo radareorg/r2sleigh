@@ -42,6 +42,11 @@ impl<'a> RenderInput<'a> {
         self.facts.report().control()
     }
 
+    /// The switch r2ssa certifies at the end of the block at `addr`.
+    pub(crate) fn switch(&self, addr: u64) -> Option<&'a r2types::SwitchSelectorFact> {
+        self.control()?.switch_for_block(addr)
+    }
+
     /// The operations each certified switch's table dispatch performs, which its `switch` stands for.
     pub(crate) fn switch_dispatch(&self) -> r2ssa::dense::IdSet<r2ssa::InstId> {
         let mut dispatch = r2ssa::dense::IdSet::new(self.graph().insts.len());

@@ -59,8 +59,8 @@ pub use function_facts::{
     FunctionControlFacts, FunctionFacts, FunctionRenderFacts, ImportStub, InterprocSummaryView,
     MemoryAccessRenderFact, PredicateComparisonFact, ResultStanding, ReturnTypeEvidence,
     ReturnTypeFact, ReturnTypeRefusal, ReturnValueRenderFact, SourceOwnedCalleeSignature,
-    SourceOwnedFunctionFacts, UnprovenCause, admissible_declaration_type, admit_declaration_type,
-    declaration_type_width_bits, unread_slot,
+    SourceOwnedFunctionFacts, SwitchSelectorFact, UnprovenCause, admissible_declaration_type,
+    admit_declaration_type, declaration_type_width_bits, unread_slot,
 };
 pub use parameter_types::{ParameterType, ParameterTypes, PointerRefusal, SlotType};
 pub use printed::{

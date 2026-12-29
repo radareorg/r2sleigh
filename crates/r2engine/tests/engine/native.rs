@@ -2161,6 +2161,91 @@ fn an_aarch64_selector_widened_before_the_guard_is_part_of_the_dispatch() {
     }
 }
 
+/// `A64_BYTE_TABLE_SWITCH` with one more operation in the dispatch's block, the table's row 1 at word
+/// `row` of the arms, and a default that returns by `result`; word 8 is the default, word 10 its copy.
+fn holed_table_switch(dispatched: u32, row: u8, result: u32) -> Vec<u8> {
+    let words = [
+        0x530c_3c09, // 1000 ubfx w9, w0, #12, #4
+        0x521d_0129, // 1004 eor w9, w9, #8
+        0x7100_0d3f, // 1008 cmp w9, #3
+        0x5400_01e8, // 100c b.hi 0x1048
+        dispatched,  // 1010
+        0x1000_022a, // 1014 adr x10, 0x1058
+        0x1000_008b, // 1018 adr x11, 0x1028
+        0x3869_694c, // 101c ldrb w12, [x10, x9]
+        0x8b0c_096b, // 1020 add x11, x11, x12, lsl #2
+        0xd61f_0160, // 1024 br x11
+        0x5280_0140, // 1028 case 0: return 10
+        0xd65f_03c0,
+        0x5280_0280, // 1030 return 20
+        0xd65f_03c0,
+        0x5280_03c0, // 1038 case 2: return 30
+        0xd65f_03c0,
+        0x5280_0500, // 1040 case 3: return 40
+        0xd65f_03c0,
+        result, // 1048 default
+        0xd65f_03c0,
+        result, // 1050 the default's copy
+        0xd65f_03c0,
+        u32::from_le_bytes([0, row, 4, 6]), // 1058 byte offsets, in words from 0x1028
+    ];
+    words.iter().copied().flat_map(u32::to_le_bytes).collect()
+}
+
+const A64_NOP: u32 = 0xd503_201f;
+const A64_RETURN_ZERO: u32 = 0x5280_0000; // mov w0, #0
+
+/// What the certificate of `holed_table_switch`'s dispatch states as its default, and the C.
+fn holed_switch(dispatched: u32, row: u8, result: u32) -> (Option<u64>, String) {
+    let machine = Machine::new("aarch64", "aarch64", 64);
+    let target = machine.target();
+    let program = Fixture {
+        bytes: holed_table_switch(dispatched, row, result),
+        name: "pick",
+    };
+    let prepared = r2engine::native::analysed(&target, &program, BASE).expect("analysed");
+    let artifact = prepared.artifact().shared_artifact();
+    let mut switches = artifact.certificates().switches.values();
+    let switch = switches.next().expect("a switch");
+    assert_eq!(switch.cases.len(), 4, "the rows are the table's");
+    assert_eq!(switch.guard.expect("a guard").default, BASE + 0x48);
+    let response = decompile(&target, &program, BASE).expect("decompile");
+    assert!(response.output.function().is_some(), "{}", response.output);
+    let output = response.output.text().to_owned();
+    assert!(output.contains("switch ("), "{output}");
+    assert!(!output.contains("r2dec gap"), "{output}");
+    for case in ["case 0:", "case 2:", "case 3:"] {
+        assert!(output.contains(case), "{output}");
+    }
+    (switch.default, output)
+}
+
+/// A row that enters the guard's default as the guard does is a hole of the table and no case (D901).
+#[test]
+fn a_table_row_that_reaches_the_guards_default_is_no_case() {
+    let (default, output) = holed_switch(A64_NOP, 8, A64_RETURN_ZERO);
+    assert!(!output.contains("case 1:"), "{output}");
+    assert!(output.contains("default:"), "{output}");
+    assert_eq!(default, Some(BASE + 0x48));
+}
+
+/// A row stays a case where it reaches a block of its own, though its bytes are the default's, and
+/// where the dispatch's block leaves the default another register or another memory than the guard.
+#[test]
+fn a_table_row_that_enters_the_default_otherwise_stays_a_case() {
+    for (dispatched, row, result) in [
+        (A64_NOP, 2, A64_RETURN_ZERO),
+        (A64_NOP, 10, A64_RETURN_ZERO),
+        (0x5280_00e1, 8, 0x2a01_03e0), // mov w1, #7; the default is mov w0, w1
+        (0xb900_003f, 8, A64_RETURN_ZERO), // str wzr, [x1]
+    ] {
+        let (default, output) = holed_switch(dispatched, row, result);
+        assert_eq!(default, None, "{output}");
+        assert!(output.contains("case 1:"), "{output}");
+        assert!(!output.contains("default:"), "{output}");
+    }
+}
+
 /// `TABLE_SWITCH_INTO_CALLS` where case 0 passes the dispatch target to `sink` (`mov rdi, rax`).
 const TABLE_SWITCH_TARGET_AS_ARGUMENT: &[u8] = &[
     0x53, 0x83, 0xff, 0x03, 0x77, 0x36, // 1000 push rbx; cmp edi, 3; ja 0x103c

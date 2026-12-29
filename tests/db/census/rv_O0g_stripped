@@ -326,7 +326,7 @@ r2sleigh_unproven_u32 fcn_120a(r2sleigh_unproven_u32 arg0)
                     rax_14 = 10;
                     return (uint32_t)rax_14;
                 }
-            case 6:
+            default:
                 break;
             }
         }

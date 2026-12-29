@@ -124,6 +124,25 @@ successors is a `switch` on its own target value (a `SwitchCertificate` with
 An irreducible cycle needs nothing special: its closing edges are `goto`s,
 and it has a complete obligation inventory, only no loop certificate.
 
+**Table holes.** A compiler fills the rows of a jump table that no case names with the default's address, and the
+bounds check in front of the dispatch sends every value past the rows there too. `SwitchCertificate` states that block as
+the switch's `default`, and `named_cases` leaves its rows out, where three things hold:
+
+1. the guard's certificate (`SwitchGuardCertificate`) names the block, and a row's target is the same block;
+2. the dispatch's block writes no memory, calls nothing and has no other effect;
+3. each merge of that block that anything reads takes the same value from the guard and from the dispatch.
+
+So a value enters the block in one state, whether the guard or the row sent it, and `default:` says all of it. A row that
+reaches any other block stays a case, even where that block's bytes equal the default's. Where 2 or 3 fails, the
+rows stay cases and no `default:` is printed, as before. `cases` keeps every row, because the CFG, the value ranges and
+the listing's labels are about the table. r2dec reads the certificate through `SwitchSelectorFact` and derives neither.
+
+The binary does not tell a hole from a case the source writes on the default's own statements (`case 5: default:`):
+both are rows with the default's address. r2s prints neither, since the C means the same and the table states no such
+label. A switch whose source writes them therefore prints fewer cases than its source: sbase-sed's `match_addr`
+(`default: case IGNORE: return 0;`, x86-64 -O0) prints 5 of 6, zstd's `ZSTD_nextInputType` 6 of 8. Cost: O(rows + operations of the
+dispatch's block + merges of the default's).
+
 ### §5 The quality layer
 
 Every readability improvement is a rewrite `AST → AST` that must preserve
