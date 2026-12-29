@@ -355,6 +355,13 @@ So a swap is counted only where r2s's C uses a declared name for the wrong bytes
 DIEs agree under typedefs and qualifiers, or the grader spells both alike (`long`, `long long`). An undeclared name is never one, and
 a doubted member stays marked. A name DWARF repeats (anonymous members) is right at each of its offsets.
 
+**An array wrapped in a struct** (ROADMAP D906). `struct W { int32_t a[4]; }; struct W a;` for `int a[4]` lays the
+same bytes, so the flattened layout saw no difference. `facts.wrapped` counts the structs held by value that r2s's C
+states the array through. DWARF states how many the source has. One more than the source's, whose only member is the
+array, makes the array silently wrong. `_pad` members do not count as members of the wrapper. A struct of the
+source's own that holds one array (`struct O { int c[4]; }`) is right. The ruling names arrays alone, so a scalar in a
+struct of one member, and a struct r2s's C puts around several members, are graded by their bytes and type as before.
+
 ### The `const` a pointer points at
 
 A parameter's type keeps the `const` of its pointee, and a local's and an array member's dropped it, so a right `const

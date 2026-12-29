@@ -793,6 +793,7 @@ class MemberFormTest(unittest.TestCase):
                   "union V { long l; char s[3]; };\nstruct U { char c; union V v; };\nint u(struct U *p) { return p->c; }\n"
                   "struct L { long a; long long b; };\nint l(struct L *p) { return p->a; }\n"
                   "struct R { int f_4; int f_0; };\nint r(struct R *p) { return p->f_4; }\n"
+                  "struct O { int c[4]; };\nstruct H { struct O o; };\nint h(struct H *p) { return p->o.c[1]; }\n"
                   "struct P { struct K k[2]; };\nint k(struct K *p) { return p->n; }\nint c(struct P *p) { return p->k[1].n; }\n")
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "s.c").write_text(source)
@@ -884,6 +885,36 @@ class MemberFormTest(unittest.TestCase):
     def test_a_doubted_swapped_member_keeps_its_doubt(self) -> None:
         self.assertEqual(self.moved(("int64_t z;\n    int64_t w;", "r2sleigh_word_u64 w;\n    int64_t z;"))[0],
                          {"z": "marked", "w": "silently_wrong"})
+
+    def test_an_array_wrapped_in_a_struct_is_wrong(self) -> None:
+        for name, field in (("a", "int32_t a[4];"), ("s", "char* s[2];"), ("d", "int32_t d[6];"),
+                            ("t", "struct T t[2];"), ("i.h", "int16_t h[4];")):
+            with self.subTest(field=field):
+                wrap = f"struct W {{\n    {field}\n}};\n"
+                own = self.T if name == "t" else ""
+                self.assertEqual(self.moved((field, f"struct W {field.split(' ')[-1].split('[')[0]};"), before=own + wrap),
+                                 ({name: "silently_wrong"}, "silently_wrong"))
+        padded = "struct W {\n    int32_t a[4];\n    uint8_t _pad_10[4];\n};\n"
+        self.assertEqual(self.moved(("int32_t a[4];", "struct W a;"), before=padded), ({"a": "silently_wrong"}, "silently_wrong"))
+
+    def test_the_sources_own_struct_of_one_array_is_no_wrapper(self) -> None:
+        right = "struct O {\n    int32_t c[4];\n};\nstruct H {\n    struct O o;\n};\n"
+        self.assertEqual([f.verdict for f in self.facts("h", "H", right)], ["correct"])
+        twice = right.replace("struct O o;", "struct X o;").replace("struct H", "struct X {\n    struct O c;\n};\nstruct H")
+        self.assertEqual([f.verdict for f in self.facts("h", "H", twice)], ["silently_wrong"])
+
+    def test_a_struct_around_anything_but_one_array_is_no_wrapped_array(self) -> None:
+        for wrap, *edit in (("struct W {\n    int64_t z;\n};\n", "int64_t z;", "struct W z;"),
+                            ("struct W {\n    int32_t n;\n    int32_t a[4];\n};\n",
+                             "int32_t n;\n    int32_t a[4];", "struct W w;")):
+            with self.subTest(wrap=wrap):
+                self.assertEqual(self.K.count(edit[0]), 1)
+                code = self.T + self.I + wrap + self.K.replace(*edit)
+                self.assertEqual([f.verdict for f in self.facts("k", "K", code) if f.verdict != "correct"], [])
+
+    def test_a_doubted_wrapped_array_keeps_its_doubt(self) -> None:
+        wrap = "struct W {\n    r2sleigh_unproven_u8* s[2];\n};\n"
+        self.assertEqual(self.moved(("char* s[2];", "struct W s;"), before=wrap)[0], {"s": "marked"})
 
     def test_a_member_in_padding_is_wrong(self) -> None:
         for at, old, new in ((20, "int32_t a[4];", "int32_t a[4];\n    int32_t zz;"),

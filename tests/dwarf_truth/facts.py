@@ -340,7 +340,8 @@ def laid_facts(dwarf, of: str, members: list, record: str | None, said: Said | N
         named.setdefault(member[3], []).append(member)
     for member, fact in zip(members, placed_facts(dwarf, of, members, record, said), strict=True):
         path = stated_path(said, record, *member[:2]) if said is not None and fact.verdict in ("correct", "missing") else []
-        yield swapped(dwarf, fact, member, path, record, named) or fact if path else fact
+        form = swapped(dwarf, fact, member, path, record, named) or wrapped(dwarf, fact, member, path, said) if path else None
+        yield form or fact
 
 
 def swapped(dwarf, fact: Fact, member: tuple, path: list, record: str | None, named: dict[str, list[tuple]]) -> Fact | None:
@@ -359,6 +360,18 @@ def same_type(dwarf, one: tuple, other: tuple) -> bool:
     """Two members of the source hold one type: the same DIE under typedefs and qualifiers, or one spelling of it."""
     spelled = [truths.expressible(dwarf, m[4], decay=False) for m in (one, other)]
     return dwarf.strip(one[4]) == dwarf.strip(other[4]) or spelled[0] is not None and spelled[0] == spelled[1]
+
+
+def wrapped(dwarf, fact: Fact, member: tuple, path: list, said: Said) -> Fact | None:
+    """The fact made wrong where r2s states an array as the only member of a struct the source does not hold there."""
+    die = dwarf.index.get(dwarf.strip(member[4]))
+    if die is None or die.tag != "DW_TAG_array_type" or len(path) - 1 <= member[3].count("."):
+        return None
+    holder = path[-2][2].name
+    if len(said.members[holder]) != 1:
+        return None
+    return Fact(fact.cls, "silently_wrong", fact.label, "wrapped_array",
+                f": expected an array of {member[1]} bytes at {member[0]}, said it as the only member of {holder}")
 
 
 def placed_facts(dwarf, of: str, members: list, record: str | None, said: Said | None):
