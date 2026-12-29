@@ -1,6 +1,5 @@
 //! A declared type the graph holds whole prints as declared, and one it holds incompletely claims
-//! its width alone (ROADMAP D890): `tests/fixtures/src/held_types.c`, and
-//! `declarators.c` for clang's own.
+//! its width alone (ROADMAP D890): `held_types.c` and `declarators.c` of `tests/fixtures/src`.
 #![cfg(feature = "sleigh")]
 
 use std::path::PathBuf;
