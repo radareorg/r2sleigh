@@ -1264,7 +1264,7 @@ mod tests {
                 "void(*const *)(int32_t)",
             ),
             (
-                constant(code.clone()),
+                constant(code),
                 "void (*const p)(int32_t)",
                 "void(*const)(int32_t)",
             ),
