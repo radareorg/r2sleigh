@@ -616,7 +616,10 @@ class RecordArrayTest(unittest.TestCase):
                   "struct R { struct B b[2]; struct Q q[2]; };\nint k(struct R *p) { return p->b[1].a + p->q[1].a; }\n"
                   "struct G { struct T t[2][3]; };\nint m(struct G *p) { return p->t[1][2].y; }\n"
                   "struct L { long a; };\nstruct Held { struct L w[1]; };\nlong w(struct Held *p) { return p->w[0].a; }\n"
-                  "struct Y { long a; struct S s; };\nint y(struct Y *p) { return p->s.t[1].y; }\n")
+                  "struct Y { long a; struct S s; };\nint y(struct Y *p) { return p->s.t[1].y; }\n"
+                  "struct K { int n; int a[4]; char *s[2]; float f[2]; int d[2][3]; struct { long q; short h[4]; } i; };\n"
+                  "struct P { struct K k[2]; };\nint c(struct P *p) { return p->k[1].n; }\n"
+                  "struct M { struct V v[2]; };\nstruct N { struct M m[2]; };\nint o(struct N *p) { return p->m[1].v[1].t[1].y; }\n")
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "s.c").write_text(source)
             subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
@@ -675,6 +678,39 @@ class RecordArrayTest(unittest.TestCase):
                 "struct R {\n    struct B b[2];\n    struct Q q[2];\n};\n")
         self.assertEqual(self.members("k", "R", code.replace("int32_t a", "float a")),
                          {"b": "silently_wrong", "q": "silently_wrong"})
+
+    K = ("struct I {\n    int64_t q;\n    int16_t h[4];\n};\n"
+         "struct K {\n    int32_t n;\n    int32_t a[4];\n    char* s[2];\n    float f[2];\n    int32_t d[6];\n    struct I i;\n};\n")
+    P = "struct P {\n    struct K k[2];\n};\n"
+
+    def test_a_member_of_the_element_stated_in_part_is_missing(self) -> None:
+        self.assertEqual(self.members("c", "P", self.K + self.P), {"k": "correct"})
+        for old, ty, count, width in (("int32_t a[4]", "int32_t", 4, 4), ("char* s[2]", "char*", 2, 8),
+                                      ("float f[2]", "float", 2, 4), ("int32_t d[6]", "int32_t", 6, 4),
+                                      ("int16_t h[4]", "int16_t", 4, 2)):
+            self.assertIn(old, self.K)
+            for stated in range(count + 1):
+                # The first `stated` elements one by one, and the rest as bytes that state nothing.
+                fields = [f"{ty} e_{index}" for index in range(stated)]
+                fields += [f"{ty} _pad_e[{count - stated}]"] if stated < count else []
+                with self.subTest(member=old, stated=stated):
+                    code = self.K.replace(old, ";\n    ".join(fields)) + self.P
+                    self.assertEqual(self.members("c", "P", code), {"k": "correct" if stated == count else "missing"})
+                    # A part left open hides no wrong part.
+                    self.assertEqual(self.members("c", "P", code.replace("int32_t n;", "float n;")), {"k": "silently_wrong"})
+
+    def test_a_part_stated_only_past_the_first_element_is_missing(self) -> None:
+        for fields in ("int32_t _pad_e[3];\n    int32_t e_3", "int32_t e_0;\n    int32_t _pad_e[2];\n    int32_t e_3"):
+            self.assertEqual(self.members("c", "P", self.K.replace("int32_t a[4]", fields) + self.P), {"k": "missing"})
+
+    def test_a_part_in_an_inner_array_of_records_is_missing(self) -> None:
+        v = "struct V {\n    struct T t[2];\n};\n"
+        outer = "struct M {\n    struct V v[2];\n};\nstruct N {\n    struct M m[2];\n};\n"
+        self.assertEqual(self.members("o", "N", self.T + v + outer), {"m": "correct"})
+        open_t = self.T.replace("int16_t x;", "uint8_t _pad_0[2];")
+        self.assertEqual(self.members("o", "N", open_t + v + outer), {"m": "missing"})
+        for cut in ("struct T t;\n    uint8_t _pad_t[16];", "struct T t[1];\n    uint8_t _pad_t[16];"):
+            self.assertNotEqual(self.members("o", "N", self.T + v.replace("struct T t[2];", cut) + outer), {"m": "correct"})
 
     def test_an_array_in_a_record_held_by_value_is_read_there(self) -> None:
         outer = "struct Y {\n    int64_t a;\n    struct S s;\n};\n"

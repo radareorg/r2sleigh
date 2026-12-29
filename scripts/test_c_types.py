@@ -384,6 +384,11 @@ class Prototypes(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ct.ParseError):
                 ct.parse_type(text)
 
+    def test_a_type_name_declares_no_name(self) -> None:
+        for text in ("int x", "int* x", "int x[2]", "int (*x)(int)", "int (*x)[2]"):
+            with self.subTest(text=text), self.assertRaises(ct.ParseError):
+                ct.parse_type(text)
+
     def test_the_name_may_not_be_a_type_word(self) -> None:
         for text in ("int int(void)", "int const(void)", "int struct(void)"):
             with self.subTest(text=text), self.assertRaises(ct.ParseError):

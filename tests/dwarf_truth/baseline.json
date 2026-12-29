@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "harness": "eb7a21238e65c4ac2eab65305d8302a2ab25f009d0d70814b216d9cc9cb024df",
+ "harness": "92013f0c05c4cd423482cbf16ee27aa2943f9320897148d5d9c5601f93b15a69",
  "toolchain": {
   "gcc aarch64": "aarch64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
   "gcc x86-64": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
@@ -49,7 +49,8 @@
   "GRADER (ruling 2026-12-27, D883 widened): `r2sleigh_unproven_u8*` is marked against a source pointer of any depth, no longer of depth one alone; an integer, a struct and an array stay silently wrong. No recorded fact can move: the spelling is in 0 of the 33588 answers 32bfe0bfb's r2s gives over the 192 cells, and the two harnesses grade those answers alike, fact by fact. Only the fingerprint is recorded",
   "ENGINE (ruling 2026-12-28, D884): a printed type states only what is declared, so 26702 facts recorded correct become marked: 7968 signature.param_type, 17905 struct.member, 824 locals.slot_type, 5 signature.return, in 341 cell-and-class entries. Only these moves are recorded. The 150 standing falls keep their size and the 10 standing silent facts still print red; no silent fact and no gain is recorded",
   "GRADER (ruling 2026-12-28, D889): a record's members are read under its tag or its typedef's name, and each is compared as before. No recorded fact can move: a typedef names a record in 0 of the 33588 answers 5b27e9906's r2s gives over the 192 stripped cells, and the two harnesses grade those answers alike, fact by fact. Only the fingerprint is recorded",
-  "GRADER (ruling 2026-12-29, D896, D897, D898): an array of records is one member of its full size, its count, element name and element members compared; the const a local's or an array member's pointer points at is compared; a function pointer result is read as C spells it. The two harnesses grade the same saved answers of 55e9536f4's r2s over the 192 stripped cells, and 12 facts move, all by D898: loops, switches and cases of sqlite's memdbDlSym and apndDlSym, whose source definitions had no control shape, enter the truth in x86-64/O0/sqlite and aarch64/O0/sqlite and are correct. Only these moves are recorded. No fact turns silent and no regression is absorbed"
+  "GRADER (ruling 2026-12-29, D896, D897, D898): an array of records is one member of its full size, its count, element name and element members compared; the const a local's or an array member's pointer points at is compared; a function pointer result is read as C spells it. The two harnesses grade the same saved answers of 55e9536f4's r2s over the 192 stripped cells, and 12 facts move, all by D898: loops, switches and cases of sqlite's memdbDlSym and apndDlSym, whose source definitions had no control shape, enter the truth in x86-64/O0/sqlite and aarch64/O0/sqlite and are correct. Only these moves are recorded. No fact turns silent and no regression is absorbed",
+  "GRADER (D896, a correction): a member stated only in part inside an element of an array of records makes the array missing, where the grader called it correct. The two harnesses grade the same saved answers of three r2s builds (55e9536f4's and two later ones) over the 192 debug and 192 stripped cells, and 0 facts move. Only the fingerprint is recorded"
  ],
  "cells": {
   "aarch64/O0/bzip2": {

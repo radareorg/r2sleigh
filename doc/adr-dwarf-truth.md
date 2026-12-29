@@ -295,7 +295,7 @@ each such array whole, and `struct.member` compares it as one member (ROADMAP D8
 | the same offset, size, count and element name, and every member of the element right | correct |
 | another count, element name, offset or size, `struct T t` for `struct T t[1]`, or `t[6]` for `t[2][3]` | silently wrong |
 | the array right and a member of the element wrong | silently wrong |
-| the array right, and in the element a missing member, a union, a bit-field or a type DWARF only declares | missing |
+| the array right, and in the element a member missing or stated only in part (`int32_t a;` and padding for `int a[4]`), a union, a bit-field or a type DWARF only declares | missing |
 
 The element is compared by name, as a pointer's target is, and then member by member, so a record under the right name
 with a wrong body does not pass. Arrays inside the element are compared the same way. Every other member, and

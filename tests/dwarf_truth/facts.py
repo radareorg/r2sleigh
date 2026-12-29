@@ -262,16 +262,25 @@ def innermost(dwarf, ty: c_types.CType | None, type_offset: int | None) -> tuple
     return ty, type_offset
 
 
+def stated_whole(said: Said, record: str, offset: int, size: int) -> bool:
+    """r2s's C states every byte of a member of ``record``: as one array of records, or by the members laid inside it."""
+    laid = [m[:2] for m in said.structs.get(record, []) if m != source_verdict.UNKNOWN]
+    inside = sum(width for at, width in laid if offset <= at and at + width <= offset + size)
+    return inside == size or (offset, size) in [m[:2] for m in said.arrays.get(record, [])]
+
+
 def record_array(dwarf, label: str, expected: c_types.CType, element: str, element_offset: int | None,
                  actual: c_types.CType, said: Said) -> Fact:
     """An array of records r2s states over the source's whole extent: its count and its element's name as one type, then
     the element's own members, the worst of which is the fact. A part of the element nothing here compares (a union, a
-    bit-field, a member r2s leaves out) makes it missing at best, and hides no wrong member. O(the element's members)."""
+    bit-field, a member r2s leaves out or states only in part) makes it missing at best, and hides no wrong member.
+    O(the element's members * r2s's)."""
     laid = truths.record_members(dwarf, dwarf.strip(element_offset))
     members, unstated = laid if laid is not None else ([], [])
     judged = [judge_type("struct.member", label, expected, actual, False),
               *laid_facts(dwarf, label, members, element, said)]
-    if not members or unstated or any(not scalar(member[2]) for member in members):
+    if not members or unstated or any(not scalar(member[2]) or not stated_whole(said, element, *member[:2])
+                                      for member in members):
         judged.append(Fact("struct.member", "missing", label))
     order = ("silently_wrong", "marked", "missing", "correct")
     return dataclasses.replace(min(judged, key=lambda fact: order.index(fact.verdict)), label=label)
