@@ -526,6 +526,23 @@ compared, the gate exits 2, and only a full run re-records it, with `--truth-cha
 `history`. Exit 2 is a gate that cannot grade: a failed build, a different toolchain, a changed harness, or a fact
 count that moved.
 
+**Labels on the default (ruling 2026-12-29, ROADMAP D901).** Three `control.cases` facts the base states correctly and
+the head states silently wrong are accepted by name, once. Any other new wrong case count still blocks. In each, the
+source writes a case on the default's own statements, and the table's row for it holds the default's address, as a
+hole's row does ([structure ADR](adr-structure-dominator-tree.md) §4, "Table holes").
+
+| Cell | Function | Build | Source | Printed | Read in the binary |
+|---|---|---|---|---|---|
+| x86-64/O0/zstd | `ZSTD_nextInputType`, 0x54419e | stripped | 8 | 6 | `ja 0x5441c6` at 0x5441b7; rows 0 and 1 of the table at 0x56c0f8 hold 0x5441c6 |
+| x86-64/O0/zstd | the same | debug | 8 | 6 | the same |
+| x86-64/O0/sbase-sed | `match_addr`, 0x404d21 | debug | 6 | 5 | `ja 0x404d4a` at 0x404d3b; row 0 of the table at 0x40f290 holds 0x404d4a |
+
+Only the stripped fact has a `judged.json` entry, because the gate grades stripped builds alone. Stripped, `match_addr`
+is marked and so is no silent fact, and an entry for it would be stale. Its cell's correct count falls from 72 to 71,
+which no entry admits, so the full tier still reports that fall. A judged entry admits its fact to a re-record only: a
+run without `--accept-baseline` names it `judged` and still exits 1. `Silent Facts vs Base` reads the fast tier's
+report, which holds neither program.
+
 ## Cost
 
 Measured on the build host (64 cores) with the CI-profile r2s:

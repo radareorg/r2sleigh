@@ -135,6 +135,11 @@
    "cell": "x86-64/O2/bzip2",
    "fact": "signature.param_type: main parameter 1",
    "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x401562: `mov %rsi,%rbx`, then `mov (%rbx),%rsi` (0x401628) and `lea 0x8(%rbx),%r12`: argv, an array of pointers read 8 bytes at a time; r2s states r2sleigh_word_u64*, a pointer to words, the char* pointee not recovered (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "x86-64/O0/zstd",
+   "fact": "control.cases: ZSTD_nextInputType cases",
+   "reason": "D901 (ruling 2026-12-29): r2s prints 6 of the source's 8 cases, because the source writes `case ZSTDds_getFrameHeaderSize:` and `case ZSTDds_decodeFrameHeader:` on the default's own statements. 0x5441b4: `cmp $0x7,%eax`, then `ja 0x5441c6` is the default. 0x5441c3 jumps through the table at 0x56c0f8, whose rows 0 and 1 both hold 0x5441c6. A row no case names (a hole) holds the same address, so the binary does not state the two labels."
   }
  ]
 }

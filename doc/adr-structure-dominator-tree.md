@@ -140,8 +140,15 @@ the listing's labels are about the table. r2dec reads the certificate through `S
 The binary does not tell a hole from a case the source writes on the default's own statements (`case 5: default:`):
 both are rows with the default's address. r2s prints neither, since the C means the same and the table states no such
 label. A switch whose source writes them therefore prints fewer cases than its source: sbase-sed's `match_addr`
-(`default: case IGNORE: return 0;`, x86-64 -O0) prints 5 of 6, zstd's `ZSTD_nextInputType` 6 of 8. Cost: O(rows + operations of the
-dispatch's block + merges of the default's).
+(`default: case IGNORE: return 0;`, x86-64 -O0) prints 5 of 6, zstd's `ZSTD_nextInputType` 6 of 8.
+
+Limit: without a guard's certificate the holes stay cases. The certificate wants the guard to compare the dispatch's own
+selector value and the table's values to run from 0. clang at -O0 tests the selector and then reloads it from its slot
+for the jump, which is probably why most of its holes stay cases: of the test functions with a table and holes, 1 of 29
+(aarch64) and 4 of 26 (x86-64) lose them, against 24 to 26 of about 28 at -O1 to -O3. `pdf` still lists every row of a
+table, holes included, in its case labels and its count.
+
+Cost: O(rows + operations of the dispatch's block + merges of the default's).
 
 ### §5 The quality layer
 
