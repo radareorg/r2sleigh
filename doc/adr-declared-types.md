@@ -80,6 +80,9 @@ would be a false claim, so the node names what it lacks (`r2source::SourceTypeLo
   `pddj` carries them in `verdict.unheld_types`.
 - A global is refused with `DataObjectTypeRefusal::IncompleteSourceType`.
 - `callback *` is held whole: `int32_t (**slot)(int32_t)`.
+- One speller writes every C type, alone or around a name (`r2types::c_object_declaration`). It walks the type from the
+  outside in, one level a step, so it ends on every type. Clang states the `const` of `const row` on the array and gcc
+  on its element; both print on the element, where C17 6.7.3p9 puts it: `const int32_t (*p)[4]`.
 - A pointer to a type the graph cannot place at all is still `void*`, as for a C++ class above.
 
 `_Bool` is a kind of its own. C converts to it by `!= 0` over the whole operand, and the ABI states the low byte, so a

@@ -348,87 +348,134 @@ pub(crate) fn to_c_type_like(arena: &TypeArena, ty: TypeId) -> CTypeLike {
     }
 }
 
+/// The type alone: its abstract declarator, as a cast or a parameter list writes it.
 pub(crate) fn render_c_type_like(ty: &CTypeLike) -> String {
-    match ty {
-        CTypeLike::Void => "void".to_string(),
-        // `_Bool`, not `bool`: this spelling goes into the C the decompiler
-        // emits, and that translation unit carries no `#include <stdbool.h>`.
-        // `bool` is a macro from that header, while `_Bool` is a keyword every
-        // C99 and later compiler accepts on its own. The parser above reads
-        // both spellings back, so nothing that consumes this text loses.
-        CTypeLike::Bool => "_Bool".to_string(),
-        CTypeLike::Int {
-            bits: 128,
-            signedness: Signedness::Signed,
-        } => "__int128_t".to_string(),
-        CTypeLike::Int {
-            bits,
-            signedness: Signedness::Signed,
-        } => format!("int{bits}_t"),
-        // C has no integer of an unstated sign, so the unproven carrier's name stands (D884).
-        CTypeLike::Int {
-            bits,
-            signedness: Signedness::Unknown,
-        } => format!("r2sleigh_unproven_u{bits}"),
-        // A 128-bit integer has exactly one spelling a C compiler accepts, and
-        // `uint128_t` is not it. `r2dec` already knew this for the C it emits;
-        // this renderer feeds radare2's type database, which had been getting a
-        // type name no compiler would take.
-        CTypeLike::Int {
-            bits: 128,
-            signedness: Signedness::Unsigned,
-        } => "__uint128_t".to_string(),
-        CTypeLike::Int {
-            bits,
-            signedness: Signedness::Unsigned,
-        } => format!("uint{bits}_t"),
-        CTypeLike::Float(32) => "float".to_string(),
-        CTypeLike::Float(64) => "double".to_string(),
-        CTypeLike::Float(bits) => format!("float{bits}"),
-        CTypeLike::BitVector(bits) => format!("struct {}", bit_vector_tag(*bits)),
-        CTypeLike::Pointer(inner) if declares_inside(inner) => c_object_declaration(ty, ""),
-        CTypeLike::Pointer(inner) => format!("{}*", render_c_type_like(inner)),
-        CTypeLike::Array(inner, Some(size)) => format!("{}[{}]", render_c_type_like(inner), size),
-        CTypeLike::Array(inner, None) => format!("{}[]", render_c_type_like(inner)),
-        CTypeLike::Struct(name) => name.spelled("struct"),
-        CTypeLike::Union(name) => name.spelled("union"),
-        CTypeLike::Enum(name) => format!("enum {name}"),
-        CTypeLike::Typedef { name, .. } => name.clone(),
-        CTypeLike::Const(inner) if declares_inside(inner) => c_object_declaration(ty, ""),
-        // A const pointer's qualifier follows its `*`: before the type it would qualify the target.
-        CTypeLike::Const(inner) if matches!(**inner, CTypeLike::Pointer(_)) => {
-            format!("{} const", render_c_type_like(inner))
+    c_object_declaration(ty, "")
+}
+
+/// The one speller of a C type (C17 6.7.6, 6.7.7): a declaration of `name`, or the type alone where
+/// that is empty. Each step enters a strict part of `ty`, so it ends, in O(type) steps.
+pub fn c_object_declaration(ty: &CTypeLike, name: &str) -> String {
+    let list = |params: &[CTypeLike]| match params.is_empty() {
+        // Proven to take nothing; an empty list would leave the parameters unstated.
+        true => "(void)".to_string(),
+        false => {
+            let params: Vec<_> = params.iter().map(render_c_type_like).collect();
+            format!("({})", params.join(", "))
         }
-        CTypeLike::Const(inner) => format!("const {}", render_c_type_like(inner)),
-        CTypeLike::Function { ret, params } => {
-            // A function proven to take nothing is spelled `(void)`. An empty
-            // list says the arguments are unspecified, which is a weaker claim
-            // than the one the call site proved, and C23 removed it.
-            let params = if params.is_empty() {
-                "void".to_string()
-            } else {
-                params
-                    .iter()
-                    .map(render_c_type_like)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            format!("{}(*)({params})", render_c_type_like(ret))
-        }
-        // The empty list is the declaration's own: it states no parameters (C17's `int (*)()`).
-        CTypeLike::UnprototypedFunction(ret) => format!("{}(*)()", render_c_type_like(ret)),
-        CTypeLike::Unknown => "/* unknown */".to_string(),
+    };
+    let mut declarator = Declarator::of(name);
+    let mut ty = ty;
+    let specifier = loop {
+        ty = match ty {
+            CTypeLike::Const(inner) => {
+                declarator.constant = true;
+                inner
+            }
+            CTypeLike::Pointer(target) => {
+                declarator.point();
+                target
+            }
+            CTypeLike::Array(element, extent) => {
+                let extent = extent.map(|extent| extent.to_string()).unwrap_or_default();
+                declarator.suffix(&format!("[{extent}]"));
+                element
+            }
+            // Both are the model's pointer to code, so each is a `*` and its parameters.
+            CTypeLike::Function { ret, params } => {
+                declarator.point();
+                declarator.suffix(&list(params));
+                ret
+            }
+            CTypeLike::UnprototypedFunction(ret) => {
+                declarator.point();
+                declarator.suffix("()");
+                ret
+            }
+            CTypeLike::Void => break "void".to_string(),
+            // The unit includes no `<stdbool.h>`, whose macro `bool` is.
+            CTypeLike::Bool => break "_Bool".to_string(),
+            CTypeLike::Int { bits, signedness } => break integer_name(*bits, *signedness),
+            CTypeLike::Float(32) => break "float".to_string(),
+            CTypeLike::Float(64) => break "double".to_string(),
+            CTypeLike::Float(bits) => break format!("float{bits}"),
+            CTypeLike::BitVector(bits) => break format!("struct {}", bit_vector_tag(*bits)),
+            CTypeLike::Struct(name) => break name.spelled("struct"),
+            CTypeLike::Union(name) => break name.spelled("union"),
+            CTypeLike::Enum(name) => break format!("enum {name}"),
+            CTypeLike::Typedef { name, .. } => break name.clone(),
+            CTypeLike::Unknown => break "/* unknown */".to_string(),
+        };
+    };
+    declarator.declares(&specifier)
+}
+
+/// C has no integer of an unstated sign, so the unproven carrier's name stands (D884), and spells a
+/// 128-bit one only as the compilers' `__int128_t`.
+fn integer_name(bits: u32, signedness: Signedness) -> String {
+    match (bits, signedness) {
+        (_, Signedness::Unknown) => format!("r2sleigh_unproven_u{bits}"),
+        (128, Signedness::Signed) => "__int128_t".to_string(),
+        (128, Signedness::Unsigned) => "__uint128_t".to_string(),
+        (_, Signedness::Signed) => format!("int{bits}_t"),
+        (_, Signedness::Unsigned) => format!("uint{bits}_t"),
     }
 }
 
-/// Whether C writes the declarator of a pointer to `ty`, or of a `const` one, inside `ty`'s own.
-fn declares_inside(ty: &CTypeLike) -> bool {
-    match ty {
-        CTypeLike::Array(..) | CTypeLike::Function { .. } | CTypeLike::UnprototypedFunction(_) => {
-            true
+/// What C writes around a name, gathered from the outermost level of its type inward.
+struct Declarator<'a> {
+    name: &'a str,
+    /// Closed groups before the name, the nearest to it first.
+    before: Vec<&'static str>,
+    after: String,
+    /// The `*`s no group holds yet, the nearest to the name first, and whether each is `const`.
+    pointers: Vec<bool>,
+    /// A `const` read for the next level inward; an array's is its element's (C17 6.7.3p9).
+    constant: bool,
+}
+
+impl<'a> Declarator<'a> {
+    fn of(name: &'a str) -> Self {
+        Self {
+            name,
+            before: Vec::new(),
+            after: String::new(),
+            pointers: Vec::new(),
+            constant: false,
         }
-        CTypeLike::Pointer(inner) | CTypeLike::Const(inner) => declares_inside(inner),
-        _ => false,
+    }
+
+    fn point(&mut self) {
+        self.pointers.push(std::mem::take(&mut self.constant));
+    }
+
+    /// `[4]` or `(int32_t)`, which binds tighter than a `*`, so the open ones are grouped first.
+    fn suffix(&mut self, text: &str) {
+        if !self.pointers.is_empty() {
+            for constant in self.pointers.drain(..) {
+                let last = self.name.is_empty() && self.before.is_empty();
+                self.before
+                    .extend(constant.then_some(if last { "const" } else { "const " }));
+                self.before.push("*");
+            }
+            self.before.push("(");
+            self.after.push(')');
+        }
+        self.after.push_str(text);
+    }
+
+    /// The whole declaration, whose innermost level is `specifier`.
+    fn declares(self, specifier: &str) -> String {
+        let mut text = String::from(if self.constant { "const " } else { "" });
+        text.push_str(specifier);
+        for constant in self.pointers.iter().rev() {
+            text.push_str(if *constant { "* const" } else { "*" });
+        }
+        text.push_str(if self.name.is_empty() { "" } else { " " });
+        text.extend(self.before.iter().rev().copied());
+        text.push_str(self.name);
+        text.push_str(&self.after);
+        text
     }
 }
 
@@ -459,73 +506,6 @@ pub fn spellable_c_type_like(ty: &CTypeLike, machine_bits: u32) -> CTypeLike {
                 .collect(),
         },
         other => other.clone(),
-    }
-}
-
-/// A declaration of `name` at this type, as C spells it.
-///
-/// C puts the identifier *inside* the declarator rather than after the type,
-/// and only a scalar or a pointer to one makes the two look the same. An array
-/// takes its extent after the name, and a function pointer wraps the name --
-/// `void (*handler)(void)`, never `void(*)(void) handler`, which is what
-/// appending the name to the type spelling produced.
-pub fn c_object_declaration(ty: &CTypeLike, name: &str) -> String {
-    let mut declarator = name.to_string();
-    let mut element = ty;
-    loop {
-        match element {
-            CTypeLike::Array(inner, extent) => {
-                declarator.push('[');
-                if let Some(extent) = extent {
-                    declarator.push_str(&extent.to_string());
-                }
-                declarator.push(']');
-                element = inner;
-            }
-            // `Function` is the model's spelling for a pointer to function, so
-            // the name goes where that pointer's `*` is.
-            CTypeLike::Function { ret, params } => {
-                let params = if params.is_empty() {
-                    "void".to_string()
-                } else {
-                    params
-                        .iter()
-                        .map(render_c_type_like)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                declarator = format!("(*{declarator})({params})");
-                element = ret;
-            }
-            CTypeLike::UnprototypedFunction(ret) => {
-                declarator = format!("(*{declarator})()");
-                element = ret;
-            }
-            // A pointer binds looser than the array that follows it, so it needs the
-            // parentheses C would otherwise read the other way.
-            CTypeLike::Pointer(inner) if matches!(**inner, CTypeLike::Array(..)) => {
-                declarator = format!("(*{declarator})");
-                element = inner;
-            }
-            // Any other level goes in the parentheses the inner declarator opens.
-            CTypeLike::Pointer(inner) if declares_inside(inner) => {
-                declarator = format!("*{declarator}");
-                element = inner;
-            }
-            CTypeLike::Const(inner)
-                if declares_inside(inner) && !matches!(**inner, CTypeLike::Array(..)) =>
-            {
-                let space = if declarator.is_empty() { "" } else { " " };
-                declarator = format!("const{space}{declarator}");
-                element = inner;
-            }
-            _ => break,
-        }
-    }
-    let base = render_c_type_like(element);
-    match declarator.is_empty() || name.is_empty() {
-        true => format!("{base}{declarator}"),
-        false => format!("{base} {declarator}"),
     }
 }
 
@@ -970,6 +950,12 @@ fn parse_normalized(spelling: &str, ptr_bits: u32) -> Option<CTypeLike> {
             return is_c_type_identifier(name).then(|| build(name.to_string()));
         }
     }
+    if let Some((ret, rest)) = spelling.split_once("(*[")
+        && let Some((len, params)) = rest.split_once("])")
+    {
+        let code = parse_normalized(&format!("{ret}(*){params}"), ptr_bits)?;
+        return Some(CTypeLike::Array(Box::new(code), len.parse().ok()));
+    }
     if spelling.contains("(**)") {
         let code = parse_normalized(&spelling.replace("(**)", "(*)"), ptr_bits)?;
         return Some(CTypeLike::Pointer(Box::new(code)));
@@ -1296,6 +1282,180 @@ mod tests {
             assert_eq!(c_object_declaration(&ty, "p"), declared);
             assert_eq!(render_c_type_like(&ty), spelled);
         }
+    }
+
+    /// Each spelling is hand-written; an array's const is its element's (C17 6.7.3p9).
+    #[test]
+    fn a_declarator_nests_as_c_reads_it() {
+        let (constant, to) = (|ty| CTypeLike::Const(Box::new(ty)), CTypeLike::ptr);
+        let array = |ty, extent| CTypeLike::Array(Box::new(ty), extent);
+        let code = |ret, params: &[CTypeLike]| CTypeLike::Function {
+            ret: Box::new(ret),
+            params: params.into(),
+        };
+        let int = CTypeLike::i32;
+        let row = || array(int(), Some(4));
+        for (ty, declared, spelled) in [
+            (constant(row()), "const int32_t p[4]", "const int32_t[4]"),
+            (
+                constant(constant(int())),
+                "const int32_t p",
+                "const int32_t",
+            ),
+            (
+                to(constant(row())),
+                "const int32_t (*p)[4]",
+                "const int32_t(*)[4]",
+            ),
+            (
+                constant(to(constant(array(row(), Some(2))))),
+                "const int32_t (*const p)[2][4]",
+                "const int32_t(*const)[2][4]",
+            ),
+            (
+                constant(array(to(int()), Some(2))),
+                "int32_t* const p[2]",
+                "int32_t* const[2]",
+            ),
+            (array(row(), None), "int32_t p[][4]", "int32_t[][4]"),
+            (
+                array(code(int(), &[]), Some(3)),
+                "int32_t (*p[3])(void)",
+                "int32_t(*[3])(void)",
+            ),
+            (
+                code(to(constant(row())), &[to(row())]),
+                "const int32_t (*(*p)(int32_t(*)[4]))[4]",
+                "const int32_t(*(*)(int32_t(*)[4]))[4]",
+            ),
+            (
+                code(code(CTypeLike::Void, &[int()]), &[]),
+                "void (*(*p)(void))(int32_t)",
+                "void(*(*)(void))(int32_t)",
+            ),
+            (
+                CTypeLike::UnprototypedFunction(Box::new(to(CTypeLike::Bool))),
+                "_Bool* (*p)()",
+                "_Bool*(*)()",
+            ),
+        ] {
+            assert_eq!(c_object_declaration(&ty, "p"), declared);
+            assert_eq!(render_c_type_like(&ty), spelled);
+        }
+    }
+
+    /// `ty` named by a chain of typedefs, one level each, or nothing where C has no such type.
+    fn typedef_chain(ty: &CTypeLike, lines: &mut Vec<String>, tag: usize) -> Option<String> {
+        fn extent(ty: &CTypeLike) -> Option<Option<usize>> {
+            match ty.unqualified() {
+                CTypeLike::Array(_, extent) => Some(*extent),
+                _ => None,
+            }
+        }
+        let is_void = |ty: &CTypeLike| matches!(ty.unqualified(), CTypeLike::Void);
+        let mut named = |ty: &CTypeLike| typedef_chain(ty, lines, tag);
+        let declared = match ty {
+            CTypeLike::Const(inner) => format!("const {} @", named(inner)?),
+            CTypeLike::Pointer(inner) => format!("{} *@", named(inner)?),
+            CTypeLike::Array(inner, _) if is_void(inner) || extent(inner) == Some(None) => {
+                return None;
+            }
+            CTypeLike::Array(inner, Some(extent)) => format!("{} @[{extent}]", named(inner)?),
+            CTypeLike::Array(inner, None) => format!("{} @[]", named(inner)?),
+            CTypeLike::Function { ret, params } => {
+                if extent(ret).is_some() || params.iter().any(is_void) {
+                    return None;
+                }
+                let ret = named(ret)?;
+                let params = params.iter().map(named).collect::<Option<Vec<_>>>()?;
+                let params = match params.is_empty() {
+                    true => "void".to_owned(),
+                    false => params.join(", "),
+                };
+                format!("{ret} (*@)({params})")
+            }
+            CTypeLike::UnprototypedFunction(ret) if extent(ret).is_some() => return None,
+            CTypeLike::UnprototypedFunction(ret) => format!("{} (*@)()", named(ret)?),
+            leaf => format!("{leaf} @"),
+        };
+        let name = format!("t{tag}_{}", lines.len());
+        lines.push(format!("typedef {};", declared.replace('@', &name)));
+        Some(name)
+    }
+
+    /// Every shape three levels deep, redeclared beside its typedef chain: C refuses the second
+    /// declaration of an object at another type.
+    #[test]
+    fn every_nested_spelling_is_the_type_c_builds_level_by_level() {
+        let Some(cc) = ["cc", "gcc", "clang"].into_iter().find(|cc| {
+            let ran = std::process::Command::new(cc).arg("--version").output();
+            ran.is_ok_and(|out| out.status.success())
+        }) else {
+            eprintln!("note: no C compiler here; the nested spellings are not compared");
+            return;
+        };
+        let mut level = vec![
+            CTypeLike::i32(),
+            CTypeLike::Void,
+            CTypeLike::Struct(AggregateName::tag("s")),
+        ];
+        let mut unit = "#include <stdint.h>\nstruct s { int a; };\n".to_owned();
+        let mut compared = 0;
+        for _ in 0..=3 {
+            for ty in &level {
+                let mut lines = Vec::new();
+                let Some(chain) = typedef_chain(ty, &mut lines, compared) else {
+                    continue;
+                };
+                if matches!(ty.unqualified(), CTypeLike::Void) {
+                    continue;
+                }
+                let name = format!("p{compared}");
+                unit += &lines.join(" ");
+                unit += &format!(
+                    " extern {chain} {name}; extern {}; extern __typeof__({}) {name};\n",
+                    c_object_declaration(ty, &name),
+                    render_c_type_like(ty)
+                );
+                compared += 1;
+            }
+            level = (level.iter())
+                .flat_map(|ty| {
+                    let inner = || Box::new(ty.clone());
+                    [
+                        CTypeLike::Const(inner()),
+                        CTypeLike::Pointer(inner()),
+                        CTypeLike::Array(inner(), Some(4)),
+                        CTypeLike::Array(inner(), None),
+                        CTypeLike::UnprototypedFunction(inner()),
+                        CTypeLike::Function {
+                            ret: inner(),
+                            params: Box::new([]),
+                        },
+                        CTypeLike::Function {
+                            ret: Box::new(CTypeLike::Void),
+                            params: Box::new([ty.clone(), CTypeLike::i32()]),
+                        },
+                    ]
+                })
+                .collect();
+        }
+        assert!(compared > 700, "{compared} shapes compared");
+        let dir = std::env::temp_dir().join(format!("r2types-spellings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory for the unit");
+        let source = dir.join("spellings.c");
+        std::fs::write(&source, unit).expect("the unit is written");
+        let ran = std::process::Command::new(cc)
+            .args(["-std=gnu11", "-w", "-fsyntax-only"])
+            .arg(&source)
+            .output()
+            .expect("the compiler runs");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
     }
 
     /// `p[i]` needs a complete element: through `void *` it is not C, and a

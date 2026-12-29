@@ -29,6 +29,6 @@ fn interproc_summary_name_does_not_prune_generated_surplus_slots() {
         diagnostics: TypeAnalysisDiagnostics::default(),
     });
 
-    assert_eq!(spelled_ret(&spelled_signature(&analysis).ret_type), "bool");
+    assert_eq!(spelled_ret(&spelled_signature(&analysis).ret_type), "_Bool");
     assert_eq!(spelled_signature(&analysis).params.len(), 2);
 }

@@ -343,6 +343,18 @@ pub(crate) fn materialize_signature_type_like(ty: CTypeLike, ptr_bits: u32) -> C
                 len,
             )
         }
+        CTypeLike::Const(inner) => {
+            CTypeLike::Const(Box::new(materialize_signature_type_like(*inner, ptr_bits)))
+        }
+        CTypeLike::Function { ret, params } => CTypeLike::Function {
+            ret: Box::new(materialize_signature_type_like(*ret, ptr_bits)),
+            params: (params.into_iter())
+                .map(|param| materialize_signature_type_like(param, ptr_bits))
+                .collect(),
+        },
+        CTypeLike::UnprototypedFunction(ret) => CTypeLike::UnprototypedFunction(Box::new(
+            materialize_signature_type_like(*ret, ptr_bits),
+        )),
         CTypeLike::Unknown => crate::unproven_parameter(ptr_bits.max(8)),
         CTypeLike::Struct(name) if is_unmaterialized_aggregate_name(name.identifier()) => {
             crate::unproven_parameter(ptr_bits.max(8))
@@ -393,9 +405,13 @@ pub(crate) fn resolve_builtin_typedefs(ty: CTypeLike, ptr_bits: u32) -> CTypeLik
                 target => Some(target.clone()),
             };
             let is_plain_c_int = matches!(name.trim().to_ascii_lowercase().as_str(), "int");
+            // `<stdbool.h>` names `_Bool` so.
+            let is_bool = |target: &CTypeLike| name == "bool" && *target == CTypeLike::Bool;
             match target {
                 Some(target)
-                    if is_plain_c_int || render_signature_type(&target, ptr_bits) == name =>
+                    if is_plain_c_int
+                        || is_bool(&target)
+                        || render_signature_type(&target, ptr_bits) == name =>
                 {
                     target
                 }
@@ -415,81 +431,9 @@ pub(crate) fn resolve_builtin_typedefs(ty: CTypeLike, ptr_bits: u32) -> CTypeLik
     }
 }
 
+/// How a signature's type spells, once what it leaves unstated is the word it occupies.
 pub(crate) fn render_signature_type(ty: &CTypeLike, ptr_bits: u32) -> String {
-    match materialize_signature_type_like(ty.clone(), ptr_bits) {
-        CTypeLike::Const(inner) => format!("const {}", render_signature_type(&inner, ptr_bits)),
-        CTypeLike::Void => "void".to_string(),
-        CTypeLike::Bool => "bool".to_string(),
-        CTypeLike::Int {
-            bits: 8,
-            signedness: Signedness::Signed,
-        } => "int8_t".to_string(),
-        CTypeLike::Int {
-            bits: 16,
-            signedness: Signedness::Signed,
-        } => "int16_t".to_string(),
-        CTypeLike::Int {
-            bits: 32,
-            signedness: Signedness::Signed,
-        } => "int32_t".to_string(),
-        CTypeLike::Int {
-            bits: 64,
-            signedness: Signedness::Signed,
-        } => "int64_t".to_string(),
-        // The one spelling of a 128-bit integer a C compiler accepts, as
-        // `render_c_type_like` spells it; `int128_t` is not one.
-        CTypeLike::Int {
-            bits: 128,
-            signedness: Signedness::Signed,
-        } => "__int128_t".to_string(),
-        CTypeLike::Int {
-            bits,
-            signedness: Signedness::Signed,
-        } => format!("int{bits}_t"),
-        CTypeLike::Int {
-            bits: 8,
-            signedness: Signedness::Unsigned,
-        } => "uint8_t".to_string(),
-        CTypeLike::Int {
-            bits: 16,
-            signedness: Signedness::Unsigned,
-        } => "uint16_t".to_string(),
-        CTypeLike::Int {
-            bits: 32,
-            signedness: Signedness::Unsigned,
-        } => "uint32_t".to_string(),
-        CTypeLike::Int {
-            bits: 64,
-            signedness: Signedness::Unsigned,
-        } => "uint64_t".to_string(),
-        CTypeLike::Int {
-            bits: 128,
-            signedness: Signedness::Unsigned,
-        } => "__uint128_t".to_string(),
-        CTypeLike::Int {
-            bits,
-            signedness: Signedness::Unsigned,
-        } => format!("uint{bits}_t"),
-        CTypeLike::Float(32) => "float".to_string(),
-        CTypeLike::Float(64) => "double".to_string(),
-        CTypeLike::Float(bits) => format!("float{bits}"),
-        CTypeLike::BitVector(bits) => format!("struct {}", crate::convert::bit_vector_tag(bits)),
-        CTypeLike::Pointer(inner) => format!("{}*", render_signature_type(&inner, ptr_bits)),
-        CTypeLike::Array(inner, Some(size)) => {
-            format!("{}[{}]", render_signature_type(&inner, ptr_bits), size)
-        }
-        CTypeLike::Array(inner, None) => format!("{}[]", render_signature_type(&inner, ptr_bits)),
-        CTypeLike::Struct(name) => name.spelled("struct"),
-        CTypeLike::Union(name) => name.spelled("union"),
-        CTypeLike::Enum(name) => format!("enum {name}"),
-        CTypeLike::Typedef { name, .. } => name,
-        CTypeLike::Function { .. } | CTypeLike::UnprototypedFunction(_) => "void (*)()".to_string(),
-        CTypeLike::Unknown
-        | CTypeLike::Int {
-            signedness: Signedness::Unknown,
-            ..
-        } => crate::convert::render_c_type_like(ty),
-    }
+    crate::convert::render_c_type_like(&materialize_signature_type_like(ty.clone(), ptr_bits))
 }
 
 use crate::context::sanitize_c_identifier;
@@ -628,6 +572,43 @@ mod tests {
             &CTypeLike::Pointer(Box::new(canonical)),
             64
         ));
+    }
+
+    /// One speller owns the text; a signature adds the word an unstated part occupies.
+    #[test]
+    fn a_signature_type_spells_as_its_materialized_type() {
+        let boxed = |ty| Box::new(ty);
+        let unstated = || boxed(CTypeLike::Unknown);
+        for (ty, spelled) in [
+            (CTypeLike::Bool, "_Bool"),
+            (
+                CTypeLike::Const(boxed(CTypeLike::ptr(CTypeLike::i32()))),
+                "int32_t* const",
+            ),
+            (
+                CTypeLike::ptr(CTypeLike::Const(boxed(CTypeLike::Array(
+                    boxed(CTypeLike::i32()),
+                    Some(4),
+                )))),
+                "const int32_t(*)[4]",
+            ),
+            (CTypeLike::Const(unstated()), "const r2sleigh_unproven_u64"),
+            (
+                CTypeLike::Function {
+                    ret: unstated(),
+                    params: Box::new([CTypeLike::ptr(CTypeLike::Unknown)]),
+                },
+                "r2sleigh_unproven_u64(*)(void*)",
+            ),
+            (
+                CTypeLike::UnprototypedFunction(unstated()),
+                "r2sleigh_unproven_u64(*)()",
+            ),
+        ] {
+            assert_eq!(render_signature_type(&ty, 64), spelled);
+        }
+        let named = CTypeLike::named("bool", CTypeLike::Bool);
+        assert_eq!(resolve_builtin_typedefs(named, 64), CTypeLike::Bool);
     }
 
     /// Where comparing types differs from comparing the text they print to.

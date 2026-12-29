@@ -1,5 +1,6 @@
 //! A declared type the graph holds whole prints as declared, and one it holds incompletely claims
-//! its width alone (ROADMAP D890): `tests/fixtures/src/held_types.c`.
+//! its width alone (ROADMAP D890): `tests/fixtures/src/held_types.c`, and
+//! `declarators.c` for clang's own.
 #![cfg(feature = "sleigh")]
 
 use std::path::PathBuf;
@@ -169,4 +170,13 @@ fn a_pointer_to_a_code_pointer_keeps_both_levels() {
             "int32_t call_plain(int32_t (*f)(int32_t), int32_t x)",
         ),
     ]);
+}
+
+/// Clang states an array's `const` on the array: the spelling puts it on the element, and ends.
+#[test]
+fn a_pointer_to_a_const_array_is_spelled() {
+    let text = ran("declarators_clang_x64_O0g", "s sym.same_row;pdd;afv");
+    let cast = "return (const int32_t(*)[4])stack_m16_1;";
+    assert!(text.contains(cast), "{text}");
+    assert!(text.contains("var const int64_t(*)[2] t @"), "{text}");
 }
