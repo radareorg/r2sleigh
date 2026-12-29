@@ -262,13 +262,6 @@ def innermost(dwarf, ty: c_types.CType | None, type_offset: int | None) -> tuple
     return ty, type_offset
 
 
-def stated_whole(said: Said, record: str, offset: int, size: int) -> bool:
-    """r2s's C states every byte of a member of ``record``: as one array of records, or by the members laid inside it."""
-    laid = [m[:2] for m in said.structs.get(record, []) if m != source_verdict.UNKNOWN]
-    inside = sum(width for at, width in laid if offset <= at and at + width <= offset + size)
-    return inside == size or (offset, size) in [m[:2] for m in said.arrays.get(record, [])]
-
-
 def record_array(dwarf, label: str, expected: c_types.CType, element: str, element_offset: int | None,
                  actual: c_types.CType, said: Said) -> Fact:
     """An array of records r2s states over the source's whole extent: its count and its element's name as one type, then
@@ -279,11 +272,18 @@ def record_array(dwarf, label: str, expected: c_types.CType, element: str, eleme
     members, unstated = laid if laid is not None else ([], [])
     judged = [judge_type("struct.member", label, expected, actual, False),
               *laid_facts(dwarf, label, members, element, said)]
-    if not members or unstated or any(not scalar(member[2]) or not stated_whole(said, element, *member[:2])
-                                      for member in members):
+    if not members or unstated or any(not scalar(member[2]) for member in members):
         judged.append(Fact("struct.member", "missing", label))
     order = ("silently_wrong", "marked", "missing", "correct")
     return dataclasses.replace(min(judged, key=lambda fact: order.index(fact.verdict)), label=label)
+
+
+def separate_members(label: str, offset: int, size: int, stated: list) -> Fact:
+    """A scalar array r2s states by single elements, each right: wrong where they fill it, missing where they do not."""
+    if sum(m[1] for m in stated) != size:
+        return Fact("struct.member", "missing", label)
+    return Fact("struct.member", "silently_wrong", label, "separate_members",
+                f": expected one array of {size} bytes at {offset}, said {len(stated)} members")
 
 
 def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CType | None, said: Said | None):
@@ -331,11 +331,12 @@ def laid_facts(dwarf, of: str, members: list, record: str | None, said: Said | N
         elif exact:
             yield Fact("struct.member", "correct", label)
         elif overlap and elements and width and inside and all((m[0] - offset) % width == 0 and m[1] == width for m in overlap):
-            # Elements of a scalar array stated one by one: each is graded by the element's type.
+            # Elements of a scalar array stated one by one: each is graded by the element's type, and none is an array.
             judged = [judge_type("struct.member", label, element, m[2], False, pointee_of(dwarf, element_offset, said))
                       for m in overlap]
             # The worst element is the fact: a marked one hides no silent one after it.
-            yield min(judged, key=lambda fact: ("silently_wrong", "marked", "correct").index(fact.verdict))
+            worst = min(judged, key=lambda fact: ("silently_wrong", "marked", "correct").index(fact.verdict))
+            yield worst if worst.verdict != "correct" else separate_members(label, offset, size, overlap)
         elif overlap and not scalar(ty) and inside:
             # Part of an array or a union stated, inside it: what it says of the whole is not graded.
             yield Fact("struct.member", "missing", label)

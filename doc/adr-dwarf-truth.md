@@ -67,8 +67,8 @@ Read from the debug build, per function placed at a FUNC symbol's start, from gc
   (`DW_TAG_member`, `DW_AT_data_member_location`), a nested struct flattened into its members at their outer
   offsets (a layout states scalars, not nesting); arrays and unions stay whole, and a part of one stated inside it
   is missing, not wrong; an array's extent is every dimension's (`int a[2][3]` is 24 bytes); a scalar array stated
-  whole, or element by element at its element's offsets and width, is graded by its innermost element's type, and an
-  array of structs is one member ("An array of records" below);
+  whole is graded by its innermost element's type, one stated by single elements is never right ("The form of a
+  member" below), and an array of structs is one member ("An array of records" below);
 - **globals referenced**: every data object (an `OBJECT` symbol with a DWARF variable at its address) that an
   instruction of the function addresses, in every range of its code ("Globals" below): on x86-64 the disassembler's resolved `# addr` and absolute operands
   inside a data section, on aarch64 the `R_AARCH64_*` relocations `--emit-relocs` kept. gcc addresses static data
@@ -300,6 +300,29 @@ each such array whole, and `struct.member` compares it as one member (ROADMAP D8
 The element is compared by name, as a pointer's target is, and then member by member, so a record under the right name
 with a wrong body does not pass. Arrays inside the element are compared the same way. Every other member, and
 `recovered_verdict`, still reads the flattened layout.
+
+### The form of a member
+
+The bytes and the types of an answer can be right while its C states another record. The user ruled on 2026-12-29 that
+such an answer is wrong, on a plain record and in an element of an array of records. r2s's own `_pad` members state no
+field and are never wrong here.
+
+**An array written as separate members** (ROADMAP D903). `int32_t a0; int32_t a1; int32_t a2; int32_t a3;` for `int
+a[4]` was correct, because each element was graded alone. `facts.separate_members` now reads the elements together:
+
+| r2s states a scalar array by single elements | Verdict |
+|---|---|
+| an element of another type | silently wrong, as before |
+| an element of a doubted type, the others right | marked, as before |
+| each right, and together they fill the array | silently wrong |
+| each right, and a part of the array is left out (`int32_t a;` and `int32_t _pad[3];`) | missing, as in an element of an array of records (D896) |
+
+The last row holds for an element of an array of records too, so D896's own check of a part (`stated_whole`) is gone:
+a member is correct only where r2s's C states its whole extent.
+
+Two shorter arrays (`int32_t a[2]; int32_t b[2];`), and records written one by one for an array of records, were
+silently wrong before and stay so. One element for an array of one (`int32_t a;` for `int a[1]`) stays correct.
+`recovered_verdict`, which source-gold shares, still grades an element of an array alone.
 
 ### The `const` a pointer points at
 

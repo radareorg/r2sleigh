@@ -616,7 +616,7 @@ class ArrayMemberTest(unittest.TestCase):
     def test_an_element_inside_a_multidimensional_array_is_graded_by_its_type(self) -> None:
         # Codex on #539: `a` is 24 bytes, so byte 16 is `a[1][1]`, not padding before `b` at 24.
         got = self.members("uint8_t _pad_0[16]", "int32_t f_10", "uint8_t _pad_14[4]", "int32_t f_18", "int16_t f_1c[4]")
-        self.assertEqual(got, {"f p->a": "correct", "f p->b": "correct", "f p->c": "correct", "f p->t": "missing"})
+        self.assertEqual(got, {"f p->a": "missing", "f p->b": "correct", "f p->c": "correct", "f p->t": "missing"})
         self.assertEqual(self.members("uint8_t _pad_0[16]", "uint32_t f_10")["f p->a"], "silently_wrong")
         self.assertEqual(self.members("int32_t f_0", "uint32_t f_4")["f p->a"], "silently_wrong")
         narrow = self.facts("uint8_t _pad_0[16]", "int16_t f_10")["f p->a"]
@@ -635,7 +635,8 @@ class ArrayMemberTest(unittest.TestCase):
         doubted = "r2sleigh_unproven_u8* f_{}"
         for fields, how in (((doubted.format(0), doubted.format(8)), "marked"), (("char* f_0", doubted.format(8)), "marked"),
                             ((doubted.format(0), "uint64_t f_8"), "silently_wrong"),
-                            (("uint64_t f_0", doubted.format(8)), "silently_wrong"), (("char* f_0", "char* f_8"), "correct")):
+                            (("uint64_t f_0", doubted.format(8)), "silently_wrong"), (("char* f_0",), "missing"),
+                            (("char* f_0", "char* f_8"), "silently_wrong"), (("char* f_0[2]",), "correct")):
             with self.subTest(fields=fields):
                 self.assertEqual(self.facts(*fields, pointer=self.names)["f p->s"].verdict, how)
 
@@ -728,7 +729,7 @@ class RecordArrayTest(unittest.TestCase):
          "struct K {\n    int32_t n;\n    int32_t a[4];\n    char* s[2];\n    float f[2];\n    int32_t d[6];\n    struct I i;\n};\n")
     P = "struct P {\n    struct K k[2];\n};\n"
 
-    def test_a_member_of_the_element_stated_in_part_is_missing(self) -> None:
+    def test_a_member_of_the_element_stated_in_part_is_missing_and_apart_is_wrong(self) -> None:
         self.assertEqual(self.members("c", "P", self.K + self.P), {"k": "correct"})
         for old, ty, count, width in (("int32_t a[4]", "int32_t", 4, 4), ("char* s[2]", "char*", 2, 8),
                                       ("float f[2]", "float", 2, 4), ("int32_t d[6]", "int32_t", 6, 4),
@@ -740,7 +741,7 @@ class RecordArrayTest(unittest.TestCase):
                 fields += [f"{ty} _pad_e[{count - stated}]"] if stated < count else []
                 with self.subTest(member=old, stated=stated):
                     code = self.K.replace(old, ";\n    ".join(fields)) + self.P
-                    self.assertEqual(self.members("c", "P", code), {"k": "correct" if stated == count else "missing"})
+                    self.assertEqual(self.members("c", "P", code), {"k": "silently_wrong" if stated == count else "missing"})
                     # A part left open hides no wrong part.
                     self.assertEqual(self.members("c", "P", code.replace("int32_t n;", "float n;")), {"k": "silently_wrong"})
 
@@ -771,6 +772,80 @@ class RecordArrayTest(unittest.TestCase):
         twice = self.S.replace("struct T t[4]", "struct T t[3];\n    struct T u")
         for code in (self.S + twice, twice + self.S):
             self.assertEqual(self.members("f", "S", self.T + code)["t"], "silently_wrong")
+
+
+class MemberFormTest(unittest.TestCase):
+    """r2s's C states a member in the source's form (ruling 2026-12-29), on a plain record and in an array of records."""
+
+    T = "struct T {\n    int16_t x;\n    int32_t y;\n};\n"
+    I = "struct I {\n    int64_t q;\n    int16_t h[4];\n    int32_t u;\n    int32_t v;\n};\n"
+    K = ("struct K {\n    int32_t n;\n    int32_t a[4];\n    char* s[2];\n    int32_t d[6];\n    struct T t[2];\n"
+         "    struct I i;\n    int8_t c;\n    int64_t z;\n    int64_t w;\n    int32_t e;\n    int32_t o[1];\n};\n")
+    P = "struct P {\n    struct K k[2];\n};\n"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        source = ("struct T { short x; int y; };\nstruct I { long q; short h[4]; int u; int v; };\n"
+                  "struct K { int n; int a[4]; char *s[2]; int d[2][3]; struct T t[2]; struct I i; signed char c; long z;\n"
+                  "           long w; int e; int o[1]; };\n"
+                  "struct P { struct K k[2]; };\nint k(struct K *p) { return p->n; }\nint c(struct P *p) { return p->k[1].n; }\n")
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "s.c").write_text(source)
+            subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
+            cls.dwarf = truths.Dwarf.read(Path(directory) / "s.o")
+        cls.pointers = {s.name: s.parameters[0].type_offset for s in cls.dwarf.subprograms()}
+
+    def facts(self, name: str, tag: str, code: str) -> list[graded.Fact]:
+        return list(graded.member_facts(self.dwarf, name, "p", self.pointers[name],
+                                        c_types.parse_type(f"struct {tag}*"), defines(code)))
+
+    def moved(self, *edits: tuple[str, str], before: str = "") -> tuple[dict[str, str], str]:
+        """What is not correct of the plain record once its right C is edited, and the array of such records' verdict."""
+        code = self.T + self.I + self.K + self.P
+        for old, new in edits:
+            self.assertEqual(code.count(old), 1, old)
+            code = code.replace(old, new)
+        plain = {f.label.removeprefix("k p->"): f.verdict for f in self.facts("k", "K", before + code)}
+        (array,) = self.facts("c", "P", before + code)
+        self.assertFalse(array.claimed)
+        return {name: how for name, how in plain.items() if how != "correct"}, array.verdict
+
+    def test_the_sources_form_is_right(self) -> None:
+        self.assertEqual(self.moved(), ({}, "correct"))
+
+    def test_an_array_written_as_separate_members_is_wrong(self) -> None:
+        for name, old, new in (("a", "int32_t a[4];", "int32_t a0;\n    int32_t a1;\n    int32_t a2;\n    int32_t a3;"),
+                               ("a", "int32_t a[4];", "int32_t a0[2];\n    int32_t a1[2];"),
+                               ("a", "int32_t a[4];", "int32_t a0[3];\n    int32_t a1;"),
+                               ("s", "char* s[2];", "char* s0;\n    char* s1;"),
+                               ("d", "int32_t d[6];", "int32_t d0[3];\n    int32_t d1[3];"),
+                               ("t", "struct T t[2];", "struct T t0;\n    struct T t1;"),
+                               ("i.h", "int16_t h[4];", "int16_t h0;\n    int16_t h1[3];")):
+            with self.subTest(new=new):
+                self.assertEqual(self.moved((old, new)), ({name: "silently_wrong"}, "silently_wrong"))
+        held = "struct Four {\n    int32_t x;\n    int32_t y;\n    int32_t z;\n    int32_t w;\n};\n"
+        self.assertEqual(self.moved(("int32_t a[4];", "struct Four a;"), before=held),
+                         ({"a": "silently_wrong"}, "silently_wrong"))
+
+    def test_an_array_stated_in_part_is_missing(self) -> None:
+        for name, old, new in (("a", "int32_t a[4];", "int32_t a;\n    int32_t _pad_a[3];"),
+                               ("a", "int32_t a[4];", "int32_t a0;\n    int32_t _pad_a[2];\n    int32_t a3;"),
+                               ("s", "char* s[2];", "char* s;\n    uint8_t _pad_s[8];"),
+                               ("i.h", "int16_t h[4];", "int16_t h;\n    int16_t _pad_h[3];")):
+            with self.subTest(new=new):
+                self.assertEqual(self.moved((old, new)), ({name: "missing"}, "missing"))
+
+    def test_a_shorter_array_stays_wrong(self) -> None:
+        for name, old, new in (("a", "int32_t a[4];", "int32_t a[2];\n    int32_t _pad_a[2];"),
+                               ("t", "struct T t[2];", "struct T t0;\n    uint8_t _pad_t[8];")):
+            with self.subTest(new=new):
+                self.assertEqual(self.moved((old, new)), ({name: "silently_wrong"}, "silently_wrong"))
+
+    def test_one_element_for_an_array_of_one_is_right(self) -> None:
+        self.assertEqual(self.moved(("int32_t o[1];", "int32_t o;")), ({}, "correct"))
+
+    def test_a_doubted_separate_member_keeps_its_doubt(self) -> None:
+        self.assertEqual(self.moved(("char* s[2];", "char* s0;\n    r2sleigh_unproven_u8* s1;"))[0], {"s": "marked"})
 
 
 class PointeeConstTest(unittest.TestCase):
@@ -815,7 +890,8 @@ class PointeeConstTest(unittest.TestCase):
         for at, line, how in ((0, right[0], "correct"), (0, "char* s[2]", "silently_wrong"),
                               (1, "const char* t[2]", "silently_wrong"), (2, "char* u[2]", "silently_wrong"),
                               (0, "const char* s;\n    char* s1", "silently_wrong"),
-                              (0, "const char* s;\n    const char* s1", "correct")):
+                              (0, "char* s;\n    uint8_t _pad_s[8]", "silently_wrong"),
+                              (0, "const char* s;\n    uint8_t _pad_s[8]", "missing")):
             with self.subTest(line=line):
                 fields = [*right[:at], line, *right[at + 1:]]
                 code = "struct N {\n" + "".join(f"    {f};\n" for f in fields) + "};\n"
