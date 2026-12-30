@@ -341,29 +341,31 @@ bit-field's bytes, a flexible array's tail and a union's extent are not padding.
 fact for each member of r2s's that starts in such a run and covers no member of the source. It is silently wrong, or
 marked where the member's own type states r2s's doubt. On a plain record the fact is a claim of r2s's alone, as a
 global the code does not reference is, so the counts of the truth do not move with the engine. In an element of an
-array of records it makes the array wrong. Four cases are left as they were:
+array of records it makes the array wrong. Three cases are left as they were:
 
 - a `_pad` member is never invented;
-- the source's own array of no elements (`int z[0]`) is not invented, see below;
 - a member in padding of a tag r2s recovered and named after a function is judged once, by the pointer's type ("Marked"
   above: silently wrong). Those are the 12 such members of the stripped answers, lua's `GCObject` read as the
   larger object that holds it and sqlite's `Index`;
 - a member that starts past the size of a plain record is not compared, and neither is a member after one whose size
   the grader cannot read (`UNKNOWN`).
 
-**An array of no elements** holds no byte, so DWARF's laid-out members leave it out. `facts.foreign_empty` matches each
-one r2s's C states with one of the source's (`truths.empty_arrays`), through structs held by value and the elements of
-arrays. The two agree where the offset, the element type and the last name are the same. A name the source's record does
-not state (`int f_4[0]`) agrees too, as for a member that holds bytes. Each array of the source answers for one of
-r2s's, in the source's order. One that agrees with none is invented, in padding or not. Nothing is said of one in the
-bytes of a union, which DWARF does not lay out.
+An array of no elements that stands in padding is called invented too, the source's own `int z[0]` in `struct { signed
+char c; int z[0]; long l; }` with it: a known false alarm. DWARF's laid-out members leave such an array out, so the
+grader does not know it. One outside padding is not judged. The fix is a change of its own, because an answer with a
+wrong name may be caught by this alone.
 
 **Two members swapped** (ROADMAP D905, D912). Two members of one type that trade places leave every offset, size and
 type right. So do two members of different types whose names alone trade places (`int16_t y; int32_t x;` for `int16_t x;
-int32_t y;`), which the user ruled wrong too, later on 2026-12-29.
+int32_t y;`), which the user ruled wrong too, later on 2026-12-29. Two rules read the names, and a member is wrong where
+either says so.
 
-One rule judges every name on r2s's path to a member: that of the member, and of each struct held by value it is stated
-through. A name is judged at its own bytes E, against the bytes of every source member of that name
+`facts.swapped` (D905) reads the full name r2s's C gives the bytes of a member, through the structs held by value. It is
+wrong where it is the source's full name for another member of the same type. Two members have one type where their DIEs
+agree under typedefs and qualifiers, or the grader spells both alike (`long`, `long long`).
+
+`facts.misnamed` (D912) judges every name on r2s's path to a member: that of the member, and of each struct held by value
+it is stated through. A name is judged at its own bytes E, against the bytes of every source member of that name
 (`truths.named_members`: at any depth, bit-fields and an array's first element too, an arm with its union's bytes). It is
 wrong where the source has the name and
 
@@ -372,26 +374,47 @@ wrong where the source has the name and
 
 A name claims its bytes alone, and again under each name r2s holds it in. In `struct I { int next; short len[3]; }` held
 as `next`, a `next` on the bytes of `len` lies in the outer `next`, so alone it is right. As `next` in a `next` the
-source has it on the first four bytes only, so it is wrong. A name the source does not have, a `_pad` name, and every
-name in a tag r2s recovered (its `f_<offset>` states an offset) claim nothing. A member that holds no byte names no
-bytes: its name is right on none.
+source has it on the first four bytes only, so it is wrong. A struct on exactly the member's bytes adds no such claim:
+it holds nothing else. A name the source does not have, a `_pad` name, and every name in a tag r2s recovered (its
+`f_<offset>` states an offset) claim nothing here. A member that holds no byte names no bytes: its name is right on
+none.
 
 | Source and answer | Verdict |
 |---|---|
-| `u`, or a struct's `i`, for the bytes of `i.u` (r2s flattens `i`), though the record has a `u` of its own | right |
-| `struct Z b` for `struct I i`, whose only member is `b`; a union named by an arm | right |
+| `u`, or a struct's `i`, for the bytes of `i.u` (r2s flattens `i`), where the record has no other `u` of that type | right |
+| `struct Z b` for `struct I i`, whose only member is `b`, that member renamed or not; a union named by an arm | right |
 | `struct W a` around the whole of `struct I a`, where W's member `k` is named after I's first member | right |
 | two names exchanged, one moved alone, or three rotated, with the struct that holds them kept, renamed or flattened | wrong where the name stands |
 | last names exchanged under structs that keep theirs (`next.u` for `next.next`, `b.next` for `b.u`) | both wrong |
 | a struct, or an array of structs, that trades names with a member inside it | wrong |
 
-A member is wrong where any name on its path is, and a doubted member stays marked. Of two members that trade names, one
-can be right: `i` for `i.q` is the name of the struct that holds it, and only the outer `i`, now `q`, is wrong. Not
-caught: a name on bytes that hold only bit-fields or arrays of no elements, since no fact is stated there; a name
-exchanged between two members that hold no byte; a name lent by a struct around the member (`b` for `a.b.i`), where the
-other member of the exchange has a name the source lacks; and a name moved to a struct r2s adds around bytes that keep
-their own name, where a member inside has it. The cost is O(n log n) in the names of the record for a fixed depth of
-nesting.
+A doubted member stays marked. A name DWARF repeats (anonymous members) is right at each of its offsets.
+
+Known false alarms, both of D905 and kept so that nothing it catches is given up:
+
+- a right name r2s flattens, where the record has the same name for another member of the type. For `struct I { long q;
+  double n; }; struct T { struct I i; double n; };` the right `int64_t q; double n; double n_2;` is wrong at `i.n`. The
+  wrong `int64_t q; double n; double zz;` (the outer `n` moved to `i.n`) gives the same fact, so no rule on the names
+  and bytes of `i.n` clears one and catches the other;
+- a recovered struct held by value in a declared one, where the source has members named like its `f_<offset>`.
+
+Not caught:
+
+- two structs of one member each that trade names. `struct R { int f; }; struct Q { long b; }; struct T { struct R b;
+  struct Q f; };` stated `struct R f; struct Q b;` is also the right C of two structs named after their only member;
+- a name of the outer struct that stands in an element of an array of structs. `facts.record_array` judges an element
+  against the element's struct alone, and `c` is no name of `struct E { int a; long b; }`. In `struct T { struct E e[2];
+  int c; };` stated with `c` in E and `a` for the outer member, only the outer member is wrong; with `struct E e;` both are. Moved alone, with an invented name
+  outside, it passes whole;
+- a name on bytes that hold only bit-fields or arrays of no elements, since no fact is stated there, and a name exchanged
+  between two members that hold no byte;
+- a name lent by a struct around the member (`b` for `a.b.i`), where no other member of that type has it as its full
+  name, and one moved to a struct r2s adds around bytes that keep their own name, where a member inside has it.
+
+Cost: let N be the members of every record type reached, U the distinct (extent, name) entries of one record, and d the
+nesting. `truths.named_members` reads each type once and takes O(N * U * d), so nested unions that repeat a type do not
+multiply. Sorting takes O(U * d * log U), and each stated name O(d * log U). `facts.stated_path` finds a member in O(d *
+log m) among m members in offset order, past the ones that hold no byte.
 
 **An array wrapped in a struct** (ROADMAP D906). `struct W { int32_t a[4]; }; struct W a;` for `int a[4]` lays the
 same bytes, so the flattened layout saw no difference. `facts.wrapped` counts the structs held by value that r2s's C

@@ -295,63 +295,17 @@ def separate_members(said: Said, record: str | None, label: str, offset: int, si
 
 
 def invented_members(dwarf, of: str, struct: int | None, record: str | None, said: Said):
-    """Each member r2s's C states that the source does not, a claim of r2s's alone: one in bytes the source pads
-    (``_pad`` members state none), or an array of no elements. O(r2s's members * the record's gaps)."""
+    """Each member r2s's C states in bytes the source pads (``_pad`` members state none), a claim of r2s's alone.
+    O(r2s's members * the record's gaps)."""
     gaps = truths.padding(dwarf, struct)
     extent = dwarf.index[struct].number("DW_AT_byte_size") if gaps else 0
-    # One that also covers a member of the source is judged there; only the tail's padding ends at no member.
-    invented = [(at, size, ty) for at, size, ty in said.structs.get(record, []) if size and any(
-        start <= at < end and (at + size <= end or end == extent) for start, end in gaps)]
-    for at, size, ty in invented + [(at, 0, ty) for at, ty in foreign_empty(dwarf, struct, record, said)]:
-        where = "padding" if any(start <= at < end for start, end in gaps) else "no bytes"
-        yield Fact("struct.member", "marked" if source_verdict.unproven(ty) else "silently_wrong",
-                   f"{of}->{where} at {at}", "invented_member",
-                   f": the source states no such member, said {size} bytes of {c_types.spell(ty)}", claimed=True)
-
-
-def foreign_empty(dwarf, struct: int | None, record: str | None, said: Said) -> list[tuple[int, c_types.CType]]:
-    """``(offset, element type)`` of each array of no elements r2s's C states that is none of the source's.
-    One is at its offset, of its type, under its last name or one the source gives no member, in the source's order."""
-    stated = empty_members(said, record)
-    laid = truths.record_members(dwarf, struct) if stated else None
-    if laid is None:
-        return []
-    left = truths.empty_arrays(dwarf, struct)
-    names = {path[-1] for _, _, path in truths.named_members(dwarf, struct)} | {name for _, name, _ in left}
-    unions = [(m[0], m[0] + m[1]) for m in laid[0] if dwarf.index[dwarf.strip(m[4])].tag == "DW_TAG_union_type"]
-    out = []
-    for at, name, ty, in_element in stated:
-        for index, (offset, own, type_offset) in enumerate(left):
-            if offset == at and (own == name or name not in names) and same_element(dwarf, type_offset, ty, said):
-                left = left[index + 1:]
-                break
-        else:
-            # What a union holds is not laid out, and an element that holds bytes is judged by itself (`record_array`).
-            if not in_element and not any(start <= at < end for start, end in unions):
-                out.append((at, ty))
-    return out
-
-
-def same_element(dwarf, type_offset: int | None, said_element: c_types.CType, said: Said) -> bool:
-    """Whether r2s gives an array the source's element type; one no C type spells is not compared."""
-    element, element_offset = innermost(dwarf, truths.expressible(dwarf, type_offset, decay=False), type_offset)
-    return element is None or judge_type("struct.member", "", element, said_element, False,
-                                         pointee_of(dwarf, element_offset, said)).verdict == "correct"
-
-
-def empty_members(said: Said, record: str | None, base: int = 0) -> list[tuple[int, str, c_types.CType, bool]]:
-    """``(offset, last name, element type, in an element that holds bytes)`` of each array of no elements r2s's C
-    states, in each struct it holds and in each element of an array of them."""
-    out = []
-    for at, size, ty, name in said.members.get(record, []):
-        element, count = (ty.target, ty.count) if ty.kind == c_types.ARRAY else (ty, 1)
-        if count == 0:
-            out.append((base + at, name, element, False))
-        elif element.kind == c_types.NAMED and element.name in said.members:
-            inner = empty_members(said, element.name)
-            out += [(base + at + k * (size // count) + o, n, t, held or size > 0 and ty.kind == c_types.ARRAY)
-                    for k in range(count if inner else 0) for o, n, t, held in inner]
-    return out
+    for at, size, ty in said.structs.get(record, []):
+        # One that also covers a member of the source is judged there; only the tail's padding ends at no member.
+        if (at, size, ty) != source_verdict.UNKNOWN and any(
+                start <= at < end and (at + size <= end or end == extent) for start, end in gaps):
+            yield Fact("struct.member", "marked" if source_verdict.unproven(ty) else "silently_wrong",
+                       f"{of}->padding at {at}", "invented_member",
+                       f": the source pads these bytes, said {size} bytes of {c_types.spell(ty)}", claimed=True)
 
 
 def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CType | None, said: Said | None):
@@ -371,10 +325,16 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
 
 def stated_path(said: Said, record: str | None, offset: int, size: int) -> list:
     """The members r2s's C states exactly ``size`` bytes at ``offset`` of ``record`` through, outermost first: a struct
-    held by value, then its member. Empty where none does. O(nesting * a record's members)."""
+    held by value, then its member. Empty where none does. O(nesting * log of a record's members), past empty ones."""
     path: list = []
     while True:
-        holder = next((m for m in said.members.get(record, []) if m[0] <= offset and offset + size <= m[0] + m[1]), None)
+        # Members are laid in order and share no byte, so those that hold the bytes are neighbours; the first is taken.
+        members, holder = said.members.get(record, []), None
+        for index in range(bisect.bisect_right(members, offset, key=lambda m: m[0]) - 1, -1, -1):
+            if offset + size <= members[index][0] + members[index][1]:
+                holder = members[index]
+            elif members[index][1]:
+                break
         if holder is None:
             return []
         path.append(holder)
@@ -395,10 +355,14 @@ def laid_facts(dwarf, of: str, struct: int | None, members: list, record: str | 
     the form its C states them in (doc/adr-dwarf-truth.md, "The form of a member"); a wrong or doubted one is kept."""
     paths = [stated_path(said, record, *member[:2]) if said is not None else [] for member in members]
     known = source_names(dwarf, struct) if struct is not None and any(paths) else SourceNames({}, {})
+    named: dict[str, list[tuple]] = {}
+    for member in members:
+        named.setdefault(member[3], []).append(member)
     for member, path, fact in zip(members, paths, placed_facts(dwarf, of, members, record, said), strict=True):
         form = None
         if path and fact.verdict in ("correct", "missing"):
-            form = swapped(fact, record, path, known) or wrapped(dwarf, fact, member, path, said)
+            form = (misnamed(fact, record, path, known) or swapped(dwarf, fact, member, path, record, named)
+                    or wrapped(dwarf, fact, member, path, said))
         yield form or fact
 
 
@@ -423,11 +387,6 @@ class Extents:
         return since < len(self.starts) and self.next_end[since] <= end
 
 
-def claims(path: tuple[str, ...]) -> list[tuple[str, ...]]:
-    """What the last name of a path claims: the name, and the name under each name that holds it."""
-    return [path[-1:], *((holder, path[-1]) for holder in path[:-1])]
-
-
 @dataclasses.dataclass(frozen=True)
 class SourceNames:
     """Where a record of the source has each claim its names make, and the names of each extent."""
@@ -439,33 +398,51 @@ class SourceNames:
 def source_names(dwarf, struct: int) -> SourceNames:
     found: dict[tuple[str, ...], set[tuple[int, int]]] = {}
     at: dict[tuple[int, int], set[str]] = {}
-    for start, end, path in truths.named_members(dwarf, struct):
-        at.setdefault((start, end), set()).add(path[-1])
-        for claim in claims(path):
+    for (start, end, name), holders in truths.named_members(dwarf, struct).items():
+        at.setdefault((start, end), set()).add(name)
+        for claim in ((name,), *((holder, name) for holder in holders)):
             found.setdefault(claim, set()).add((start, end))
     return SourceNames({claim: Extents(extents) for claim, extents in found.items()}, at)
 
 
-def swapped(fact: Fact, record: str | None, path: list, known: SourceNames) -> Fact | None:
+def misnamed(fact: Fact, record: str | None, path: list, known: SourceNames) -> Fact | None:
     """The fact made wrong where a name on r2s's path to the member claims bytes the source gives other names
     (doc/adr-dwarf-truth.md, "Two members swapped"); a recovered tag's names state offsets, so they claim nothing."""
-    at, names, given = 0, (), []
+    at, given = 0, []
     for offset, size, ty, name in (held[:4] for held in path):
         at += offset
         if not source_verdict.RECOVERED_TAG.fullmatch(record or ""):
-            names = (*names, name)
-            given.append(((at, at + size), names))
+            given.append(((at, at + size), name))
         record = ty.name
-    for extent, names in given:
+    for index, (extent, name) in enumerate(given):
         own = known.at.get(extent, set())
         # The source names these bytes itself and r2s gives none of those names, so a member inside them lends none.
-        withheld = bool(own) and not any(other == extent and said[-1] in own for other, said in given)
-        for claim in claims(names):
+        withheld = bool(own) and not any(other == extent and said in own for other, said in given)
+        # A struct on just these bytes holds nothing else, so the name under it says no more than the name.
+        for claim in ((name,), *((holder, name) for other, holder in given[:index] if other != extent)):
             place = known.of.get(claim)
             if place and not place.around(*extent) and (withheld or not place.inside(*extent)):
                 return Fact(fact.cls, "silently_wrong", fact.label, "swapped_member",
                             f": said {'.'.join(claim)!r} is at {extent[0]}, the source's at {place.first}")
     return None
+
+
+def swapped(dwarf, fact: Fact, member: tuple, path: list, record: str | None, named: dict[str, list[tuple]]) -> Fact | None:
+    """The fact made wrong where r2s names the member's bytes as the source names another member of the same type. A
+    name the source does not state is no evidence, and a recovered tag's names state offsets."""
+    said = ".".join(m[3] for m in path)
+    others = named.get(said, [])
+    if source_verdict.RECOVERED_TAG.fullmatch(record or "") or any(m[0] == member[0] for m in others) or not any(
+            same_type(dwarf, member, m) for m in others):
+        return None
+    return Fact(fact.cls, "silently_wrong", fact.label, "swapped_member",
+                f": the source's {member[3]!r} is at {member[0]}, said {said!r}, its member at {others[0][0]}")
+
+
+def same_type(dwarf, one: tuple, other: tuple) -> bool:
+    """Two members of the source hold one type: the same DIE under typedefs and qualifiers, or one spelling of it."""
+    spelled = [truths.expressible(dwarf, m[4], decay=False) for m in (one, other)]
+    return dwarf.strip(one[4]) == dwarf.strip(other[4]) or spelled[0] is not None and spelled[0] == spelled[1]
 
 
 def wrapped(dwarf, fact: Fact, member: tuple, path: list, said: Said) -> Fact | None:

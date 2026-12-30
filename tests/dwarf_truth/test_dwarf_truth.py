@@ -815,7 +815,22 @@ class MemberNameTest(unittest.TestCase):
             "struct Z { char* f; }; struct T { struct Z next; int16_t u; };", ()),
         "a member and a flattened one, where one name is a struct's too": (
             "struct B { double i; }; struct A { struct B b; }; struct T { char *len; struct A a; double b; };",
-            "struct T { char* len; double b; double i; };", ("b",)),
+            "struct T { char* len; double b; double i; };", ("a.b.i", "b")),
+        "a flattened member of a name the outer struct has too, right": (
+            "struct I { long q; double n; }; struct T { struct I i; double n; };",
+            "struct T { int64_t q; double n; double n_2; };", ("i.n",)),
+        "the same C but for the outer name, which moved": (
+            "struct I { long q; double n; }; struct T { struct I i; double n; };",
+            "struct T { int64_t q; double n; double zz; };", ("i.n",)),
+        "two structs of one member that trade names, which is the C of two named after their member": (
+            "struct R { int f; }; struct Q { long b; }; struct T { struct R b; struct Q f; };",
+            "struct R { int32_t f; }; struct Q { int64_t b; }; struct T { struct R f; struct Q b; };", ()),
+        "a name moved into the elements of an array of structs": (
+            "struct E { int a; long b; }; struct T { struct E e[2]; int c; };",
+            "struct E { int32_t c; int64_t b; }; struct T { struct E e[2]; int32_t a; };", ("c",)),
+        "a struct named after its only member, which keeps its name": (
+            "struct I { int b; }; struct T { long a; struct I i; };",
+            "struct I { int32_t b; }; struct T { int64_t a; struct I b; };", ()),
         "one name moved out of a flattened struct": (
             "struct I { int a; long b; }; struct T { struct I i; int c; };",
             "struct T { int32_t zz; int64_t a; int32_t c; };", ("i.b",)),
@@ -878,7 +893,7 @@ class MemberNameTest(unittest.TestCase):
             "struct Z { int32_t a; int32_t b; int32_t zz; }; struct T { struct Z x; int32_t c; };", ()),
         "offset names of a recovered struct held by value": (
             "struct I { int f_4; int f_0; }; struct T { long a; struct I i; };",
-            "struct fcn_10_at_58 { int32_t f_0; int32_t f_4; }; struct T { int64_t a; struct fcn_10_at_58 i; };", ()),
+            "struct fcn_10_at_58 { int32_t f_0; int32_t f_4; }; struct T { int64_t a; struct fcn_10_at_58 i; };", ("i.f_4", "i.f_0")),
         "a struct that trades names with its first member": (
             "struct I { int u; int v; }; struct T { struct I i; long k; };",
             "struct I { int32_t i; int32_t v; }; struct T { struct I u; int64_t k; };", ("i.u", "i.v")),
@@ -1088,17 +1103,19 @@ class MemberFormTest(unittest.TestCase):
         # The source has an `n`, and `i.u` is no part of it.
         self.assertEqual(self.moved(("int32_t u;\n", "int32_t n;\n")), ({"i.u": "silently_wrong"}, "silently_wrong"))
 
-    def test_a_flattened_struct_that_reuses_a_name_is_no_swap(self) -> None:
+    def test_a_flattened_struct_that_reuses_a_name(self) -> None:
+        """`u` for `i.u` is right, but it is the full name of another `int32_t` too: D905's known false alarm."""
         flat = "    int32_t u;\n    int64_t q;\n    int32_t u2;\n"
-        self.assertEqual(self.both("Flat", f"struct Flat {{\n{flat}    int32_t w;\n}};\n"), ({}, "correct"))
+        self.assertEqual(self.both("Flat", f"struct Flat {{\n{flat}    int32_t w;\n}};\n"),
+                         ({"i.u": "silently_wrong"}, "silently_wrong"))
         j = "struct J {\n    int32_t u;\n    int64_t q;\n};\n"
         mid = f"struct C {{\n{flat}}};\nstruct Mid {{\n    struct C c;\n    struct J d;\n    int32_t u;\n}};\n"
-        self.assertEqual(self.both("Mid", j + mid), ({}, "correct"))
+        self.assertEqual(self.both("Mid", j + mid), ({"c.i.u": "silently_wrong"}, "silently_wrong"))
         # A flattened struct hides no swap: of another member's name, or of two whole structs' names.
         self.assertEqual(self.both("Flat", f"struct Flat {{\n{flat.replace('u2', 'w')}    int32_t u2;\n}};\n"),
-                         ({"u": "silently_wrong"}, "silently_wrong"))
+                         (dict.fromkeys(("i.u", "u"), "silently_wrong"), "silently_wrong"))
         self.assertEqual(self.both("Deep", j + "struct A {\n    struct J i;\n};\nstruct Deep {\n    struct J i;\n    struct A a;\n};\n"),
-                         (dict.fromkeys(("i.u", "i.q"), "silently_wrong"), "silently_wrong"))
+                         (dict.fromkeys(("a.i.u", "a.i.q", "i.u", "i.q"), "silently_wrong"), "silently_wrong"))
         other = mid.replace("struct C c;", "struct C d;").replace("struct J d;", "struct J e;").replace("int32_t u2", "int32_t v")
         # `d` is the source's name for another struct, so the members r2s states through it are all wrong (D912).
         self.assertEqual(self.both("Mid", j + other),
@@ -1155,9 +1172,9 @@ class MemberFormTest(unittest.TestCase):
         self.assertEqual(self.both("Mid", self.J + mid), ({"c.i.u": "silently_wrong"}, "silently_wrong"))
 
     def test_a_flattened_name_is_exchanged_where_its_holders_name_moved(self) -> None:
-        """`u` is right for `i.u`, and the name `i` on the outer `u` is not."""
+        """`i` on the outer `u` is wrong, and D905 reads `u` on `i.u` as the outer one."""
         flat = "struct Flat {\n    int32_t u;\n    int64_t q;\n    int32_t i;\n    int32_t w;\n};\n"
-        self.assertEqual(self.both("Flat", flat), ({"u": "silently_wrong"}, "silently_wrong"))
+        self.assertEqual(self.both("Flat", flat), (dict.fromkeys(("i.u", "u"), "silently_wrong"), "silently_wrong"))
 
     def test_a_struct_around_a_whole_struct_is_no_exchange(self) -> None:
         """`a.k` names all 24 bytes of `a`, of which the source's `a.k` is the first four."""
@@ -1166,10 +1183,10 @@ class MemberFormTest(unittest.TestCase):
         self.assertEqual(self.both("Kept", self.J + kept), ({}, "correct"))
 
     def test_an_empty_struct_trades_names_with_the_member_at_its_offset(self) -> None:
-        void = self.void()
-        self.assertEqual(self.both("Void", void), ({}, "correct"))
-        self.assertEqual(self.both("Void", void.replace("struct Z f;", "struct Z a;").replace("int8_t a;", "int8_t f;")),
-                         ({"a": "silently_wrong"}, "silently_wrong"))
+        """Its empty arrays are in padding, so they are called invented with either names."""
+        traded = self.void().replace("struct Z f;", "struct Z a;").replace("int8_t a;", "int8_t f;")
+        self.assertEqual(self.both("Void", traded),
+                         (dict.fromkeys(("a", "padding at 4"), "silently_wrong"), "silently_wrong"))
 
     def test_two_definitions_that_name_the_members_apart_state_no_name(self) -> None:
         apart = self.T.replace("int32_t y;", "int32_t zz;")
@@ -1230,53 +1247,22 @@ class MemberFormTest(unittest.TestCase):
                          ({"t": "silently_wrong"}, "silently_wrong"))
         self.assertEqual(self.moved(("int8_t c;", "int8_t c;\n    r2sleigh_unproven_u32 zz;"))[0], {"padding at 108": "marked"})
 
-    def test_the_sources_own_empty_array_is_not_invented(self) -> None:
-        zero = "struct Zero {\n    int8_t c;\n    int32_t z[0];\n    int64_t l;\n};\n"
-        nest = "struct Nest {\n    int8_t c;\n    struct Zero in;\n};\n"
-        self.assertEqual(self.both("Zero", zero), ({}, "correct"))
-        self.assertEqual(self.both("Nest", zero + nest), ({}, "correct"))
-        for at, new in ((2, "int16_t zz[0];\n    int32_t z[0];"), (4, "int32_t z[1];")):
-            with self.subTest(new=new):
-                wrong = zero.replace("int32_t z[0];", new)
-                self.assertEqual(self.both("Zero", wrong), ({f"padding at {at}": "silently_wrong"}, "silently_wrong"))
-                self.assertEqual(self.both("Nest", wrong + nest),
-                                 ({f"padding at {8 + at}": "silently_wrong"}, "silently_wrong"))
-
     def void(self) -> str:
         return ("struct Z {\n    int32_t z[0];\n};\nstruct Void {\n    struct Z f;\n    int8_t a;\n    int32_t b[0];\n"
                 "    int32_t d[0];\n    int64_t l;\n};\n")
 
-    def test_an_empty_array_is_one_of_the_sources_once(self) -> None:
-        """Its offset, element type and name are the source's, and each of the source's answers for one."""
+    def test_an_array_of_no_elements_in_padding_is_invented(self) -> None:
+        """The source's own too, a known false alarm; one outside padding is not judged."""
         zero = "struct Zero {\n    int8_t c;\n    int32_t z[0];\n    int64_t l;\n};\n"
-        self.assertEqual(self.both("Zero", zero.replace("z[0]", "f_4[0]")), ({}, "correct"))
-        for new in ("float z[0];", "char* z[0];", "int32_t l2[0];\n    int32_t z[0];", "int32_t l[0];"):
+        padding = {"padding at 4": "silently_wrong"}
+        for new, wrong in (("int32_t z[0];", padding), ("float z[0];", padding), ("int32_t f_4[0];", padding),
+                           ("int32_t _pad_1[0];", {}), ("int32_t z[1];", padding),
+                           ("r2sleigh_unproven_u32 z[0];", {"padding at 4": "marked"})):
             with self.subTest(new=new):
-                wrong = {name: how for name, how in self.both("Zero", zero.replace("int32_t z[0];", new))[0].items()}
-                self.assertIn("silently_wrong", wrong.values())
-                self.assertEqual(self.both("Zero", zero.replace("int32_t z[0];", new))[1], "silently_wrong")
+                self.assertEqual(self.both("Zero", zero.replace("int32_t z[0];", new))[0], wrong)
         late = zero.replace("    int32_t z[0];\n    int64_t l;\n", "    int64_t l;\n    int32_t z[0];\n")
-        self.assertEqual(self.both("Zero", late), ({"no bytes at 16": "silently_wrong"}, "silently_wrong"))
-        # Two at one offset, of one type: the source's order tells them apart.
-        self.assertEqual(self.both("Void", self.void().replace("b[0]", "x[0]").replace("d[0]", "b[0]").replace("x[0]", "d[0]")),
-                         ({"padding at 4": "silently_wrong"}, "silently_wrong"))
-
-    def test_an_empty_array_outside_padding_is_judged(self) -> None:
-        for old, new, name in (("int32_t z[0];", "float z[0];", "no bytes at 0"),
-                               ("    int64_t l;\n", "    int64_t l;\n    int8_t end[0];\n", "no bytes at 16")):
-            with self.subTest(new=new):
-                self.assertEqual(self.both("Void", self.void().replace(old, new)), ({name: "silently_wrong"}, "silently_wrong"))
-        # DWARF lays a union out as one member, so nothing is said of an empty array in its bytes.
-        uni = "struct Uni {\n    int32_t n;\n    int32_t _pad_4;\n    int64_t v;\n    int8_t s[0];\n    int64_t l;\n};\n"
-        self.assertEqual([f for f in self.facts("Uni", "Uni", uni.replace("    int64_t v;\n    int8_t s[0];", "    int8_t s[0];\n    int64_t v;"))
-                          if f.claimed], [])
-
-    def test_the_empty_arrays_of_an_arrays_elements_are_each_one_of_the_sources(self) -> None:
-        rows = ("struct Z {\n    int32_t z[0];\n};\nstruct Rows {\n    int32_t n;\n    struct Z d[2];\n    int64_t l;\n"
-                "    char tail[0];\n};\n")
-        self.assertEqual([f for f in self.facts("rows", "Rows", rows) if f.verdict != "correct"], [])
-        wrong = [f for f in self.facts("rows", "Rows", rows.replace("int32_t z[0]", "float z[0]")) if f.claimed]
-        self.assertEqual([f.verdict for f in wrong], ["silently_wrong"] * 2)
+        self.assertEqual(self.both("Zero", late), ({}, "correct"))
+        self.assertEqual(self.both("Void", self.void().replace("int32_t z[0];", "float z[0];"))[0], padding)
 
     def test_a_pad_member_in_padding_is_right(self) -> None:
         for old, new in (("int32_t a[4];", "int32_t a[4];\n    uint8_t _pad_14[4];"),

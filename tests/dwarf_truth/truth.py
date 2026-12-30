@@ -392,45 +392,40 @@ def padding(dwarf: Dwarf, struct: int | None) -> list[tuple[int, int]]:
     return out
 
 
-def named_members(dwarf: Dwarf, struct: int, base: int = 0, held: tuple[str, ...] = (),
-                  arm: tuple[int, int] | None = None) -> list[tuple[int, int, tuple[str, ...]]]:
-    """``(start, end, path)`` of each member a record names at any depth, bit-fields and an array's first element too; an
-    arm has its union's bytes, and a member of no stated size none. The path is every name, outside in. O(members)."""
-    out: list[tuple[int, int, tuple[str, ...]]] = []
-    for member in dwarf.members(struct):
-        start = base + member.offset
-        extent = start, start + (source_verdict.stated_size(dwarf, member.type_offset) or 0)
-        path = (*held, member.name) if member.name else held
-        if member.bit_size is not None:
-            extent = source_verdict.bit_field_bytes(dwarf, member, base) or extent
-        if member.name:
-            out.append((*(arm or extent), path))
-        inner = dwarf.strip(member.type_offset)
-        while inner is not None and dwarf.index[inner].tag == "DW_TAG_array_type":
-            inner = dwarf.strip(dwarf.index[inner].ref("DW_AT_type"))
-        if inner is not None and dwarf.index[inner].tag in ("DW_TAG_structure_type", "DW_TAG_union_type"):
-            union = dwarf.index[inner].tag == "DW_TAG_union_type"
-            out += named_members(dwarf, inner, start, path, (arm or extent) if union else None)
-    return out
+def named_members(dwarf: Dwarf, struct: int) -> dict[tuple[int, int, str], frozenset[str]]:
+    """``(start, end, name) -> names that hold it`` for each member a record names at any depth, bit-fields and an
+    array's first element too. An arm has its union's bytes, and a member of no stated size none. Each record type is
+    read once, from the inside out: O(members of the types * distinct entries in one * depth)."""
+    read: dict[int, dict[tuple[int, int, str, bool], frozenset[str]]] = {}
 
+    def inside(record: int) -> dict[tuple[int, int, str, bool], frozenset[str]]:
+        if record in read:
+            return read[record]
+        out: dict[tuple[int, int, str, bool], frozenset[str]] = {}
+        in_union = dwarf.index[record].tag == "DW_TAG_union_type"
+        for member in dwarf.members(record):
+            extent = member.offset, member.offset + (source_verdict.stated_size(dwarf, member.type_offset) or 0)
+            if member.bit_size is not None:
+                extent = source_verdict.bit_field_bytes(dwarf, member, 0) or extent
+            own = frozenset((member.name,)) if member.name else frozenset()
+            if member.name:
+                out.setdefault((*extent, member.name, in_union), frozenset())
+            inner = dwarf.strip(member.type_offset)
+            while inner is not None and dwarf.index[inner].tag == "DW_TAG_array_type":
+                inner = dwarf.strip(dwarf.index[inner].ref("DW_AT_type"))
+            if inner is None or dwarf.index[inner].tag not in ("DW_TAG_structure_type", "DW_TAG_union_type"):
+                continue
+            for (start, end, name, arm), holders in inside(inner).items():
+                at = extent if arm else (member.offset + start, member.offset + end)
+                key = (*at, name, arm and in_union)
+                out[key] = out.get(key, frozenset()) | holders | own
+        read[record] = out
+        return out
 
-def empty_arrays(dwarf: Dwarf, struct: int) -> list[tuple[int, str, int | None]]:
-    """``(offset, last name, type DIE)`` of each array of no elements of a struct ``record_members`` lays out, in each
-    struct it holds by value and in each element of an array of them, in the order of the source."""
-    out: list[tuple[int, str, int | None]] = []
-    for member in dwarf.members(struct):
-        if member.bit_size is not None:
-            continue
-        at, element, count = member.offset, dwarf.strip(member.type_offset), 1
-        while dwarf.index[element].tag == "DW_TAG_array_type":
-            count *= source_verdict.array_elements(dwarf.index[element]) or 0
-            element = dwarf.strip(dwarf.index[element].ref("DW_AT_type"))
-        if count == 0:
-            out.append((at, member.name, member.type_offset))
-        elif dwarf.index[element].tag == "DW_TAG_structure_type":
-            inner, size = empty_arrays(dwarf, element), source_verdict.stated_size(dwarf, element) or 0
-            out += [(at + k * size + o, name, ty) for k in range(count if inner else 0) for o, name, ty in inner]
-    return out
+    found: dict[tuple[int, int, str], frozenset[str]] = {}
+    for (start, end, name, _), holders in inside(struct).items():
+        found[start, end, name] = found.get((start, end, name), frozenset()) | holders
+    return found
 
 
 def preprocessed_shapes(units: dict[str, Path]) -> dict[str, dict[str, source.Shape]]:
