@@ -942,39 +942,29 @@ mod tests {
             "one layout, one node"
         );
         assert_eq!(interned.variable(atomic_held), None);
-        let ids = [
-            boolean,
-            wide,
-            double,
-            volatile,
-            to_volatile,
-            volatile_row,
-            to_integer,
-            held,
-            atomic,
-            to_atomic,
-            atomic_row,
-            both,
+        let nodes = [
+            (boolean, None),
+            (wide, Some(FloatFormat)),
+            (double, None),
+            (volatile, Some(Volatile)),
+            (to_volatile, Some(Volatile)),
+            (volatile_row, Some(Volatile)),
+            (to_integer, None),
+            (held, None),
+            (atomic, Some(Atomic)),
+            (to_atomic, Some(Atomic)),
+            (atomic_row, Some(Atomic)),
+            (both, Some(Volatile)),
         ]
-        .map(|ty| interned.variable(ty).expect("a node"));
+        .map(|(ty, loss)| (interned.variable(ty).expect("a node"), loss));
         let placed = interned.finish().expect("the graph states");
-        let losses = ids.map(|id| placed.types()[id as usize].loss());
-        let expected = [
-            None,
-            Some(FloatFormat),
-            None,
-            Some(Volatile),
-            Some(Volatile),
-            Some(Volatile),
-            None,
-            None,
-            Some(Atomic),
-            Some(Atomic),
-            Some(Atomic),
-            Some(Volatile),
-        ];
-        assert_eq!(losses, expected);
-        assert_eq!(placed.types()[ids[0] as usize].kind(), SourceTypeKind::Bool);
+        for (id, loss) in nodes {
+            assert_eq!(placed.types()[id as usize].loss(), loss, "node {id}");
+        }
+        assert_eq!(
+            placed.types()[nodes[0].0 as usize].kind(),
+            SourceTypeKind::Bool
+        );
         let member = placed.aggregates()[0].members()[0].type_id();
         assert_eq!(placed.types()[member as usize].loss(), Some(Volatile));
         assert_eq!(placed.types()[member as usize].size_bits(), 32);
