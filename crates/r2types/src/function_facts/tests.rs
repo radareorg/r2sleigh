@@ -321,6 +321,16 @@ fn exact_signed_i32_return_source(has_return: bool) -> r2ssa::SsaArtifact {
 
 /// `eax + 7` returned through `rax`, under an interface whose graph a declaration states when `read`.
 fn signed_i32_return_source(has_return: bool, read: bool) -> r2ssa::SsaArtifact {
+    word_return_source(r2ssa::SourceTypeKind::SignedInteger, 32, has_return, read)
+}
+
+/// The same body, whose interface states that its result is the low `bits` of `rax`, a `kind`.
+fn word_return_source(
+    kind: r2ssa::SourceTypeKind,
+    bits: u64,
+    has_return: bool,
+    read: bool,
+) -> r2ssa::SsaArtifact {
     let mut arch = ArchSpec::new("x86-64");
     for (name, offset, size) in [
         ("rax", 0x00, 8),
@@ -399,20 +409,14 @@ fn signed_i32_return_source(has_return: bool, read: bool) -> r2ssa::SsaArtifact 
         offset,
         size: 8,
     };
-    let logical = r2ssa::SourceLogicalValue::new(
-        0,
-        r2ssa::SourceCarrierProjection::new(r2ssa::SourceCarrierKind::LowBits, 0, 32),
-    );
-    let graph = r2ssa::SourceTypeGraph::new(
-        [r2ssa::SourceType::new(
-            0,
-            r2ssa::SourceTypeKind::SignedInteger,
-            32,
-            32,
-        )],
-        [],
-    )
-    .expect("exact signed return graph");
+    let carrier = match bits {
+        64 => r2ssa::SourceCarrierKind::Full,
+        _ => r2ssa::SourceCarrierKind::LowBits,
+    };
+    let logical =
+        r2ssa::SourceLogicalValue::new(0, r2ssa::SourceCarrierProjection::new(carrier, 0, bits));
+    let graph = r2ssa::SourceTypeGraph::new([r2ssa::SourceType::new(0, kind, bits, bits)], [])
+        .expect("exact signed return graph");
     let interface = r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
         b"exact-signed-return".to_vec(),
         r2source::ConventionId::SysVAmd64,
@@ -496,6 +500,30 @@ fn exact_source_return_type_preserves_signed_i32_with_matching_certificate() {
                 .sources
                 .contains(&crate::SignatureCertificateSource::SourceReturnType))
     );
+}
+
+/// A `long` returned in `rax` is the whole register, and its certificate licenses its type.
+#[test]
+fn an_exact_return_type_is_licensed_where_it_fills_its_register() {
+    let long = word_return_source(r2ssa::SourceTypeKind::SignedInteger, 64, true, true);
+    assert_eq!(exact_source_return_type(&long), Some(CTypeLike::int(64)));
+}
+
+/// The carrier licenses an integer's low bits, `_Bool` and `int` alike. A float's low lane is typed
+/// by the declaration that states it.
+#[test]
+fn a_float_in_the_low_bits_is_typed_by_its_declaration() {
+    let float = word_return_source(r2ssa::SourceTypeKind::Float, 32, true, true);
+    assert_eq!(float.certificates().returns.len(), 1);
+    assert_eq!(exact_source_return_type(&float), None);
+    let evidence = crate::EvidenceTypes::default();
+    let fact = ReturnTypeFact::decide(&float, &BTreeMap::new(), &evidence);
+    let by = crate::Declaration::of_test(r2source::Basis::Declared);
+    let expected = ReturnTypeFact::Decided {
+        ty: crate::PrintedType::declared(CTypeLike::Float(32), by),
+        by: ReturnTypeEvidence::Declared,
+    };
+    assert_eq!(fact, expected);
 }
 
 #[test]
@@ -748,6 +776,18 @@ fn a_named_type_is_as_wide_as_what_it_names() {
         admit_declaration_type(opaque, 32, 64),
         CTypeLike::machine_bits(32)
     );
+}
+
+/// `_Bool` is one byte (D890): it types that storage and no wider one, and `<stdbool.h>`'s name for
+/// it is as wide where the declaration leaves the name open.
+#[test]
+fn a_bool_types_one_byte_of_storage() {
+    for ty in [CTypeLike::Bool, CTypeLike::typedef("bool")] {
+        assert_eq!(declaration_type_width_bits(&ty, 64), Some(8), "{ty:?}");
+    }
+    let admitted = |bits| admissible_declaration_type(CTypeLike::Bool, bits, 64);
+    assert_eq!(admitted(8), Some(CTypeLike::Bool));
+    assert_eq!(admitted(32), None);
 }
 
 #[test]

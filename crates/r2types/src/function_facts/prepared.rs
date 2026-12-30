@@ -740,10 +740,8 @@ pub fn exact_source_return_type(source: &r2ssa::SsaArtifact) -> Option<CTypeLike
         return None;
     }
     let logical_width = match projection.kind() {
-        r2ssa::SourceCarrierKind::Full if projection.size_bits() == storage_bits => storage.size,
-        r2ssa::SourceCarrierKind::LowBits
-            if projection.size_bits() < storage_bits && source_type.kind().is_integer() =>
-        {
+        r2ssa::SourceCarrierKind::Full => storage.size,
+        r2ssa::SourceCarrierKind::LowBits if source_type.kind().is_integer() => {
             u32::try_from(projection.size_bits() / 8).ok()?
         }
         _ => return None,
