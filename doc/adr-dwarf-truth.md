@@ -370,10 +370,11 @@ wrong where the source has the name and
 - no source member of the name covers all of E, and
 - none lies inside E, or the source names E itself and r2s gives E none of those names.
 
-A name claims its bytes alone, and again under each name r2s holds it in. In `struct I { int next; short len[3]; }`
-held as `next`, a `next` on the bytes of `len` lies in the outer `next`, so alone it is right. As `next` in a `next` the
-source has it on the first four bytes only, so it is wrong. A name the source does not have, a `_pad` name, and every name in a tag r2s recovered (its
-`f_<offset>` states an offset) claim nothing. A member that holds no byte names no bytes: its name is right on none.
+A name claims its bytes alone, and again under each name r2s holds it in. In `struct I { int next; short len[3]; }` held
+as `next`, a `next` on the bytes of `len` lies in the outer `next`, so alone it is right. As `next` in a `next` the
+source has it on the first four bytes only, so it is wrong. A name the source does not have, a `_pad` name, and every
+name in a tag r2s recovered (its `f_<offset>` states an offset) claim nothing. A member that holds no byte names no
+bytes: its name is right on none.
 
 | Source and answer | Verdict |
 |---|---|
@@ -387,10 +388,10 @@ source has it on the first four bytes only, so it is wrong. A name the source do
 A member is wrong where any name on its path is, and a doubted member stays marked. Of two members that trade names, one
 can be right: `i` for `i.q` is the name of the struct that holds it, and only the outer `i`, now `q`, is wrong. Not
 caught: a name on bytes that hold only bit-fields or arrays of no elements, since no fact is stated there; a name
-exchanged between two members that hold no byte; and a name lent by a struct around the member (`b` for `a.b.i`), where
-the other member of the exchange has a name the source lacks; and a name moved to a struct r2s adds around bytes that
-keep their own name, where a member inside has it. The cost is O(n log n) in the names of the record for a
-fixed depth of nesting.
+exchanged between two members that hold no byte; a name lent by a struct around the member (`b` for `a.b.i`), where the
+other member of the exchange has a name the source lacks; and a name moved to a struct r2s adds around bytes that keep
+their own name, where a member inside has it. The cost is O(n log n) in the names of the record for a fixed depth of
+nesting.
 
 **An array wrapped in a struct** (ROADMAP D906). `struct W { int32_t a[4]; }; struct W a;` for `int a[4]` lays the
 same bytes, so the flattened layout saw no difference. `facts.wrapped` counts the structs held by value that r2s's C
