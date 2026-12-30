@@ -914,7 +914,6 @@ crates/r2types/src/function_facts/prepared.rs StringLiteralRenderSource 1
 crates/r2types/src/function_facts/prepared.rs SummaryEffectRollup 1
 crates/r2types/src/function_facts/prepared.rs SummaryHelperView 1
 crates/r2types/src/function_facts/prepared.rs SummaryOutParamFact 1
-crates/r2types/src/function_facts/prepared.rs SwitchSelectorFact 1
 crates/r2types/src/function_facts/prepared.rs as_set 1
 crates/r2types/src/function_facts/prepared.rs exact_source_return_type 1
 crates/r2types/src/function_facts/prepared.rs is_terminal_return 1
