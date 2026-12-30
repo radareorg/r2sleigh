@@ -683,7 +683,7 @@ pub(crate) fn coherent_return_carriers(
 }
 
 /// The register a source interface states the result in: the whole of it, or the low bits of an
-/// integer. The interface's constructor holds a whole to its register's width and low bits under it.
+/// integer. Every interface holds a whole to its register's width and low bits under it.
 fn coherent_return_carrier(interface: &SourceFunctionInterface) -> Option<CanonicalStorageId> {
     let SourceFunctionReturn::Register { storage } = interface.return_kind() else {
         return None;

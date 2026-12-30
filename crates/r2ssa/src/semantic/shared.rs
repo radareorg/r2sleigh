@@ -762,7 +762,7 @@ pub(crate) fn projected_logical_register_storage(
     }
     match carrier.kind() {
         SourceCarrierKind::Full => Some(abi_storage),
-        // The interface's constructor holds a whole to its carrier's width, and low bits to a scalar
+        // Every interface holds a whole to its carrier's width, and low bits to a scalar
         // narrower than it: a `double` in a vector register is one.
         SourceCarrierKind::LowBits => Some(CanonicalStorageId {
             space: abi_storage.space,

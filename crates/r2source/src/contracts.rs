@@ -2343,7 +2343,7 @@ impl SourceFunctionInterface {
     }
 
     /// Return `seed.slot`, read at its `bits`: an integer the graph names at that width, else an
-    /// unsigned one it gains; the C sign is r2types' (RULING 1.7).
+    /// unsigned one it gains (RULING 1.7: r2types owns the sign). A seed its slot cannot hold is none.
     fn state_result(&mut self, seed: SourceResultSeed) {
         let kind = SourceTypeKind::UnsignedInteger;
         let bits = u64::from(seed.bits);
@@ -2373,12 +2373,13 @@ impl SourceFunctionInterface {
             true => SourceCarrierKind::LowBits,
             false => SourceCarrierKind::Full,
         };
+        let value = SourceLogicalValue::new(id, SourceCarrierProjection::new(carrier, 0, bits));
+        if !graph.validates_logical_value(value, seed.slot.size) {
+            return;
+        }
         self.return_kind = SourceFunctionReturn::Register { storage: seed.slot };
         self.result_above = seed.above;
-        self.return_logical_value = Some(SourceLogicalValue::new(
-            id,
-            SourceCarrierProjection::new(carrier, 0, bits),
-        ));
+        self.return_logical_value = Some(value);
         self.type_graph = Some(graph);
     }
 
@@ -3618,6 +3619,26 @@ mod tests {
         let interface = low_bits_result(SourceTypeKind::Bool, 8, slot);
         let seed = interface.stated_result().expect("a result");
         assert_eq!((seed.slot, seed.bits), (slot, 8));
+    }
+
+    /// A cycle's assumed result is the seed's integer in its register, whole or in its low bits. A
+    /// register cannot hold a wider seed, so that one states no result.
+    #[test]
+    fn a_seed_wider_than_its_register_states_no_result() {
+        let slot = register_storage(0, 4);
+        let assumed = |bits| {
+            let above = SourceAbove::Undefined;
+            let seed = SourceResultSeed { slot, bits, above };
+            let member = exact_return_interface(b"member", ConventionId::SysVAmd64, []);
+            (member.assumed(Some(seed)), seed)
+        };
+        for bits in [8, 32] {
+            let (interface, seed) = assumed(bits);
+            assert_eq!(interface.stated_result(), Some(seed));
+        }
+        let (wide, _) = assumed(64);
+        assert_eq!(wide.return_kind(), SourceFunctionReturn::Unproven);
+        assert_eq!(wide.return_logical_value(), None);
     }
 
     /// An integer result is its own low bytes and the fill above them. A float states no fill, so it
