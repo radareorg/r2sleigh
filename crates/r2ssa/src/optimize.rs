@@ -665,9 +665,6 @@ fn eval_const_op(
     )
 }
 
-/// The register a source interface states the result in, where its logical
-/// value describes that register coherently: the whole of it, or the low
-/// bits of an integer.
 /// The registers an interface's result is read from where its type fits them: one, or a pair's two.
 pub(crate) fn coherent_return_carriers(
     interface: &SourceFunctionInterface,
@@ -685,6 +682,8 @@ pub(crate) fn coherent_return_carriers(
     }
 }
 
+/// The register a source interface states the result in: the whole of it, or the low bits of an
+/// integer. The interface's constructor holds a whole to its register's width and low bits under it.
 fn coherent_return_carrier(interface: &SourceFunctionInterface) -> Option<CanonicalStorageId> {
     let SourceFunctionReturn::Register { storage } = interface.return_kind() else {
         return None;
@@ -707,13 +706,8 @@ fn coherent_return_carrier(interface: &SourceFunctionInterface) -> Option<Canoni
         return None;
     }
     match carrier.kind() {
-        SourceCarrierKind::Full if carrier.size_bits() == storage_bits => Some(storage),
-        SourceCarrierKind::LowBits
-            if carrier.size_bits() < storage_bits && source_type.kind().is_integer() =>
-        {
-            Some(storage)
-        }
-        _ => None,
+        SourceCarrierKind::Full => Some(storage),
+        SourceCarrierKind::LowBits => source_type.kind().is_integer().then_some(storage),
     }
 }
 
@@ -2172,6 +2166,47 @@ mod sccp_tests {
         let add = |a: u32, b: u32| SSAOp::IntAdd { dst: 0, a, b };
         assert_eq!(count_source_replacements(&add(1, 2), &add(3, 4)), 2);
         assert_eq!(count_source_replacements(&add(1, 2), &add(1, 2)), 0);
+    }
+
+    /// A merge of the result register keeps its sources where the interface's type is the register's
+    /// whole or an integer in its low bits, `_Bool` included; a float's low lane names no register.
+    #[test]
+    fn a_result_register_is_the_whole_or_an_integers_low_bits() {
+        use crate::{SourceCarrierProjection, SourceLogicalValue, SourceType, SourceTypeKind};
+        let carriers = |kind, bits: u64, size: u32| {
+            let storage = CanonicalStorageId {
+                space: CanonicalStorageSpace::Register,
+                offset: 0,
+                size,
+            };
+            let carrier = match bits == u64::from(size) * 8 {
+                true => SourceCarrierKind::Full,
+                false => SourceCarrierKind::LowBits,
+            };
+            let value = SourceLogicalValue::new(0, SourceCarrierProjection::new(carrier, 0, bits));
+            let interface = SourceFunctionInterface::new_exact_with_logical_types(
+                b"result".to_vec(),
+                r2source::ConventionId::SysVAmd64,
+                [],
+                SourceFunctionReturn::Register { storage },
+                [],
+                [],
+                Some(value),
+                crate::SourceTypeGraph::new([SourceType::new(0, kind, bits, bits)], []).ok(),
+            )
+            .expect("the interface states");
+            (coherent_return_carriers(&interface), storage)
+        };
+        for (kind, bits, size) in [
+            (SourceTypeKind::SignedInteger, 64, 8),
+            (SourceTypeKind::SignedInteger, 32, 8),
+            (SourceTypeKind::Bool, 8, 8),
+            (SourceTypeKind::Float, 128, 16),
+        ] {
+            let (read, storage) = carriers(kind, bits, size);
+            assert_eq!(read, [storage], "{kind:?} of {bits} bits");
+        }
+        assert_eq!(carriers(SourceTypeKind::Float, 64, 16).0, []);
     }
 
     /// A merge is depth 0 whatever it merges: a fold reads through definitions, not edges.

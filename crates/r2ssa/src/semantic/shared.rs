@@ -752,7 +752,6 @@ pub(crate) fn projected_logical_register_storage(
 ) -> Option<CanonicalStorageId> {
     let source_type = type_graph.types().get(logical_value.type_id() as usize)?;
     let carrier = logical_value.carrier();
-    let abi_bits = u64::from(abi_storage.size).checked_mul(8)?;
     if abi_storage.space != CanonicalStorageSpace::Register
         || carrier.offset_bits() != 0
         || carrier.size_bits() == 0
@@ -762,21 +761,14 @@ pub(crate) fn projected_logical_register_storage(
         return None;
     }
     match carrier.kind() {
-        SourceCarrierKind::Full if carrier.size_bits() == abi_bits => Some(abi_storage),
-        // A float occupies its carrier's low lane as an integer does, which is
-        // how a `double` travels in a 128-bit vector register.
-        SourceCarrierKind::LowBits
-            if carrier.size_bits() < abi_bits
-                && (source_type.kind().is_integer()
-                    || source_type.kind() == SourceTypeKind::Float) =>
-        {
-            Some(CanonicalStorageId {
-                space: abi_storage.space,
-                offset: abi_storage.offset,
-                size: u32::try_from(carrier.size_bits() / 8).ok()?,
-            })
-        }
-        _ => None,
+        SourceCarrierKind::Full => Some(abi_storage),
+        // The interface's constructor holds a whole to its carrier's width, and low bits to a scalar
+        // narrower than it: a `double` in a vector register is one.
+        SourceCarrierKind::LowBits => Some(CanonicalStorageId {
+            space: abi_storage.space,
+            offset: abi_storage.offset,
+            size: u32::try_from(carrier.size_bits() / 8).ok()?,
+        }),
     }
 }
 

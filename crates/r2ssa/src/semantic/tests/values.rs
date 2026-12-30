@@ -201,6 +201,32 @@ fn low_bit_return_certificate_narrows_a_constant_wider_than_the_logical_width() 
     assert_eq!(certificate.width, 4);
 }
 
+/// An `int` in `rdi` is `edi`, a `double` in `xmm0` is its low eight bytes, and a value as wide as its
+/// register is that register.
+#[test]
+fn a_logical_value_is_the_low_lane_of_its_register_at_its_own_width() {
+    use crate::SourceTypeKind::{Bool, Float, SignedInteger};
+    let lane = |kind, bits: u64, size| {
+        let carrier = match bits == u64::from(size) * 8 {
+            true => SourceCarrierKind::Full,
+            false => SourceCarrierKind::LowBits,
+        };
+        let projection = SourceCarrierProjection::new(carrier, 0, bits);
+        let graph = SourceTypeGraph::new([SourceType::new(0, kind, bits, bits)], []).expect("one");
+        let value = SourceLogicalValue::new(0, projection);
+        projected_logical_register_storage(register_storage(56, size), value, &graph)
+    };
+    for (kind, bits, size, bytes) in [
+        (Bool, 8, 8, 1),
+        (SignedInteger, 32, 8, 4),
+        (SignedInteger, 64, 8, 8),
+        (Float, 64, 16, 8),
+    ] {
+        let expected = register_storage(56, bytes);
+        assert_eq!(lane(kind, bits, size), Some(expected), "{kind:?} of {bits}");
+    }
+}
+
 #[test]
 fn low_bit_return_certificate_narrows_a_full_write_to_the_carrier() {
     // A full write of the carrier that was never an extension of the
