@@ -72,7 +72,7 @@ class Tally:
     def add(self, fact: Fact) -> None:
         self.counts[fact.cls][fact.verdict] += 1
         self.graded[fact.cls] += not fact.claimed
-        if fact.verdict in ("marked", "silently_wrong") and fact.bucket:
+        if fact.verdict != "correct" and fact.bucket:
             self.buckets[f"{fact.cls}:{fact.verdict}:{fact.bucket}"] += 1
         if fact.verdict == "silently_wrong":
             self.silent.append(fact.ident + fact.detail)
@@ -123,11 +123,19 @@ class Said:
     code: str
     body: str
     shape: source.Shape | None
-    structs: dict[str, list]
-    # Each struct's arrays of structs, whole (`source_verdict.records`).
-    arrays: dict[str, list] = field(default_factory=dict)
-    # Each struct's members with their names, as its C states them (`source_verdict.records`).
-    members: dict[str, list] = field(default_factory=dict)
+    records: source_verdict.Records = field(default_factory=source_verdict.Records)
+
+    @property
+    def structs(self) -> dict[str, list]:
+        return self.records.structs
+
+    @property
+    def arrays(self) -> dict[str, list]:
+        return self.records.arrays
+
+    @property
+    def members(self) -> dict[str, list]:
+        return self.records.members
 
 
 def read_answer(answer: r2s_batch.Answer) -> Said | str:
@@ -151,12 +159,11 @@ def read_answer(answer: r2s_batch.Answer) -> Said | str:
         found = _ADDR_LOCATION.fullmatch(var.get("location", ""))
         if found:
             referenced[int(found.group(1), 16)] = False
-    structs, arrays, members = records(code)
     return Said(
         proto=proto, doubts=doubts_of(record),
         locals=[(v["name"], v["type"], v["location"]) for v in variables if v.get("kind") == "local"],
         globals=referenced, code=code, body=body, shape=source.shape_of(code, record["definition"]),
-        structs=structs, arrays=arrays, members=members,
+        records=records(code),
     )
 
 
@@ -274,15 +281,102 @@ def record_array(dwarf, label: str, expected: c_types.CType, element: str, eleme
     the element's own members, the worst of which is the fact. A part of the element nothing here compares (a union, a
     bit-field, a member r2s leaves out or states only in part) makes it missing at best, and hides no wrong member.
     O(the element's members * r2s's)."""
-    laid = truths.record_members(dwarf, dwarf.strip(element_offset))
+    struct = dwarf.strip(element_offset)
+    laid = truths.record_members(dwarf, struct)
     members, unstated = laid if laid is not None else ([], [])
-    judged = [judge_type("struct.member", label, expected, actual, False),
-              *laid_facts(dwarf, label, dwarf.strip(element_offset), members, element, said),
-              *invented_members(dwarf, label, dwarf.strip(element_offset), element, said)]
-    if not members or unstated or any(not scalar(member[2]) for member in members):
-        judged.append(Fact("struct.member", "missing", label))
+    judged = [judge_type("struct.member", label, expected, actual, False)]
+    if element in said.records.unions:
+        judged.append(union_fact(dwarf, label, struct, element, said))
+    else:
+        judged += [*laid_facts(dwarf, label, struct, members, element, said),
+                   *invented_members(dwarf, label, struct, element, said),
+                   *wrong_bit_fields(dwarf, label, struct, members, element, said)]
+        if not members or unstated or any(not scalar(member[2]) for member in members):
+            judged.append(Fact("struct.member", "missing", label))
+    return worst_of(judged, label)
+
+
+def worst_of(judged: list[Fact], label: str) -> Fact:
+    """One fact for a member r2s states in parts: the worst of them, so no right part hides a wrong one."""
     order = ("silently_wrong", "marked", "missing", "correct")
     return dataclasses.replace(min(judged, key=lambda fact: order.index(fact.verdict)), label=label, claimed=False)
+
+
+def union_fact(dwarf, label: str, union: int | None, name: str, said: Said) -> Fact:
+    """A union by value: each arm r2s states is the source's arm of that name, else any arm it equals, and an arm of the
+    source r2s leaves out makes the union missing at best. O(r2s's arms * the source's * an arm's members)."""
+    die = dwarf.index.get(union) if union is not None else None
+    if die is None or die.tag != "DW_TAG_union_type":
+        return Fact("struct.member", "silently_wrong", label, "union_for_another", f": the source has no union, said {name}")
+    source, judged, stated = dwarf.members(union), [], set()
+    for arm, record in said.records.unions[name]:
+        same = [index for index, member in enumerate(source) if member.name == arm]
+        tried = [(arm_fact(dwarf, label, union, index, record, said), index) for index in same or range(len(source))]
+        order = ("correct", "missing", "marked", "silently_wrong")
+        best, index = min(tried, key=lambda at: order.index(at[0].verdict),
+                          default=(Fact("struct.member", "silently_wrong", label, "union_arm"), None))
+        judged.append(dataclasses.replace(best, bucket="union_arm", detail=f": arm {arm!r}{best.detail}")
+                      if best.verdict == "silently_wrong" else best)
+        stated.add(index)
+    if len(stated) < len(source):
+        judged.append(Fact("struct.member", "missing", label))
+    return worst_of(judged or [Fact("struct.member", "missing", label)], label)
+
+
+def arm_fact(dwarf, label: str, union: int, arm: int, record: str, said: Said) -> Fact:
+    """One arm of the source's union against the record that holds r2s's arm alone."""
+    member = dwarf.members(union)[arm]
+    if member.bit_size is not None:
+        found = [*wrong_bit_fields(dwarf, label, union, [], record, said, arm)]
+        whole = [bit[:2] for bit in said.records.bits[record]] == [(member.bit_offset, member.bit_size)]
+        return worst_of([*found, Fact("struct.member", "correct" if whole else "silently_wrong", label, "union_arm")], label)
+    size = source_verdict.stated_size(dwarf, member.type_offset)
+    laid = truths.record_members(dwarf, union, arm)
+    if laid is None or not size:
+        return Fact("struct.member", "missing", label)  # DWARF states no extent for the arm
+    ((_, extent, ty, _),) = said.members[record] or ((0, 0, c_types.NO_VALUE, ""),)
+    if extent != size:
+        return Fact("struct.member", "silently_wrong", label, "union_arm", f": expected {size} bytes, said {extent}")
+    members, unstated = laid
+    judged = [Fact("struct.member", "correct", label), *laid_facts(dwarf, label, union, members, record, said),
+              *wrong_bit_fields(dwarf, label, union, members, record, said, arm)]
+    inner = dwarf.strip(member.type_offset)
+    if dwarf.index[inner].tag == "DW_TAG_structure_type" and ty.kind == c_types.NAMED:
+        judged += invented_members(dwarf, label, inner, ty.name, said)
+    stated = len(said.records.bits[record])
+    if len(unstated) != stated or any(not compared(dwarf, held) for held in members):
+        judged.append(Fact("struct.member", "missing", label))
+    return worst_of(judged, label)
+
+
+def compared(dwarf, member: tuple) -> bool:
+    """Whether `placed_facts` compares all of a member: a scalar, an array of them, or a union."""
+    element, _ = innermost(dwarf, member[2], member[4])
+    die = dwarf.index.get(dwarf.strip(member[4]))
+    return scalar(element) or die is not None and die.tag == "DW_TAG_union_type"
+
+
+def wrong_bit_fields(dwarf, of: str, struct: int, members: list, record: str | None, said: Said, arm: int | None = None):
+    """Each bit-field r2s's C states that the source has at no such bits, of another type or under the name of other
+    bits: a claim of r2s's alone, as DWARF's bit-fields are no fact. One on a member's bytes is judged there.
+    O(r2s's bit-fields * the source's)."""
+    stated = said.records.bits.get(record, [])
+    source = source_verdict.bit_fields_of(dwarf, struct, arm=arm) if stated else []
+    names = {name for _, _, name in truths.named_members(dwarf, struct)} if stated else set()
+    for bit, width, ty, name in stated:
+        label = f"{of}->bits {bit} to {bit + width}"
+        if source is None:
+            yield Fact("struct.member", "missing", label, "unread_line", ": DWARF states no first bit", claimed=True)
+            continue
+        if any(m[0] * 8 < bit + width and bit < (m[0] + m[1]) * 8 for m in members):
+            continue
+        at = [field for field in source if field[:2] == (bit, width) and (field[3] == name or name not in names)]
+        judged = [judge_type("struct.member", label, expected, truths.without_own_const(dwarf, offset, ty), False)
+                  for _, _, offset, _ in at if (expected := truths.expressible(dwarf, offset)) is not None]
+        if not at or judged and all(fact.verdict != "correct" for fact in judged):
+            yield dataclasses.replace(
+                judged[0] if judged else Fact("struct.member", "marked" if source_verdict.unproven(ty) else "silently_wrong", label),
+                bucket="bit_field", detail=f": said {c_types.spell(ty)} {name} : {width}", claimed=True)
 
 
 def separate_members(said: Said, record: str | None, label: str, offset: int, size: int, stated: list) -> Fact:
@@ -299,7 +393,8 @@ def invented_members(dwarf, of: str, struct: int | None, record: str | None, sai
     O(r2s's members * the record's gaps)."""
     gaps = truths.padding(dwarf, struct)
     extent = dwarf.index[struct].number("DW_AT_byte_size") if gaps else 0
-    for at, size, ty in said.structs.get(record, []):
+    stated = (m for m in said.structs.get(record, []) if m == source_verdict.UNKNOWN or not source_verdict.is_bit_field(m[2]))
+    for at, size, ty in stated:
         # One that also covers a member of the source is judged there; only the tail's padding ends at no member.
         if (at, size, ty) != source_verdict.UNKNOWN and any(
                 start <= at < end and (at + size <= end or end == extent) for start, end in gaps):
@@ -321,6 +416,7 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
     # A recovered tag's member in padding is judged once, by its pointer's type (`recovered_verdict`).
     if said is not None and record is not None and source_verdict.recovered_tag(actual) is None:
         yield from invented_members(dwarf, f"{fn} {where}", struct, record, said)
+        yield from wrong_bit_fields(dwarf, f"{fn} {where}", struct, members, record, said)
 
 
 def stated_path(said: Said, record: str | None, offset: int, size: int) -> list:
@@ -359,7 +455,7 @@ def laid_facts(dwarf, of: str, struct: int | None, members: list, record: str | 
         form = None
         if path and fact.verdict in ("correct", "missing"):
             form = (misnamed(fact, record, path, known) or swapped(dwarf, fact, member, path, record, named)
-                    or wrapped(dwarf, fact, member, path, said))
+                    or wrapped(dwarf, fact, member, path, said) or reshaped(dwarf, fact, member, path[-1][2]))
         yield form or fact
 
 
@@ -455,6 +551,48 @@ def wrapped(dwarf, fact: Fact, member: tuple, path: list, said: Said) -> Fact | 
                 f": expected an array of {member[1]} bytes at {member[0]}, said it as the only member of {holder}")
 
 
+def reshaped(dwarf, fact: Fact, member: tuple, stated: c_types.CType) -> Fact | None:
+    """The fact made wrong where r2s states an array of several dimensions and the source's differ: a layout keeps an
+    array's element alone. One written flat keeps the element's verdict, as before."""
+    dimensions = source_verdict.innermost(stated)[1]
+    whole = truths.expressible(dwarf, member[4], decay=False)
+    if len(dimensions) < 2 or whole is None or source_verdict.innermost(whole)[1] == dimensions:
+        return None
+    return Fact(fact.cls, "silently_wrong", fact.label, "array_dimensions",
+                f": expected {c_types.spell(whole)}, said {c_types.spell(stated)}")
+
+
+def unread(said: Said | None, record: str | None, offset: int, label: str) -> Fact:
+    """A member r2s's C does not state: missing, and named unread where it can stand in or past a line of the record the
+    gate cannot read. What was laid before that line is graded."""
+    line = said.records.unread.get(record) if said is not None else None
+    laid = [m[0] + m[1] for m in said.structs.get(record, []) if m != source_verdict.UNKNOWN] if line else []
+    if line is None or offset < max(laid, default=0):
+        return Fact("struct.member", "missing", label)
+    return Fact("struct.member", "missing", label, "unread_line", f": the gate cannot read {line!r}")
+
+
+def exactly(dwarf, label: str, member: tuple, stated: c_types.CType, array: bool, said: Said) -> Fact:
+    """A member neither scalar nor an array of scalars, stated on its own bytes. A union is compared arm by arm. A
+    declarator the source's type cannot be compared with is no answer; any other type of that size is right."""
+    die = dwarf.index.get(dwarf.strip(member[4]))
+    union = die is not None and die.tag == "DW_TAG_union_type"
+    if source_verdict.is_bit_field(stated) or array and union:
+        return Fact("struct.member", "silently_wrong", label, "union_for_another" if union else "bit_field",
+                    f": said {c_types.spell(stated)}")
+    if stated.kind == c_types.NAMED and stated.name in said.records.unions:
+        return union_fact(dwarf, label, dwarf.strip(member[4]), stated.name, said)
+    if any(at.kind in (c_types.FUNC, c_types.ARRAY) for at in c_types.pointees(stated)):
+        if union:
+            arms = [truths.expressible(dwarf, arm.type_offset, decay=False) for arm in dwarf.members(dwarf.strip(member[4]))]
+        else:
+            element = dwarf.index.get(dwarf.strip(innermost(dwarf, None, member[4])[1]))
+            arms = [stated] if element is not None and element.tag == "DW_TAG_pointer_type" else []
+        return Fact("struct.member", "missing" if stated in arms else "silently_wrong", label, "uncompared",
+                    f": said {c_types.spell(stated)}")
+    return Fact("struct.member", "correct", label)
+
+
 def placed_facts(dwarf, of: str, members: list, record: str | None, said: Said | None):
     """Each member DWARF states, against what r2s's C lays at its offset."""
     layout = said.structs.get(record) if said is not None else None
@@ -465,10 +603,11 @@ def placed_facts(dwarf, of: str, members: list, record: str | None, said: Said |
     for offset, size, ty, name, type_offset in members:
         label = f"{of}->{name or offset}"
         if layout is None:
-            yield Fact("struct.member", "missing", label)
+            yield unread(said, record, offset, label)
             continue
-        exact = [m for m in layout if m[0] == offset and m[1] == size]
-        overlap = [m for m in layout if m[0] < offset + size and offset < m[0] + m[1]]
+        overlap = [(*m[:2], truths.without_own_const(dwarf, type_offset, m[2])) for m in layout
+                   if m[0] < offset + size and offset < m[0] + m[1]]
+        exact = [m for m in overlap if m[0] == offset and m[1] == size]
         whole = truths.expressible(dwarf, type_offset, decay=False) if ty is not None and ty.kind == c_types.PTR else ty
         element, element_offset = innermost(dwarf, whole, type_offset)
         elements = whole is not None and whole.kind == c_types.ARRAY and scalar(element)
@@ -479,7 +618,8 @@ def placed_facts(dwarf, of: str, members: list, record: str | None, said: Said |
         overlap = overlap or held
         inside = all(offset <= m[0] and m[0] + m[1] <= offset + size for m in overlap)
         if held and held[0][:2] == (offset, size):
-            yield record_array(dwarf, label, whole, element.name, element_offset, held[0][2], said)
+            yield record_array(dwarf, label, whole, element.name, element_offset,
+                               truths.without_own_const(dwarf, type_offset, held[0][2]), said)
         elif exact and elements:
             # A layout states an array as its element over the whole extent, so the elements are compared.
             yield judge_type("struct.member", label, element, exact[0][2], False, pointee_of(dwarf, element_offset, said))
@@ -487,7 +627,8 @@ def placed_facts(dwarf, of: str, members: list, record: str | None, said: Said |
             yield judge_type("struct.member", label, whole if records_held else ty, exact[0][2], False,
                              pointee_of(dwarf, type_offset, said))
         elif exact:
-            yield Fact("struct.member", "correct", label)
+            array = any(m[:2] == (offset, size) for m in arrays)
+            yield exactly(dwarf, label, (offset, size, ty, name, type_offset), exact[0][2], array, said)
         elif overlap and elements and width and inside and all((m[0] - offset) % width == 0 and m[1] == width for m in overlap):
             # Elements of a scalar array stated one by one: each is graded by the element's type, and none is an array.
             judged = [judge_type("struct.member", label, element, m[2], False, pointee_of(dwarf, element_offset, said))
@@ -495,7 +636,7 @@ def placed_facts(dwarf, of: str, members: list, record: str | None, said: Said |
             # The worst element is the fact: a marked one hides no silent one after it.
             worst = min(judged, key=lambda fact: ("silently_wrong", "marked", "correct").index(fact.verdict))
             yield worst if worst.verdict != "correct" else separate_members(said, record, label, offset, size, overlap)
-        elif overlap and not scalar(ty) and inside:
+        elif overlap and not scalar(ty) and inside and not any(source_verdict.is_bit_field(m[2]) for m in overlap):
             # Part of an array or a union stated, inside it: what it says of the whole is not graded.
             yield Fact("struct.member", "missing", label)
         elif overlap:
@@ -504,7 +645,7 @@ def placed_facts(dwarf, of: str, members: list, record: str | None, said: Said |
             yield Fact("struct.member", "marked" if doubted else "silently_wrong", label, "misplaced",
                        f": expected {size} bytes at {offset}, said {overlap[0][1]} at {overlap[0][0]}")
         else:
-            yield Fact("struct.member", "missing", label)
+            yield unread(said, record, offset, label)
 
 
 def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Global], starts: list[int],

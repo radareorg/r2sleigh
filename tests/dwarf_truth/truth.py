@@ -104,6 +104,22 @@ def held(ty: c_types.CType) -> c_types.CType:
     return replace(_without_volatile(ty), const=False)
 
 
+def without_own_const(dwarf: Dwarf, offset: int | None, stated: c_types.CType) -> c_types.CType:
+    """What r2s states of an object without the object's own ``const``, where the source declares that: ``held`` drops it
+    from the truth. One the source does not declare stays, and is wrong."""
+    try:
+        ty = c_types.from_dwarf(dwarf, offset)
+    except c_types.NotExpressible:
+        return stated
+    while ty.kind == c_types.ARRAY and not ty.const:
+        ty = ty.target
+    return _without_const(stated) if ty.const else stated
+
+
+def _without_const(ty: c_types.CType) -> c_types.CType:
+    return replace(ty, const=False, target=_without_const(ty.target) if ty.kind == c_types.ARRAY else ty.target)
+
+
 def _without_volatile(ty: c_types.CType) -> c_types.CType:
     return replace(ty, volatile=False, target=_without_volatile(ty.target) if ty.target is not None else None,
                                params=tuple(_without_volatile(param) for param in ty.params))
@@ -367,13 +383,14 @@ def struct_members(dwarf: Dwarf, pointer_offset: int | None) -> list[tuple[int, 
     return laid[0] or None if laid is not None else None
 
 
-def record_members(dwarf: Dwarf, struct: int | None) -> tuple[list, list] | None:
+def record_members(dwarf: Dwarf, struct: int | None, arm: int | None = None) -> tuple[list, list] | None:
     """A struct's members as ``struct_members`` states them, and the byte ranges DWARF leaves unstated; None where
-    ``struct`` is no struct DWARF defines or a member states no size."""
+    ``struct`` is no struct DWARF defines or a member states no size. ``arm`` reads one arm of a union alone."""
     die = dwarf.index.get(struct) if struct is not None else None
-    if die is None or die.tag != "DW_TAG_structure_type" or die.flag("DW_AT_declaration"):
+    kind = "DW_TAG_structure_type" if arm is None else "DW_TAG_union_type"
+    if die is None or die.tag != kind or die.flag("DW_AT_declaration"):
         return None
-    laid = source_verdict.members_of(dwarf, struct)
+    laid = source_verdict.members_of(dwarf, struct, arm=arm)
     return None if laid is None else ([(o, s, expressible(dwarf, t), name, t) for o, s, t, name in laid[0]], laid[1])
 
 

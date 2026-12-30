@@ -270,7 +270,7 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(c_types.spell(layout[1][2]), "uint64_t")
 
     def test_an_unreadable_member_ends_the_layout_unknown(self) -> None:
-        self.assertEqual(graded.layouts("struct s {\n    int (*f)(int);\n};\n"), {"struct s": [graded.source_verdict.UNKNOWN]})
+        self.assertEqual(graded.layouts("struct s {\n    enum e f;\n};\n"), {"struct s": [graded.source_verdict.UNKNOWN]})
 
 
 class SlotTest(unittest.TestCase):
@@ -471,14 +471,13 @@ def function(**extra) -> truths.Function:
 
 def said(doubts: graded.Doubts = graded.Doubts(), **extra) -> graded.Said:
     fields = {"proto": c_types.parse_prototype("uint64_t f(uint64_t a, uint64_t b)"), "doubts": doubts,
-              "locals": [], "globals": {}, "code": "", "body": "", "shape": None, "structs": {}}
+              "locals": [], "globals": {}, "code": "", "body": "", "shape": None}
     return graded.Said(**{**fields, **extra})
 
 
 def defines(code: str) -> graded.Said:
     """What r2s said where its C defines the records of ``code``."""
-    structs, arrays, members = graded.records(code)
-    return said(structs=structs, arrays=arrays, members=members)
+    return said(records=graded.records(code))
 
 
 class NoStructs:
@@ -584,14 +583,14 @@ class MemberTest(unittest.TestCase):
         unreported = {k: v for k, v in verdicts(fn, said()).items() if k.startswith("struct.member")}
         self.assertEqual(unreported, {"struct.member: f local p->a": "missing", "struct.member: f local p->b": "missing"})
         layout = {"struct s": [(0, 4, INT), (8, 8, WIDE)]}
-        reported = said(locals=[("stack_m24", "struct s*", "carrier")], structs=layout)
+        reported = said(locals=[("stack_m24", "struct s*", "carrier")], records=graded.source_verdict.Records(structs=layout))
         members = {k: v for k, v in verdicts(fn, reported).items() if k.startswith("struct.member")}
         self.assertEqual(members, {"struct.member: f local p->a": "correct", "struct.member: f local p->b": "correct"})
 
 
     def member_verdicts(self, code: str) -> dict[str, str]:
         fn = function(locals=[truths.Local("p", c_types.parse_type("int32_t*"), 0x40, -24)])
-        reported = said(locals=[("stack_m24", "struct s*", "carrier")], structs=graded.layouts(code))
+        reported = said(locals=[("stack_m24", "struct s*", "carrier")], records=graded.records(code))
         return {k: v for k, v in verdicts(fn, reported).items() if k.startswith("struct.member")}
 
     def test_an_array_is_laid_at_its_element_alignment(self) -> None:
@@ -954,6 +953,183 @@ class MemberNameTest(unittest.TestCase):
                                  dict.fromkeys(wrong, "swapped_member"))
 
 
+class MemberLineTest(unittest.TestCase):
+    """Every member line `r2types::c_object_declaration` can spell is graded, or its record's facts are unread by name
+    (ruling 2026-12-31, doc/adr-dwarf-truth.md, "The member lines the gate reads")."""
+
+    SOURCE = (
+        "typedef void Fn(int);\nstruct In { int x; signed char c; };\n"
+        "union V { long i; double d; struct In in; void (*f)(int); unsigned char b[8]; void *p; };\n"
+        "struct F { void *(*al)(void *, int, int); int (*(*pick)(int))(long); unsigned char (*row)[16];\n"
+        "           const char *const names[3]; void (*ops[2])(void); int n; };\n"
+        "struct U { int tag; union V v; union V many[2]; long after; };\n"
+        "struct B { unsigned a : 3; unsigned b : 7; signed char c; long d : 40; long e; };\n"
+        "struct H { short s; struct B in; int z; };\n"
+        "struct M { unsigned char len[6][258]; int z; };\nstruct A { int n; struct B b[2]; };\n"
+        "union W { struct In in; unsigned lo : 4; int k[2]; union V v; };\nstruct X { union W w; int t; };\n"
+        "typedef struct { int u; long w; } Td;\nstruct T { long n; Td t[2]; };\n"
+        "struct P { _Complex float (*cb)(int); struct { _Complex float (*cb)(int); } in; union { void (*f)(int); long q; } a; long l; };\n"
+        + "".join(f"int f{s}(struct {s} *p) {{ return *(int *)p; }}\n" for s in "FUBHMAXPT"))
+    IN = "struct In {\n    int32_t x;\n    int8_t c;\n};\n"
+    V = IN + ("union V {\n    int64_t i;\n    double d;\n    struct In in;\n    void (*f)(int32_t);\n    uint8_t b[8];\n"
+              "    void* p;\n};\n")
+    F = ("struct F {\n    void* (*al)(void*, int32_t, int32_t);\n    int32_t (*(*pick)(int32_t))(int64_t);\n"
+         "    uint8_t (*row)[16];\n    const char* const names[3];\n    void (*ops[2])(void);\n    int32_t n;\n};\n")
+    U = V + "struct U {\n    int32_t tag;\n    union V v;\n    union V many[2];\n    int64_t after;\n};\n"
+    B = ("struct B {\n    uint32_t a : 3;\n    uint32_t b : 7;\n    int8_t c;\n    int64_t d : 40;\n    int64_t e;\n};\n")
+    W = V + ("union W {\n    struct In in;\n    uint32_t lo : 4;\n    int32_t k[2];\n    union V v;\n};\n"
+             "struct X {\n    union W w;\n    int32_t t;\n};\n")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "s.c").write_text(cls.SOURCE)
+            subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
+            cls.dwarf = truths.Dwarf.read(Path(directory) / "s.o")
+        cls.pointers = {s.name: s.parameters[0].type_offset for s in cls.dwarf.subprograms()}
+
+    def facts(self, tag: str, code: str) -> dict[str, graded.Fact]:
+        found = graded.member_facts(self.dwarf, "f", "p", self.pointers[f"f{tag}"], c_types.parse_type(f"struct {tag}*"),
+                                    defines(code))
+        return {fact.label.removeprefix("f p->"): fact for fact in found}
+
+    def members(self, tag: str, code: str) -> dict[str, str]:
+        return {name: fact.verdict for name, fact in self.facts(tag, code).items()}
+
+    def check(self, tag: str, right: str, rows: tuple[tuple[str, str, str, str], ...]) -> None:
+        """``right`` is right in full, and each row's edit moves its one member alone."""
+        whole = self.members(tag, right)
+        self.assertEqual(set(whole.values()), {"correct"}, whole)
+        for old, new, name, verdict in rows:
+            with self.subTest(old=old, new=new):
+                self.assertEqual(right.count(old), 1)
+                self.assertEqual(self.members(tag, right.replace(old, new)), {**whole, name: verdict})
+
+    def test_function_pointers_and_pointers_to_arrays(self) -> None:
+        silent = "silently_wrong"
+        self.check("F", self.F, (
+            ("void* (*al)", "int32_t (*al)", "al", silent), ("(void*, int32_t, int32_t)", "(void*, int32_t)", "al", silent),
+            ("(void*, int32_t, int32_t)", "(void*, uint32_t, int32_t)", "al", silent),
+            ("(void*, int32_t, int32_t)", "(void*, int32_t, int32_t, ...)", "al", silent),
+            ("void* (*al)(void*, int32_t, int32_t)", "void* al", "al", silent),
+            ("void* (*al)(void*, int32_t, int32_t)", "uint64_t al", "al", silent),
+            ("(int64_t)", "(int32_t)", "pick", silent), ("(*pick)(int32_t)", "(*pick)(void)", "pick", silent),
+            ("int32_t (*(*pick)(int32_t))(int64_t)", "int32_t (*pick)(int32_t)", "pick", silent),
+            ("[16]", "[8]", "row", silent), ("uint8_t (*row)", "int8_t (*row)", "row", silent),
+            ("uint8_t (*row)[16]", "uint8_t* row", "row", silent), ("const char*", "char*", "names", silent),
+            # The object's own `const`: right with it or without it, and wrong where the source declares none.
+            ("const names", "names", "names", "correct"), ("int32_t n;", "const int32_t n;", "n", silent),
+            ("void (*ops[2])(void)", "void (*ops[2])(int32_t)", "ops", silent), ("int32_t n;", "uint32_t n;", "n", silent)))
+        # A line that shifts every member after it is wrong at each.
+        shifted = self.members("F", self.F.replace("(*row)[16]", "row[16]"))
+        self.assertEqual((shifted["row"], shifted["n"], shifted["al"]), (silent, silent, "correct"))
+
+    def test_arrays_of_several_dimensions(self) -> None:
+        right = "struct M {\n    uint8_t len[6][258];\n    int32_t z;\n};\n"
+        self.check("M", right, (("[6][258]", "[258][6]", "len", "silently_wrong"),
+                                ("uint8_t len", "int8_t len", "len", "silently_wrong"),
+                                ("[6][258]", "[3][2][258]", "len", "silently_wrong"),
+                                # Written flat its elements are right, as before this ruling.
+                                ("[6][258]", "[1548]", "len", "correct")))
+        self.assertEqual(self.members("M", right + right.replace("[6][258]", "[258][6]")), {"len": "missing", "z": "missing"})
+
+    def test_a_union_is_compared_arm_by_arm(self) -> None:
+        wrong = lambda old, new, how="silently_wrong": (old, new, how)  # noqa: E731
+        self.assertEqual(set(self.members("U", self.U).values()), {"correct"})
+        for old, new, how in (
+                wrong("int64_t i;", "uint64_t i;"), wrong("double d;", "uint8_t d;"), wrong("int32_t x;", "uint32_t x;"),
+                wrong("int8_t c;", "int16_t c;"), wrong("(int32_t);", "(int64_t);"), wrong("b[8]", "b[4]"),
+                wrong("b[8]", "b[2][4]"), wrong("void* p;", "int64_t p;"), wrong("double d;", "float extra;"),
+                wrong("double d;", "int64_t d;"), wrong("    double d;\n", "", "missing"),
+                wrong("double d;", "double other;", "correct"), wrong("int64_t i;", "r2sleigh_word_u64 i;", "marked"),
+                wrong("int32_t x;\n", "int32_t x;\n    int8_t pad_4;\n")):
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, self.U)
+                self.assertEqual(self.members("U", self.U.replace(old, new, 1)),
+                                 {"tag": "correct", "v": how, "many": how, "after": "correct"})
+        self.assertEqual(self.members("U", self.U.replace("union V v;", "union V v[1];"))["v"], "silently_wrong")
+        self.assertEqual(self.members("U", self.U.replace("union V v;", "void (*v)(int64_t);"))["v"], "silently_wrong")
+        self.assertEqual(self.members("U", self.U.replace("union V v;", "void (*v)(int32_t);"))["v"], "missing")
+        self.assertEqual(self.members("U", self.U.replace("many[2]", "many[1][2]"))["many"], "silently_wrong")
+
+    def test_a_union_defined_twice_or_in_place_of_a_struct(self) -> None:
+        again = self.V.replace(self.IN, "").replace("double d;", "int64_t d;")
+        self.assertEqual(self.members("U", self.U.replace("struct U {", again + "struct U {")),
+                         {"tag": "correct", "v": "missing", "many": "missing", "after": "missing"})
+        # One typedef name for both, so the array's type agrees and only the kind of record tells them apart.
+        code = "typedef union {\n    int32_t u;\n    int64_t w;\n    int8_t raw[16];\n} Td;\nstruct T {\n    int64_t n;\n    Td t[2];\n};\n"
+        found = self.facts("T", code)["t"]
+        self.assertEqual((found.verdict, found.bucket), ("silently_wrong", "union_for_another"))
+
+    def test_a_union_in_a_union_and_a_bit_field_arm(self) -> None:
+        self.assertEqual(self.members("X", self.W), {"w": "correct", "t": "correct"})
+        for old, new, how in (("lo : 4", "lo : 5", "silently_wrong"), ("lo : 4", "lo", "silently_wrong"), ("uint32_t lo", "int32_t lo", "silently_wrong"),
+                              ("int32_t k[2]", "int32_t k", "silently_wrong"), ("double d", "int64_t d", "silently_wrong"),
+                              ("    uint32_t lo : 4;\n", "", "missing")):
+            with self.subTest(new=new):
+                self.assertEqual(self.members("X", self.W.replace(old, new)), {"w": how, "t": "correct"})
+
+    def test_bit_fields_state_no_fact_and_a_wrong_one_is_silently_wrong(self) -> None:
+        self.assertEqual(self.members("B", self.B), {"c": "correct", "e": "correct"})
+        held = self.B + "struct H {\n    int16_t s;\n    struct B in;\n    int32_t z;\n};\n"
+        self.assertEqual(self.members("H", held), dict.fromkeys(("s", "in.c", "in.e", "z"), "correct"))
+        for old, new, bits in (("a : 3", "a : 4", (0, 4)), ("uint32_t a", "int32_t a", (0, 3)), ("b : 7", "b : 6", (3, 9)),
+                               ("a : 3", "b_ : 3", None), ("d : 40", "d : 39", (24, 63))):
+            with self.subTest(new=new):
+                found = self.members("B", self.B.replace(old, new))
+                wrong = {name for name, how in found.items() if how == "silently_wrong"}
+                if bits is None:
+                    self.assertEqual(wrong, set())
+                else:
+                    self.assertIn(f"bits {bits[0]} to {bits[1]}", wrong)
+        crossed = self.B.replace("a : 3", "T : 3").replace("b : 7", "a : 7").replace("T : 3", "b : 3")
+        self.assertEqual(self.members("B", crossed), {"c": "correct", "e": "correct", "bits 0 to 3": "silently_wrong",
+                                                      "bits 3 to 10": "silently_wrong"})
+        self.assertEqual(self.members("B", self.B.replace("int8_t c;", "int8_t c : 8;"))["c"], "silently_wrong")
+        self.assertEqual(self.members("B", self.B.replace("uint32_t a", "r2sleigh_word_u32 a"))["bits 0 to 3"], "marked")
+        self.assertEqual(self.members("H", held.replace("d : 40", "d : 39"))["bits 88 to 127"], "silently_wrong")
+        array = self.B + "struct A {\n    int32_t n;\n    struct B b[2];\n};\n"
+        self.assertEqual(self.members("A", array), {"n": "correct", "b": "missing"})
+        self.assertEqual(self.members("A", array.replace("a : 3", "a : 2"))["b"], "silently_wrong")
+
+    def test_a_type_dwarf_cannot_spell_is_never_right_by_its_size(self) -> None:
+        code = ("struct P {\n    float (*cb)(int32_t);\n    int32_t (*b)(void);\n    void (*f)(int32_t);\n    int64_t l;\n};\n")
+        found = self.members("P", code)
+        self.assertEqual((found["cb"], found["in.cb"], found["l"]), ("missing", "missing", "correct"))
+        # The source's union printed as one of its arms states a part of it; as no arm of it, it is wrong.
+        self.assertEqual(found["a"], "missing")
+        self.assertEqual(self.members("P", code.replace("(*f)(int32_t)", "(*f)(int64_t)"))["a"], "silently_wrong")
+
+    def test_a_line_the_gate_cannot_read_leaves_its_facts_unread_by_name(self) -> None:
+        for line in ("enum e pick;", "__int128_t pick;", "float80 pick;", "/* unknown */ pick;", "Alias pick;", "int32_t pick[];",
+                     "struct r2sleigh_v128 pick;", "int32_t pick : 33;", "float pick : 3;", "int32_t : 3;", "int32_t pick(void);",
+                     "struct { int32_t a; } pick;", "union None pick;"):
+            code = self.F.replace("int32_t (*(*pick)(int32_t))(int64_t);", line).replace("void* (*al)", "int32_t (*al)")
+            with self.subTest(line=line):
+                found = self.facts("F", code)
+                # What was laid before the line is graded as ever: a wrong member there is still caught.
+                self.assertEqual(found.pop("al").verdict, "silently_wrong")
+                self.assertEqual({(f.verdict, f.bucket) for f in found.values()}, {("missing", "unread_line")})
+                self.assertIn(line, found["n"].detail)
+        tally = graded.Tally()
+        for fact in self.facts("F", self.F.replace("int32_t (*(*pick)(int32_t))(int64_t);", "enum e pick;")).values():
+            tally.add(fact)
+        self.assertEqual(tally.buckets, {"struct.member:missing:unread_line": 5}, "the report counts them")
+        # A member left out before the line is r2s's own gap, and so is a record r2s never defines.
+        gap = self.facts("F", "struct F {\n    uint8_t _pad_0[8];\n    void* p;\n    enum e x;\n};\n")
+        self.assertEqual((gap["al"].bucket, gap["row"].bucket), ("", "unread_line"))
+        self.assertEqual(self.facts("F", "")["al"].bucket, "")
+        declared = graded.member_facts(self.dwarf, "f", "p", self.pointers["fF"], c_types.parse_type("F*"),
+                                       defines("typedef struct r2sleigh_incomplete_F F;\n"))
+        self.assertEqual({(fact.verdict, fact.bucket) for fact in declared}, {("missing", "")})
+        for code in ("struct F {\n    int32_t n;\n} __attribute__((packed));\n", "struct F {\n    int32_t n;\n}; /* note */\n",
+                     self.F + self.F.replace("int32_t n;", "uint32_t n;")):
+            with self.subTest(code=code):
+                self.assertEqual({(f.verdict, f.bucket) for f in self.facts("F", code).values()}, {("missing", "unread_line")})
+        self.assertEqual({f.bucket for f in self.facts("U", self.U.replace("double d;", "enum e d;")).values()},
+                         {"", "unread_line"})
+
+
 class MemberFormTest(unittest.TestCase):
     """r2s's C states a member in the source's form (ruling 2026-12-29), on a plain record and in an array of records."""
 
@@ -1220,9 +1396,9 @@ class MemberFormTest(unittest.TestCase):
 
     def test_two_definitions_that_name_the_members_apart_state_no_name(self) -> None:
         apart = self.T.replace("int32_t y;", "int32_t zz;")
-        self.assertEqual(graded.records(self.T + self.T)[2]["struct T"], [(0, 2, c_types.parse_type("int16_t"), "x"), (4, 4, INT, "y")])
+        self.assertEqual(graded.records(self.T + self.T).members["struct T"], [(0, 2, c_types.parse_type("int16_t"), "x"), (4, 4, INT, "y")])
         for code in (self.T + apart, apart + self.T):
-            self.assertEqual(graded.records(code)[2]["struct T"], [])
+            self.assertEqual(graded.records(code).members["struct T"], [])
 
     def test_a_recovered_tags_names_state_offsets(self) -> None:
         body = " {\n    int32_t f_0;\n    int32_t f_4;\n};\n"
@@ -1473,7 +1649,7 @@ class RecoveredTagTest(unittest.TestCase):
 
     def grade(self, spelled: str, struct: str = "") -> dict[str, str]:
         answer = said(proto=c_types.parse_prototype(f"uint64_t f({spelled} a)"), code=struct,
-                      structs=graded.layouts(struct))
+                      records=graded.records(struct))
         return {fact.ident: fact.verdict for fact in graded.facts(self.fn, answer, self.dwarf, [], [], False, {})
                 if fact.ident.startswith("signature.param_type")}
 

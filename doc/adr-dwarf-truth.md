@@ -211,9 +211,10 @@ r2s's `struct` is laid out as the target ABI's compiler lays it (x86-64 SysV and
 prints: a scalar aligned to its size, an array to its element, a struct to its strictest member and padded to a
 multiple of it; `source_verdict.layouts`, checked against `cc`'s and clang's `offsetof` by
 `test_differential_truth.AbiLayout`), its nested structs flattened alike, and each member it states is compared at its
-offset. A member the gate cannot lay out (a union, an enum, an unknown typedef, a bit-field), an attribute after the
+offset. A member the gate cannot lay out (an enum, an unknown typedef, an incomplete record), an attribute after the
 brace or two different definitions of one name leave the bytes from there unknown: what precedes is graded, the rest is
-marked, and `struct.member` counts DWARF's members past it missing. A `union` spelling is never graded by a `struct`
+marked, and `struct.member` counts DWARF's members past it missing and names the line ("The member lines the gate
+reads"). A `union` spelling is never graded by a `struct`
 of its tag:
 
 | Case | Verdict |
@@ -260,7 +261,8 @@ readable struct:
 | `typedef struct {...} T;` | compared, so a wrong one is silently wrong |
 | only `struct T {...};` | missing: `T` is another name |
 | `typedef struct r2sleigh_incomplete_T T;`, a typedef of a scalar, a pointer, a function or an array | missing: no layout |
-| `typedef union {...} T;`, an attribute after the brace, a tag and a typedef in one definition, two declarators | missing: not read |
+| `typedef union {...} T;` | missing under a pointer; compared arm by arm as a member |
+| an attribute after the brace, a tag and a typedef in one definition, two declarators | missing, unread by name |
 | a readable `T` beside any of these or beside a different `T`, in either order | missing: the two disagree |
 
 A typedef's record held by value is flattened in its holder, as a tag's is. A recovered record is always a tag, so
@@ -296,11 +298,49 @@ each such array whole, and `struct.member` compares it as one member (ROADMAP D8
 | the same offset, size, count and element name, and every member of the element right | correct |
 | another count, element name, offset or size, `struct T t` for `struct T t[1]`, or `t[6]` for `t[2][3]` | silently wrong |
 | the array right and a member of the element wrong | silently wrong |
-| the array right, and in the element a member missing or stated only in part (`int32_t a;` and padding for `int a[4]`), a union, a bit-field or a type DWARF only declares | missing |
+| the array right, and in the element a member missing or stated only in part (`int32_t a;` and padding for `int a[4]`), a bit-field or a type DWARF only declares | missing |
 
 The element is compared by name, as a pointer's target is, and then member by member, so a record under the right name
 with a wrong body does not pass. Arrays inside the element are compared the same way. Every other member, and
 `recovered_verdict`, still reads the flattened layout.
+
+### The member lines the gate reads
+
+The gate read a member line as a type, a name and at most one dimension. A function pointer, a pointer to an array, an
+array of two dimensions, a union or a bit-field ended the layout, and every member from there on was missing: 18,209 of
+the debug builds' missing facts at 289f647c6, 17,712 of them behind a function pointer. The user ruled on 2026-12-31 that
+the gate reads these lines (ROADMAP D921). `source_verdict.member_line` now parses each line with the declarator parser
+the prototypes use (`c_types.Parser`), so it reads every form `r2types::c_object_declaration` writes, nested ones too.
+
+| r2s's line | Verdict |
+|---|---|
+| a pointer to a function or an array, any depth, or an array of them | compared as a type: a wrong result, parameter, `...` or dimension is silently wrong |
+| an array of several dimensions | the element's verdict, and silently wrong where two or more dimensions differ from the source's |
+| a union by value (`union V v`, or its typedef's name) | each arm against the source's arm of that name, else against any arm it equals: a wrong arm is silently wrong, an arm of the source left out makes the member missing, all arms right is correct |
+| a union where the source has another member, or an array of one where the source has one | silently wrong |
+| a bit-field | a claim of r2s's alone: silently wrong where the source has no bit-field of that type at those bits, or gives its name to other bits |
+| a bit-field on bytes the source gives a whole member | silently wrong, at that member |
+| a pointer to a function or an array where DWARF's type cannot be spelled | missing; silently wrong where the source has no pointer there |
+| an object's own `const` (`const char* const names[3]`) | dropped where the source declares it, as in the truth; wrong where it does not |
+
+DWARF's bit-fields are still no fact of their own, so a right one adds nothing to correct. Bit-fields are laid out as
+both ABIs do (SysV 3.1.2, AAPCS64 8.1.8: a field stays inside one unit of its type), and unions by their largest arm and
+strictest alignment. `AbiLayout` checks both against `cc` and clang for x86-64 and AArch64 on generated records.
+
+**A line the gate cannot read** (`enum e pick;`, `__int128_t pick;`, an unknown typedef, `int32_t x[]`) ends the layout,
+as before. Each fact it can touch is missing in the bucket `unread_line`, and its detail quotes the line. Members laid
+before the line are graded, so a wrong one there is still caught. A definition whose braces or tail the gate cannot read
+and a second, different definition of one name are named the same way. A record r2s only declares is r2s's own gap and is
+missing with no bucket. Reports count the bucket; the baseline records none.
+
+Not caught, as before: a union of the source printed as an integer of its size is correct.
+
+On the saved answers of 192 cells, no stripped fact moves. In the debug builds, answers of the engine before slice 1 of
+the declared types gain correct members, all of them missing before, and answers of slice 1 gain more (ROADMAP D921
+states the numbers). No fact becomes marked or silently wrong, and no line of either engine is left unread.
+
+Cost: O(members stated) to read, O(r2s's arms * the source's arms * members of an arm) per union, O(r2s's bit-fields * the
+source's) per record.
 
 ### The form of a member
 

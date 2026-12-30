@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "harness": "7e1f0a2a463a103414f92f19722bafb205659c2c422d94a5d0940130b4c72999",
+ "harness": "d75e0376d0945d6959110235f0f7da6b079c08bdbe5b4ec2a353facd1ca3caac",
  "toolchain": {
   "gcc aarch64": "aarch64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
   "gcc x86-64": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
@@ -56,7 +56,8 @@
   "GRADER (ruling 2026-12-29, D905): a member whose bytes r2s's C gives the source's name for another member of the same type (two members swapped) is silently wrong, where no name was read. A name the source does not state is no swap, and a recovered tag's names state offsets. The two harnesses grade the same saved answers of three r2s builds (55e9536f4's and two later ones) over the 192 debug and 192 stripped cells, and 0 facts move. Only the fingerprint is recorded",
   "GRADER (ruling 2026-12-29, D906): an array r2s states as the only member of a struct the source does not hold there is silently wrong, where the flattened layout read it as right. The source's own struct of one array stays right. The two harnesses grade the same saved answers of three r2s builds (55e9536f4's and two later ones) over the 192 debug and 192 stripped cells, and 0 facts move. Only the fingerprint is recorded",
   "GRADER (ruling 2026-12-29, D910): a wrong control.loops is marked where r2s's verdict states loop_count_incomplete. No recorded fact can move: the answers of 6a0a6df6d's r2s have no such field, and the two harnesses grade its 33588 answers over the 192 stripped cells alike, 1424073 facts, fact by fact. The 14 loop counts the engine's field marks are gains and are not recorded. Only the fingerprint is recorded",
-  "GRADER (rulings 2026-12-29, D911, D912): in a record r2s recovered itself, a scalar array of the source written as separate right members that fill it is missing, where D903 called it silently wrong. A name of the source that r2s's C gives the bytes of other members is silently wrong, whatever their types, beside D905's swap inside one type: no source member of the name covers the bytes, and none lies inside them unless the source names them itself and r2s gives none of those names. The two harnesses grade the same saved answers of three r2s builds (55e9536f4's and two later ones) over the 192 debug and 192 stripped cells, and 0 facts move. Only the fingerprint is recorded"
+  "GRADER (rulings 2026-12-29, D911, D912): in a record r2s recovered itself, a scalar array of the source written as separate right members that fill it is missing, where D903 called it silently wrong. A name of the source that r2s's C gives the bytes of other members is silently wrong, whatever their types, beside D905's swap inside one type: no source member of the name covers the bytes, and none lies inside them unless the source names them itself and r2s gives none of those names. The two harnesses grade the same saved answers of three r2s builds (55e9536f4's and two later ones) over the 192 debug and 192 stripped cells, and 0 facts move. Only the fingerprint is recorded",
+  "GRADER (ruling 2026-12-31, D921): the gate reads member lines that declare a pointer to a function or an array, several dimensions, a union or a bit-field, and names a line it cannot read. No recorded fact can move: a stripped answer prints no such line. The two harnesses grade the saved answers of r2s 7298b9b2f over the 192 stripped cells alike, 1,424,073 facts, 0 moved. In the debug cells, which the baseline does not hold, 18,209 members move from missing to correct."
  ],
  "cells": {
   "aarch64/O0/bzip2": {

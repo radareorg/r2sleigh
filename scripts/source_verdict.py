@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import re
 import subprocess
 import sys
@@ -143,7 +144,9 @@ _RECORD = re.compile(r"^(typedef )?(struct|union) (?:(\w+) )?\{\n((?:(?!\}).*\n)
 # A typedef with no body: of a scalar, a pointer, a function, an array, or a record the C leaves incomplete.
 _ALIAS = re.compile(r"^typedef [^{\n;]*\b([A-Za-z_]\w*)(?:\)?(?:\(.*\)|\[\d*\]))*;", re.MULTILINE)
 _NAME = re.compile(r"[A-Za-z_]\w*")
-_MEMBER = re.compile(r"^\s*(.+?)\s*\b([A-Za-z_]\w*)\s*(?:\[(\d+)\])?;$")
+# A definition `_RECORD` cannot read, by its tag and what follows its brace: its facts are unread, by name.
+_OPENED = re.compile(r"^(?:typedef )?(struct|union)\b ?(\w*)[^;\n()]*\{[^\n]*\n(?:(?!\}).*\n)*(?:\}(.*))?", re.MULTILINE)
+_BITS = re.compile(r"(.*\w)\s*:\s*(\d+)")
 # The rest of a struct from a member the gate cannot lay out: its bytes, and every later member's offset, are unknown.
 UNKNOWN = (None, None, None)
 
@@ -183,76 +186,192 @@ def size_align(ty: c_types.CType, extents: dict[str, tuple[int, int]]) -> tuple[
     return (size, size) if size in (1, 2, 4, 8, 16) else None
 
 
+def member_line(line: str) -> tuple[c_types.CType, str, int | None] | None:
+    """The type, the name and a bit-field's width of one member line, in any declarator C has; None where unreadable."""
+    text = line.strip()
+    bits = _BITS.fullmatch(text[:-1])
+    try:
+        parser = c_types.Parser(c_types.tokenize(bits.group(1) if bits else text[:-1]))
+        ty = parser.declarator(parser.specifiers(), named=True)
+        parser.finish()
+    except c_types.ParseError:
+        return None
+    return (ty, parser.name, int(bits.group(2)) if bits else None) if parser.name and text.endswith(";") else None
+
+
+def innermost(ty: c_types.CType) -> tuple[c_types.CType, tuple[int | None, ...]]:
+    """What an array holds after every dimension, and the dimensions, outermost first."""
+    counts: tuple[int | None, ...] = ()
+    while ty.kind == c_types.ARRAY and ty.target is not None:
+        ty, counts = ty.target, (*counts, ty.count)
+    return ty, counts
+
+
+def bit_field(ty: c_types.CType, width: int) -> c_types.CType:
+    """A bit-field as an entry of a layout: a name no type of the source has, so it equals none."""
+    return c_types.CType(c_types.NAMED, name=f"{c_types.spell(ty)} : {width}")
+
+
+def is_bit_field(ty: c_types.CType) -> bool:
+    return ty.kind == c_types.NAMED and " : " in ty.name
+
+
+@dataclass
+class Laid:
+    """The members of one body, as ``Records`` holds them, its size and alignment, and the line that ended the layout."""
+
+    layout: list = field(default_factory=list)
+    arrays: list = field(default_factory=list)
+    members: list = field(default_factory=list)
+    bits: list = field(default_factory=list)
+    extent: tuple[int, int] | None = None
+    unread: str | None = None
+
+
+@dataclass
+class Records:
+    """What r2s's C states of each record it defines, under the name C spells it by: ``struct T`` for a tag and ``T``
+    for a typedef of an untagged record, so the two name spaces stay apart (C17 6.2.3)."""
+
+    # Each struct's `(offset, size, type)`, a nested struct's and each element's members at their offsets in the outer.
+    structs: dict[str, list] = field(default_factory=dict)
+    # Each struct's arrays of records whole, `(offset, size, array type)`: `structs` flattens them and loses the count.
+    arrays: dict[str, list] = field(default_factory=dict)
+    # Each struct's members as its C states them, `(offset, size, type, name)`; a bit-field is in `bits` alone.
+    members: dict[str, list] = field(default_factory=dict)
+    # Each struct's bit-fields, `(first bit, width, type, name)`, a nested struct's at their bits in the outer.
+    bits: dict[str, list] = field(default_factory=dict)
+    # Each union's arms, `(name, record)`: `record` is a key of the maps above that holds the arm as its one member.
+    unions: dict[str, list] = field(default_factory=dict)
+    # Each record with a line the gate cannot read, and that line.
+    unread: dict[str, str] = field(default_factory=dict)
+    extents: dict[str, tuple[int, int]] = field(default_factory=dict)
+
+    def lay(self, lines: list[str]) -> Laid:
+        """The members of ``lines`` as the target ABI's C compiler lays them out (``size_align``). A line the gate cannot
+        lay out ends the layout with ``UNKNOWN``. ``_pad`` members hold bytes and state no field. O(members stated)."""
+        laid, bit, strictest = Laid(), 0, 1
+        for line in lines:
+            read = member_line(line)
+            sized = size_align(read[0], self.extents) if read is not None else None
+            if sized is None or read[2] is not None and not self._holds_bits(read, sized):
+                laid.layout.append(UNKNOWN)
+                laid.unread = line.strip()
+                return laid
+            (ty, name, width), (size, align) = read, sized
+            strictest, states = max(strictest, align), not name.startswith("_pad")
+            if width is not None:
+                # Both ABIs keep a named bit-field inside one unit of its type (SysV 3.1.2, AAPCS64 8.1.8).
+                unit = size * 8
+                bit = bit if bit // unit == (bit + width - 1) // unit else (bit + unit - 1) // unit * unit
+                if states:
+                    laid.bits.append((bit, width, ty, name))
+                    laid.layout.append((bit // 8, (bit + width - 1) // 8 - bit // 8 + 1, bit_field(ty, width)))
+                bit += width
+                continue
+            at = ((bit + 7) // 8 + align - 1) // align * align
+            bit = (at + size) * 8
+            if states:
+                self._state(laid, at, size, ty, name)
+        laid.extent = (((bit + 7) // 8 + strictest - 1) // strictest * strictest, strictest)
+        return laid
+
+    @staticmethod
+    def _holds_bits(read: tuple, sized: tuple[int, int]) -> bool:
+        return (read[0].kind in (c_types.INT, c_types.BOOL) or _PRELUDE.fullmatch(read[0].name) is not None) and (
+            0 < read[2] <= sized[0] * 8)
+
+    def _state(self, laid: Laid, at: int, size: int, ty: c_types.CType, name: str) -> None:
+        element, counts = innermost(ty)
+        count = math.prod(counts)
+        laid.members.append((at, size, ty, name))
+        if element.kind == c_types.NAMED and element.name in self.extents and element.name not in self.unions:
+            # Flattened in place, as `members_of` lays DWARF's nested structs; `size_align` sized it, so it is whole.
+            nested, step = self.structs[element.name], size // count if count else 0
+            laid.layout += [(at + k * step + o, n, t) for k in range(count) for o, n, t in nested]
+            if not counts:  # an array's elements are compared one level in, by the element's own record
+                laid.bits += [(at * 8 + bit, *rest) for bit, *rest in self.bits[element.name]]
+                laid.arrays += [(at + o, n, t) for o, n, t in self.arrays[element.name]]
+        else:
+            laid.layout.append((at, size, element))
+        if counts and element.kind == c_types.NAMED and element.name in self.extents:
+            laid.arrays.append((at, size, ty))
+
+    def lay_union(self, names: list[str], lines: list[str]) -> tuple[Laid, list[tuple[str, str]] | None]:
+        """A union's extent, that of its largest arm, and each arm laid as the one member of a record of its own."""
+        arms, extents = [], [(0, 1)]
+        for index, line in enumerate(lines):
+            laid = self.lay([line])
+            if laid.extent is None:
+                return Laid([UNKNOWN], unread=laid.unread), None
+            extents.append(laid.extent)
+            if laid.layout:  # `_pad` holds bytes and states no arm
+                arms.append((member_line(line)[1], f"{names[0]}{ARM}{index}{ARM}{line.strip()}"))
+                self.define(arms[-1][1], laid, None)
+        strictest = max(align for _, align in extents)
+        size = (max(size for size, _ in extents) + strictest - 1) // strictest * strictest
+        return Laid([UNKNOWN], extent=(size, strictest)), arms
+
+    def define(self, name: str, laid: Laid, arms: list[tuple[str, str]] | None) -> None:
+        """One definition of ``name``; a second that differs leaves the name with no layout."""
+        agrees = name not in self.structs or (
+            (self.structs[name], self.extents.get(name)) == (laid.layout, laid.extent)
+            and self.unions.get(name) == arms and _dimensions(self.members[name]) == _dimensions(laid.members))
+        self.structs[name] = laid.layout if agrees else [UNKNOWN]
+        for held, found in ((self.arrays, laid.arrays), (self.members, laid.members), (self.bits, laid.bits)):
+            held[name] = found if agrees and held.get(name, found) == found else []
+        if agrees and laid.extent is not None:
+            self.extents[name] = laid.extent
+            if arms is not None:
+                self.unions[name] = arms
+        else:
+            self.extents.pop(name, None)
+            self.unions.pop(name, None)
+            self.unread.setdefault(name, laid.unread or f"a second definition of {name}")
+
+
+def _dimensions(members: list) -> list:
+    """Each member of several dimensions: a layout keeps its element alone, so two definitions are compared by these."""
+    return [m[:3] for m in members if m[2].kind == c_types.ARRAY and m[2].target.kind == c_types.ARRAY]
+
+
 def layouts(code: str) -> dict[str, list[tuple[int, int, c_types.CType]]]:
-    """Each struct's members, an array of structs flattened element by element (``records``)."""
-    return records(code)[0]
+    """Each struct's members, an array of structs flattened element by element (``Records.structs``)."""
+    return {name: laid for name, laid in records(code).structs.items() if ARM not in name}
 
 
-def records(code: str) -> tuple[dict[str, list[tuple[int, int, c_types.CType]]],
-                                dict[str, list[tuple[int, int, c_types.CType]]],
-                                dict[str, list[tuple[int, int, c_types.CType, str]]]]:
-    """``name -> [(offset, size, type)]`` of each struct the C defines, laid out as the target ABI's C compiler lays out
-    the members r2s prints (``size_align``), a nested struct's members in its place at their offsets in the outer one;
-    ``_pad`` members hold bytes and state no field. The name is the type as C spells it, ``struct T`` for a tag and ``T``
-    for a typedef of an untagged struct, so the two name spaces stay apart (C17 6.2.3). A member the gate cannot lay out
-    ends the list with ``UNKNOWN``. Every name of a definition it cannot read (a union, a tag and a typedef at once,
-    more than a name after the brace), and a name with a second, different definition, holds ``UNKNOWN`` alone.
+# What joins a union's name and its arm's position in the arm's own record: no name of C has it.
+ARM = "."
 
-    The second map holds each struct's arrays of structs whole, ``name -> [(offset, size, array type)]``: the first
-    flattens them, and its elements no longer say how many there are or of which type.
 
-    The third map holds each struct's members as its C states them, ``name -> [(offset, size, type, member name)]``:
-    a nested struct and an array are one member each."""
-    out: dict[str, list] = {name: [UNKNOWN] for name in _ALIAS.findall(code)}
-    arrays: dict[str, list[tuple[int, int, c_types.CType]]] = {}
-    members: dict[str, list[tuple[int, int, c_types.CType, str]]] = {}
-    extents: dict[str, tuple[int, int]] = {}
+def records(code: str) -> Records:
+    """Each record the C defines (``Records``). A union states no struct layout, so ``structs`` holds ``UNKNOWN`` alone
+    for it and its arms are laid apart. So does every name of a definition the gate cannot read (a tag and a typedef at
+    once, more than a name after the brace), and a name with a second, different definition."""
+    out = Records()
+    for name in _ALIAS.findall(code):
+        out.define(name, Laid([UNKNOWN]), None)
+        out.unread.pop(name, None)  # r2s states no body, so no line of it is unread
+    read = set()
     for found in _RECORD.finditer(code):
         typedef, keyword, tag, body, after = found.groups()
+        read.add(found.start())
         names = ([f"{keyword} {tag}"] if tag else []) + (_NAME.findall(after) if typedef else [])
-        readable = keyword == "struct" and after.strip() in ("", *names[:1])
-        at, strictest, layout = 0, 1, []
-        whole: list[tuple[int, int, c_types.CType]] = []
-        named: list[tuple[int, int, c_types.CType, str]] = []
-        for line in body.splitlines() if readable else [""]:
-            member = _MEMBER.match(line)
-            try:
-                ty = c_types.parse_type(member.group(1)) if member else None
-            except c_types.ParseError:
-                ty = None
-            if ty is not None and member.group(3) is not None:
-                ty = c_types.CType(c_types.ARRAY, target=ty, count=int(member.group(3)))
-            laid = size_align(ty, extents) if ty is not None else None
-            if laid is None:
-                layout.append(UNKNOWN)
-                break
-            size, align = laid
-            at = (at + align - 1) // align * align
-            strictest = max(strictest, align)
-            element, count = (ty.target, ty.count) if ty.kind == c_types.ARRAY else (ty, 1)
-            nested = out[element.name] if element.name in extents else None
-            if nested is not None and not member.group(2).startswith("_pad"):
-                # Flattened in place, as `members_of` lays DWARF's nested structs; `size_align` sized it, so it is whole.
-                step = size // count if count else 0
-                layout += [(at + k * step + o, n, t) for k in range(count) for o, n, t in nested]
-                whole += [(at, size, ty)] if ty.kind == c_types.ARRAY else [
-                    (at + o, n, t) for o, n, t in arrays[element.name]]
-            elif not member.group(2).startswith("_pad"):
-                layout.append((at, size, element))
-            if not member.group(2).startswith("_pad"):
-                named.append((at, size, ty, member.group(2)))
-            at += size
-        extent = None if UNKNOWN in layout else ((at + strictest - 1) // strictest * strictest, strictest)
+        lines, arms = body.splitlines(), None
+        if after.strip() not in ("", *names[:1]):
+            laid = Laid([UNKNOWN], unread=found.group(0).splitlines()[-1])
+        elif keyword == "struct":
+            laid = out.lay(lines)
+        else:
+            laid, arms = out.lay_union(names, lines)
         for name in names:
-            agrees = name not in out or (out[name], extents.get(name)) == (layout, extent)
-            out[name] = layout if agrees else [UNKNOWN]
-            arrays[name] = whole if agrees and arrays.get(name, whole) == whole else []
-            members[name] = named if agrees and members.get(name, named) == named else []
-            if agrees and extent is not None:
-                extents[name] = extent
-            else:
-                extents.pop(name, None)
-    return out, arrays, members
+            out.define(name, laid, arms)
+    for opened in _OPENED.finditer(code):
+        keyword, tag, after = opened.groups()
+        for name in [] if opened.start() in read else ([f"{keyword} {tag}"] if tag else []) + _NAME.findall((after or "").split("/*")[0]):
+            if name not in out.structs:
+                out.define(name, Laid([UNKNOWN], unread=opened.group(0).splitlines()[0]), None)
+    return out
 
 
 def bit_field_bytes(dwarf, member, base: int) -> tuple[int, int] | None:
@@ -315,18 +434,20 @@ def stated_size(dwarf, type_offset: int | None) -> int | None:
     return dwarf.type(type_offset).size or None
 
 
-def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int = 0) -> tuple[list, list] | None:
+def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int = 0,
+               arm: int | None = None) -> tuple[list, list] | None:
     """``([(offset, size, type DIE, name)], unstated)`` of a defined struct, a nested struct's members in place of it
     at their offsets in the outer one; arrays and unions stay whole. ``unstated`` is each ``[start, end)`` of bytes a
     left-out member holds that DWARF does not lay out: a bit-field's, or from a last member DWARF states as zero-size on
     (end None, clamped to a nested struct's extent unless that is the outer tail). None where DWARF cannot say, or
-    states no size for a member."""
+    states no size for a member. ``arm`` lays one arm of a union alone."""
     if depth > 8:
         return None
     try:
         members = dwarf.members(struct)
     except ValueError:
         return None
+    members = members if arm is None else [members[arm]]
     out, unstated = [], []
     for index, member in enumerate(members):
         last = index == len(members) - 1
@@ -356,6 +477,26 @@ def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int =
             continue
         out.append((base + member.offset, size, member.type_offset, name))
     return out, unstated
+
+
+def bit_fields_of(dwarf, struct: int, base: int = 0, arm: int | None = None) -> list[tuple[int, int, int, str]] | None:
+    """``(first bit, width, type DIE, name)`` of each bit-field of a defined struct, a nested struct's at its bits in the
+    outer one; None where DWARF states no first bit (DWARF 2's storage units). A struct ``members_of`` lays out."""
+    out: list[tuple[int, int, int, str]] = []
+    for member in dwarf.members(struct) if arm is None else [dwarf.members(struct)[arm]]:
+        if member.bit_size is not None:
+            if member.bit_offset is None:
+                return None
+            out.append((base * 8 + member.bit_offset, member.bit_size, member.type_offset, member.name))
+            continue
+        inner = dwarf.strip(member.type_offset)
+        die = dwarf.index.get(inner) if inner is not None else None
+        if die is not None and die.tag == "DW_TAG_structure_type":
+            nested = bit_fields_of(dwarf, inner, base + member.offset)
+            if nested is None:
+                return None
+            out += nested
+    return out
 
 
 def _pointee(dwarf, pointer_offset: int | None, decay: bool) -> int | None:
@@ -449,8 +590,8 @@ def _member_verdict(offset: int, size: int, ty: c_types.CType, laid: tuple[int, 
         return "marked"
     elif offset != at or size != extent:
         return "silent"
-    if ty.kind == c_types.NAMED and ty.name.startswith(("struct ", "union ")):
-        return "marked"
+    if ty.kind == c_types.NAMED and (ty.name.startswith(("struct ", "union ")) or ty.name in pointee.structs):
+        return "marked"  # a union by value, under its tag or its typedef's name
     member = Pointee(pointee.dwarf, type_offset, pointee.structs, pointee.seen)
     return verdict(c_types.decay(expected), ty, False, member)[0]
 

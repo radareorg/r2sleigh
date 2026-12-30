@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import functools
 import io
+import itertools
 import json
 import pathlib
 import stat
@@ -982,6 +983,7 @@ class AbiLayout(unittest.TestCase):
                "r2sleigh_word_u16", "r2sleigh_unread_f64", "struct fcn_1_at_2*")
     PRELUDE = ("#include <stdint.h>\n#include <stddef.h>\ntypedef uint16_t r2sleigh_word_u16;\n"
                "typedef double r2sleigh_unread_f64;\n")
+    BIT_FIELDS = (("uint8_t", 8), ("int16_t", 16), ("uint32_t", 32), ("int64_t", 64), ("_Bool", 1))
     # Each compiler a struct is checked under, with the target its triple names; `cc` is the host's.
     COMPILERS = (("cc",), ("clang", "--target=x86_64-linux-gnu", "-ffreestanding"),
                  ("clang", "--target=aarch64-linux-gnu", "-ffreestanding"))
@@ -991,18 +993,26 @@ class AbiLayout(unittest.TestCase):
         laid, checks, names = sv.layouts(code), [], {}
         for found in sv._RECORD.finditer(code):
             # Each member's designator, a nested struct's members (each element's, of an array) in its place.
-            spelled = found.group(5).strip() if found.group(1) else f"struct {found.group(3)}"
+            spelled = found.group(5).strip() if found.group(1) else f"{found.group(2)} {found.group(3)}"
             names[spelled] = []
-            for m in map(sv._MEMBER.match, found.group(4).splitlines()):
-                if m.group(2).startswith("_pad"):
+            for ty, name, bits in map(sv.member_line, found.group(4).splitlines()):
+                if name.startswith("_pad") or bits is not None:
                     continue
-                if m.group(1) in names:
-                    names[spelled] += [f"{m.group(2)}{f'[{k}]' if m.group(3) else ''}.{n}"
-                                       for k in range(int(m.group(3) or 1)) for n in names[m.group(1)]]
+                element, counts = sv.innermost(ty)
+                if names.get(element.name) is not None:
+                    places = ["".join(f"[{k}]" for k in at) for at in itertools.product(*map(range, counts))]
+                    names[spelled] += [f"{name}{at}.{n}" for at in places for n in names[element.name]]
                 else:
-                    names[spelled].append(m.group(2))
+                    names[spelled].append(name)
+            if found.group(2) == "union":
+                names[spelled] = None
+                size, align = sv.records(code).extents[spelled]
+                checks.append(f"_Static_assert(sizeof({spelled}) == {size} && _Alignof({spelled}) == {align}, \"{spelled}\");\n")
         self.assertEqual(set(laid), set(names))
         for spelled, layout in laid.items():
+            if names[spelled] is None:
+                continue
+            layout = [m for m in layout if m == sv.UNKNOWN or not sv.is_bit_field(m[2])]
             self.assertNotIn(sv.UNKNOWN, layout, spelled)
             self.assertEqual(len(layout), len(names[spelled]), spelled)
             for (offset, _, _), name in zip(layout, names[spelled]):
@@ -1034,12 +1044,19 @@ class AbiLayout(unittest.TestCase):
                 small = tuple(name for name in spelled[-6:] if len(flat[name]) <= 6)
                 ty = rng.choice(self.SCALARS + small)
                 count = f"[{rng.randint(1, 4)}]" if rng.random() < 0.3 else ""
+                count += f"[{rng.randint(1, 3)}]" if count and rng.random() < 0.3 else ""
                 name = f"_pad_{at}" if rng.random() < 0.15 else f"f_{at}"
-                body.append(f"    {'uint8_t' if name.startswith('_pad') else ty} {name}{count};\n")
+                if rng.random() < 0.3:
+                    held = rng.choice(self.BIT_FIELDS)
+                    body += [f"    {held[0]} {name}_{k} : {rng.randint(1, held[1])};\n" for k in range(rng.randint(1, 4))]
+                elif rng.random() < 0.2 and not name.startswith("_pad"):
+                    body.append(f"    {rng.choice(('int32_t (*{}{})(void*, _Bool)', 'uint8_t (*{}{})[16]')).format(name, count)};\n")
+                else:
+                    body.append(f"    {'uint8_t' if name.startswith('_pad') else ty} {name}{count};\n")
             # Every third is a typedef's record, and one in six takes the tag before it: C keeps the names apart.
-            alias = index % 3 == 2
-            spelled.append(f"fcn_9_at_{index - index % 2 * alias:x}" if alias else f"struct fcn_9_at_{index:x}")
-            opened, closed = ("typedef struct", f" {spelled[-1]}") if alias else (spelled[-1], "")
+            alias, keyword = index % 3 == 2, "union" if index % 5 == 3 else "struct"
+            spelled.append(f"fcn_9_at_{index - index % 2 * alias:x}" if alias else f"{keyword} fcn_9_at_{index:x}")
+            opened, closed = (f"typedef {keyword}", f" {spelled[-1]}") if alias else (spelled[-1], "")
             code += f"{opened} {{\n{''.join(body)}}}{closed};\n"
             flat = sv.layouts(code)
         self.assertEqual(len(sv.layouts(code)), 160)
@@ -1063,10 +1080,10 @@ class AbiLayout(unittest.TestCase):
         for other in ("typedef struct r2sleigh_incomplete_T T;\n", "typedef uint64_t T;\n", "typedef struct U *T;\n",
                       "typedef int32_t (*T)(int32_t);\n", "typedef int32_t T[2][3];\n",
                       "typedef uint64_t T; /* no applied declaration states the type */\n",
-                      "typedef union {\n    int32_t a;\n    uint8_t b;\n} T;\n",
+                      "typedef union {\n    int32_t a;\n    float80 b;\n} T;\n",
                       "typedef struct {\n    int32_t a;\n} __attribute__((packed)) T;\n",
                       "typedef struct {\n    int32_t a;\n} *T;\n", "typedef struct {\n    int32_t a;\n} U, T;\n",
-                      "typedef struct {\n    int32_t a : 3;\n} T;\n", "typedef struct T {\n    int32_t a;\n} T;\n"):
+                      "typedef struct {\n    int32_t a : 33;\n} T;\n", "typedef struct T {\n    int32_t a;\n} T;\n"):
             for code in (other, self.RIGHT + other, other + self.RIGHT):
                 with self.subTest(code=code):
                     self.assertEqual(sv.layouts(code)["T"], [sv.UNKNOWN])
