@@ -427,6 +427,55 @@ fn main_keeps_its_declared_signature() {
     assert!(!text.contains("envp"), "{text}");
 }
 
+/// `T last(const T *s, int n) { return s[n]; }` as clang writes it: `movsxd rax, esi;
+/// movzx eax, byte [rdi+rax]; ret`. A `char` result is the loaded byte, as a `signed char` one is.
+#[test]
+fn a_char_result_renders_as_a_signed_char_one() {
+    use r2abi::{Parameter, Prototype, Scalar, ScalarKind, Type, TypeGraph, Width};
+    const LAST: &[u8] = &[0x48, 0x63, 0xc6, 0x0f, 0xb6, 0x04, 0x07, 0xc3];
+    let last = |kind, bits, name: &str| {
+        let mut graph = TypeGraph::new();
+        let mut scalar = |kind, width, name: &str| {
+            graph.add(Type::Scalar(Scalar {
+                kind,
+                width: Width::Bits(width),
+                name: Some(name.to_owned()),
+            }))
+        };
+        let (byte, int) = (
+            scalar(kind, bits, name),
+            scalar(ScalarKind::Signed, 32, "int"),
+        );
+        let bytes = graph.add(Type::Pointer { target: byte });
+        let prototype = Prototype {
+            name: "last".to_owned(),
+            parameters: vec![
+                Parameter::new(bytes, "s", Some("s")),
+                Parameter::new(int, "int", Some("n")),
+            ],
+            returns: name.into(),
+            return_type: byte,
+            ..Prototype::default()
+        };
+        let mut declarations = r2abi::Declarations::new(graph);
+        declarations.declare_function(common::BASE, prototype);
+        let functions = [("last", common::BASE, LAST.len() as u64)];
+        let literal = Literal::of_code(LAST, &functions).with_declarations(declarations);
+        rendered(literal, common::BASE)
+    };
+    let signed = last(ScalarKind::Signed, 8, "signed char");
+    assert!(
+        signed.contains("return (int8_t)r2sleigh_load_u8("),
+        "{signed}"
+    );
+    let plain = last(ScalarKind::PlainChar, 8, "char");
+    assert!(
+        plain.starts_with("char last(char* s, int32_t n)"),
+        "{plain}"
+    );
+    assert_eq!(plain.replace("char", "int8_t"), signed);
+}
+
 /// `T` as `int` and as `char *` in one interface: a name bound to two structures names neither, so
 /// each parameter renders its own structure in either order (D487).
 #[test]

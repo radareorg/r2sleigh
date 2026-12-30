@@ -201,6 +201,25 @@ fn low_bit_return_certificate_narrows_a_constant_wider_than_the_logical_width() 
     assert_eq!(certificate.width, 4);
 }
 
+/// A caller reads `al` of a `char` result as of a `signed char` one: the certificate names the byte
+/// itself where the body writes one, and the register at that width where it writes the whole.
+#[test]
+fn a_char_result_is_certified_at_its_byte() {
+    let signed = Some(true);
+    let certified = |kind, narrow| {
+        let artifact = exact_low_return_artifact(kind, 1, narrow);
+        let certificate = artifact.certificates().returns.first();
+        let certificate = certificate.expect("a return certificate");
+        let value = artifact.graph().value(certificate.value).expect("a value");
+        (certificate.value, value.var.size, certificate.width)
+    };
+    for (narrow, held) in [(true, 1), (false, 8)] {
+        let byte = certified(SourceTypeKind::SignedInteger, narrow);
+        assert_eq!((byte.1, byte.2), (held, 1));
+        assert_eq!(certified(SourceTypeKind::Char { signed }, narrow), byte);
+    }
+}
+
 /// An `int` in `rdi` is `edi`, a `double` in `xmm0` is its low eight bytes, and a value as wide as its
 /// register is that register.
 #[test]

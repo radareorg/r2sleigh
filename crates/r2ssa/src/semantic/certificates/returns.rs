@@ -470,18 +470,9 @@ pub(crate) fn exact_logical_return_projection(
             let input = exact_logical_lane_input(graph, boundary.value, storage.size);
             Some((input.unwrap_or(boundary.value), storage.size, Some(logical)))
         }
-        // A float is a scalar in the carrier's low lane exactly as an integer
-        // is: a `double` returned in a 128-bit vector register is its low half.
-        SourceCarrierKind::LowBits
-            if projection.size_bits() < physical_bits
-                && matches!(
-                    source_type.kind(),
-                    SourceTypeKind::Bool
-                        | SourceTypeKind::SignedInteger
-                        | SourceTypeKind::UnsignedInteger
-                        | SourceTypeKind::Float
-                ) =>
-        {
+        // Every interface holds low bits to a scalar narrower than its register: an integer, `char`
+        // or `_Bool`, or a float, as a `double` is the low half of a vector register.
+        SourceCarrierKind::LowBits => {
             let Ok(logical_width) = u32::try_from(projection.size_bits() / 8) else {
                 r2il::refusal_evidence!(
                     "return-logical-projection",

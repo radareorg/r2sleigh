@@ -911,10 +911,21 @@ fn complete_return_artifact(return_kind: SourceFunctionReturn) -> SsaArtifact {
 }
 
 fn exact_signed_low_return_artifact(write_logical_carrier: bool) -> SsaArtifact {
+    exact_low_return_artifact(SourceTypeKind::SignedInteger, 4, write_logical_carrier)
+}
+
+/// A `kind` of `bytes` bytes returned in the low bits of `rax`, by one narrow write or a whole one.
+fn exact_low_return_artifact(
+    kind: SourceTypeKind,
+    bytes: u32,
+    write_logical_carrier: bool,
+) -> SsaArtifact {
+    let bits = u64::from(bytes) * 8;
     let mut arch = ArchSpec::new("x86-64");
     arch.addr_size = 8;
     arch.add_register(RegisterDef::new("rax", 0, 8));
     arch.add_register(RegisterDef::sub("eax", 0, 4, "rax"));
+    arch.add_register(RegisterDef::sub("al", 0, 1, "rax"));
     arch.add_register(RegisterDef::new("rip", 16, 8));
     arch.add_register(RegisterDef::new("sp", 32, 8));
     let projection =
@@ -928,39 +939,14 @@ fn exact_signed_low_return_artifact(write_logical_carrier: bool) -> SsaArtifact 
                 },
             },
         };
+    let whole = |offset| RegisterStorage { offset, size: 8 };
+    let low = |size| RegisterStorage { offset: 0, size };
     arch.register_projections = vec![
-        projection(
-            RegisterStorage { offset: 0, size: 8 },
-            RegisterStorage { offset: 0, size: 8 },
-            64,
-        ),
-        projection(
-            RegisterStorage { offset: 0, size: 4 },
-            RegisterStorage { offset: 0, size: 8 },
-            32,
-        ),
-        projection(
-            RegisterStorage {
-                offset: 16,
-                size: 8,
-            },
-            RegisterStorage {
-                offset: 16,
-                size: 8,
-            },
-            64,
-        ),
-        projection(
-            RegisterStorage {
-                offset: 32,
-                size: 8,
-            },
-            RegisterStorage {
-                offset: 32,
-                size: 8,
-            },
-            64,
-        ),
+        projection(whole(0), whole(0), 64),
+        projection(low(4), whole(0), 32),
+        projection(low(1), whole(0), 8),
+        projection(whole(16), whole(16), 64),
+        projection(whole(32), whole(32), 64),
     ];
     let mut block = R2ILBlock::new(0x2f20, 4);
     if write_logical_carrier {
@@ -969,9 +955,9 @@ fn exact_signed_low_return_artifact(write_logical_carrier: bool) -> SsaArtifact 
         // into its uses, and then there is no `eax` for the extension to
         // name.
         block.push(R2ILOp::IntAdd {
-            dst: Varnode::register(0, 4),
-            a: Varnode::register(0, 4),
-            b: Varnode::constant(7, 4),
+            dst: Varnode::register(0, bytes),
+            a: Varnode::register(0, bytes),
+            b: Varnode::constant(7, bytes),
         });
     } else {
         // Bits above the logical width, so the carrier is not the
@@ -989,7 +975,7 @@ fn exact_signed_low_return_artifact(write_logical_carrier: bool) -> SsaArtifact 
         // this crate synthesizing a definition for it.
         block.push(R2ILOp::IntZExt {
             dst: Varnode::register(0, 8),
-            src: Varnode::register(0, 4),
+            src: Varnode::register(0, bytes),
         });
     }
     block.push(R2ILOp::Return {
@@ -997,13 +983,10 @@ fn exact_signed_low_return_artifact(write_logical_carrier: bool) -> SsaArtifact 
     });
     let logical = SourceLogicalValue::new(
         0,
-        SourceCarrierProjection::new(SourceCarrierKind::LowBits, 0, 32),
+        SourceCarrierProjection::new(SourceCarrierKind::LowBits, 0, bits),
     );
-    let type_graph = SourceTypeGraph::new(
-        [SourceType::new(0, SourceTypeKind::SignedInteger, 32, 32)],
-        [],
-    )
-    .expect("exact signed return type graph");
+    let type_graph = SourceTypeGraph::new([SourceType::new(0, kind, bits, bits)], [])
+        .expect("exact signed return type graph");
     let interface = SourceFunctionInterface::new_exact_with_logical_types(
         b"exact-signed-low-return".to_vec(),
         r2source::ConventionId::SysVAmd64,
