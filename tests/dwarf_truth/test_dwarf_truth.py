@@ -657,12 +657,13 @@ class ArrayMemberTest(unittest.TestCase):
         self.assertEqual(self.members("uint32_t f_0[6]")["f p->a"], "silently_wrong")
 
     def test_a_marked_element_hides_no_silent_one(self) -> None:
-        # D883: `r2sleigh_unproven_u8*` is marked, and an integer in the next element's place is still silent.
+        # D883: `r2sleigh_unproven_u8*` is marked, and an integer in the next element's place is still silent. The
+        # record is one r2s recovered, so right elements that fill the array are missing (D911).
         doubted = "r2sleigh_unproven_u8* f_{}"
         for fields, how in (((doubted.format(0), doubted.format(8)), "marked"), (("char* f_0", doubted.format(8)), "marked"),
                             ((doubted.format(0), "uint64_t f_8"), "silently_wrong"),
                             (("uint64_t f_0", doubted.format(8)), "silently_wrong"), (("char* f_0",), "missing"),
-                            (("char* f_0", "char* f_8"), "silently_wrong"), (("char* f_0[2]",), "correct")):
+                            (("char* f_0", "char* f_8"), "missing"), (("char* f_0[2]",), "correct")):
             with self.subTest(fields=fields):
                 self.assertEqual(self.facts(*fields, pointer=self.names)["f p->s"].verdict, how)
 
@@ -839,13 +840,16 @@ class MemberFormTest(unittest.TestCase):
         return list(graded.member_facts(self.dwarf, name, "p", self.pointers[name],
                                         c_types.parse_type(f"struct {tag}*"), defines(code)))
 
-    def moved(self, *edits: tuple[str, str], before: str = "") -> tuple[dict[str, str], str]:
-        """What is not correct of the plain record once its right C is edited, and the array of such records' verdict."""
+    def moved(self, *edits: tuple[str, str], before: str = "", tags: dict[str, str] = {}) -> tuple[dict[str, str], str]:
+        """What is not correct of the plain record once its right C is edited and its structs renamed by ``tags``, and
+        the array of such records' verdict."""
         code = self.T + self.I + self.K + self.P
         for old, new in edits:
             self.assertEqual(code.count(old), 1, old)
             code = code.replace(old, new)
-        plain = {f.label.removeprefix("k p->"): f.verdict for f in self.facts("k", "K", before + code)}
+        for old, new in tags.items():
+            code = code.replace(f"struct {old} ", f"struct {new} ")
+        plain = {f.label.removeprefix("k p->"): f.verdict for f in self.facts("k", tags.get("K", "K"), before + code)}
         (array,) = self.facts("c", "P", before + code)
         self.assertFalse(array.claimed)
         return {name: how for name, how in plain.items() if how != "correct"}, array.verdict
@@ -873,6 +877,40 @@ class MemberFormTest(unittest.TestCase):
         held = "struct Four {\n    int32_t x;\n    int32_t y;\n    int32_t z;\n    int32_t w;\n};\n"
         self.assertEqual(self.moved(("int32_t a[4];", "struct Four a;"), before=held),
                          ({"a": "silently_wrong"}, "silently_wrong"))
+
+    def test_an_array_as_separate_members_of_a_recovered_record_is_missing(self) -> None:
+        """A record r2s recovered has no declaration, so its members claim no form (ruling 2026-12-29, D911)."""
+        for name, old, new in (("a", "int32_t a[4];", "int32_t f_4;\n    int32_t f_8;\n    int32_t f_c;\n    int32_t f_10;"),
+                               ("s", "char* s[2];", "char* f_18;\n    char* f_20;"),
+                               ("d", "int32_t d[6];", "".join(f"int32_t f_{at:x};\n    " for at in range(40, 64, 4)).strip())):
+            with self.subTest(new=new):
+                self.assertEqual(self.moved((old, new), tags={"K": "fcn_10_arg0"})[0], {name: "missing"})
+                self.assertEqual(self.moved((old, new)), ({name: "silently_wrong"}, "silently_wrong"))
+        # An element that is wrong or doubted, and a shorter array, stay as in a declared record.
+        for how, new in (("silently_wrong", "char* f_18;\n    int64_t f_20;"),
+                         ("marked", "char* f_18;\n    r2sleigh_unproven_u8* f_20;"),
+                         ("missing", "char* f_18;\n    uint8_t _pad_20[8];")):
+            with self.subTest(new=new):
+                self.assertEqual(self.moved(("char* s[2];", new), tags={"K": "fcn_10_arg0"})[0], {"s": how})
+        for new in ("int32_t f_4[2];\n    uint8_t _pad_c[8];", "int32_t f_4[2];\n    int32_t f_c[2];"):
+            with self.subTest(new=new):
+                self.assertEqual(self.moved(("int32_t a[4];", new), tags={"K": "fcn_10_arg0"})[0], {"a": "silently_wrong"})
+
+    def test_the_struct_that_states_the_elements_decides(self) -> None:
+        """A declared struct inside a recovered one stays wrong, and a recovered one inside a declared one is missing."""
+        apart = ("int16_t h[4];", "int16_t f_8;\n    int16_t f_a;\n    int16_t f_c;\n    int16_t f_e;")
+        for tags, plain, array in (({}, "silently_wrong", "silently_wrong"),
+                                   ({"I": "fcn_10_at_58"}, "missing", "missing"),
+                                   ({"K": "fcn_10_arg0"}, "silently_wrong", "silently_wrong"),
+                                   ({"K": "fcn_10_arg0", "I": "fcn_10_at_58"}, "missing", "silently_wrong")):
+            with self.subTest(tags=tags):
+                self.assertEqual(self.moved(apart, tags=tags), ({"i.h": plain}, array))
+        # The source's array names its element, so an element of another name is wrong however right its members are.
+        self.assertEqual(self.moved(tags={"K": "fcn_10_arg0"}), ({}, "silently_wrong"))
+        # Elements stated partly by a declared struct are not a recovered record's.
+        mixed = ("int32_t n;\n    int32_t a[4];", "int32_t n;\n    int32_t f_4;\n    int32_t f_8;\n    struct Two t2;")
+        two = "struct Two {\n    int32_t x;\n    int32_t y;\n};\n"
+        self.assertEqual(self.moved(mixed, before=two, tags={"K": "fcn_10_arg0"})[0], {"a": "silently_wrong"})
 
     def test_an_array_stated_in_part_is_missing(self) -> None:
         for name, old, new in (("a", "int32_t a[4];", "int32_t a;\n    int32_t _pad_a[3];"),

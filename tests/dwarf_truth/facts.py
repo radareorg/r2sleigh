@@ -283,9 +283,10 @@ def record_array(dwarf, label: str, expected: c_types.CType, element: str, eleme
     return dataclasses.replace(min(judged, key=lambda fact: order.index(fact.verdict)), label=label, claimed=False)
 
 
-def separate_members(label: str, offset: int, size: int, stated: list) -> Fact:
-    """A scalar array r2s states by single elements, each right: wrong where they fill it, missing where they do not."""
-    if sum(m[1] for m in stated) != size:
+def separate_members(said: Said, record: str | None, label: str, offset: int, size: int, stated: list) -> Fact:
+    """A scalar array r2s states by single elements, each right: wrong where they fill it in a declared record, missing
+    where a part is left out or a record r2s recovered states them all."""
+    if sum(m[1] for m in stated) != size or all(in_recovered(said, record, *m[:2]) for m in stated):
         return Fact("struct.member", "missing", label)
     return Fact("struct.member", "silently_wrong", label, "separate_members",
                 f": expected one array of {size} bytes at {offset}, said {len(stated)} members")
@@ -335,6 +336,13 @@ def stated_path(said: Said, record: str | None, offset: int, size: int) -> list:
         if holder[2].kind != c_types.NAMED or holder[2].name not in said.members:
             return path if holder[:2] == (offset, size) else []
         record, offset = holder[2].name, offset - holder[0]
+
+
+def in_recovered(said: Said, record: str | None, offset: int, size: int) -> bool:
+    """Whether the struct that states these bytes as one member, the innermost held by value, is one r2s recovered."""
+    path = stated_path(said, record, offset, size)
+    holder = path[-2][2].name if len(path) > 1 else record
+    return bool(path) and source_verdict.RECOVERED_TAG.fullmatch(holder) is not None
 
 
 def laid_facts(dwarf, of: str, members: list, record: str | None, said: Said | None):
@@ -431,7 +439,7 @@ def placed_facts(dwarf, of: str, members: list, record: str | None, said: Said |
                       for m in overlap]
             # The worst element is the fact: a marked one hides no silent one after it.
             worst = min(judged, key=lambda fact: ("silently_wrong", "marked", "correct").index(fact.verdict))
-            yield worst if worst.verdict != "correct" else separate_members(label, offset, size, overlap)
+            yield worst if worst.verdict != "correct" else separate_members(said, record, label, offset, size, overlap)
         elif overlap and not scalar(ty) and inside:
             # Part of an array or a union stated, inside it: what it says of the whole is not graded.
             yield Fact("struct.member", "missing", label)

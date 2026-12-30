@@ -308,7 +308,7 @@ The bytes and the types of an answer can be right while its C states another rec
 such an answer is wrong, on a plain record and in an element of an array of records. r2s's own `_pad` members state no
 field and are never wrong here.
 
-**An array written as separate members** (ROADMAP D903). `int32_t a0; int32_t a1; int32_t a2; int32_t a3;` for `int
+**An array written as separate members** (ROADMAP D903, D911). `int32_t a0; int32_t a1; int32_t a2; int32_t a3;` for `int
 a[4]` was correct, because each element was graded alone. `facts.separate_members` now reads the elements together:
 
 | r2s states a scalar array by single elements | Verdict |
@@ -316,10 +316,16 @@ a[4]` was correct, because each element was graded alone. `facts.separate_member
 | an element of another type | silently wrong, as before |
 | an element of a doubted type, the others right | marked, as before |
 | each right, and together they fill the array | silently wrong |
+| the same, where every element is a member of a record r2s recovered (`fcn_10_arg0`) | missing |
 | each right, and a part of the array is left out (`int32_t a;` and `int32_t _pad[3];`) | missing, as in an element of an array of records (D896) |
 
 The last row holds for an element of an array of records too, so D896's own check of a part is gone:
 a member is correct only where r2s's C states its whole extent.
+
+A record r2s recovered has no declaration, so its members claim the bytes the code reads and no form (ruling later on
+2026-12-29). The struct that states the elements decides: a declared struct held by value in a recovered record stays
+silently wrong, and a recovered one held in a declared record is missing (`facts.in_recovered`). An element of an array
+of records names its element, so a recovered name there is silently wrong before its members are read.
 
 Two shorter arrays (`int32_t a[2]; int32_t b[2];`), and records written one by one for an array of records, were
 silently wrong before and stay so. One element for an array of one (`int32_t a;` for `int a[1]`) stays correct.
