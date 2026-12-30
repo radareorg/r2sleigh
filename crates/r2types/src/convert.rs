@@ -1248,6 +1248,45 @@ mod tests {
         }
     }
 
+    /// `volatile int` returned by `f(int, _Atomic int)`: a declaration's losses are listed by subject,
+    /// and an interface no declaration types has none (D890).
+    #[test]
+    fn an_interface_lists_what_its_declaration_loses() {
+        use r2source::SourceTypeLoss::{Atomic, Volatile};
+        use r2source::*;
+        let slot = |offset| CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size: 4,
+        };
+        let types = [(0, Some(Volatile)), (1, None), (2, Some(Atomic))].map(|(id, loss)| {
+            SourceType::new(id, SourceTypeKind::SignedInteger, 32, 32).without(loss)
+        });
+        let whole = SourceCarrierProjection::new(SourceCarrierKind::Full, 0, 32);
+        let value = |id| Some(SourceLogicalValue::new(id, whole));
+        let interface = SourceFunctionInterface::new_exact_with_logical_types(
+            b"losses".to_vec(),
+            ConventionId::SysVAmd64,
+            [
+                SourceAbiParameterSpec::new(0, slot(8), SourceSlot::integer(0)),
+                SourceAbiParameterSpec::new(1, slot(16), SourceSlot::integer(1)),
+            ],
+            SourceFunctionReturn::Register { storage: slot(0) },
+            [],
+            [value(1), value(2)],
+            value(0),
+            SourceTypeGraph::new(types, []).ok(),
+        )
+        .expect("the interface states");
+        assert_eq!(UnheldTypes::of(&interface), UnheldTypes::default());
+        let declared = interface.with_types(Confidence::of(Basis::Declared));
+        let expected = UnheldTypes {
+            result: Some(Volatile),
+            parameters: vec![(1, Atomic)],
+        };
+        assert_eq!(UnheldTypes::of(&declared), expected);
+    }
+
     /// Each level of a declarator, in C's order (C17 6.7.6).
     #[test]
     fn a_pointer_to_a_code_pointer_is_declared_inside_it() {

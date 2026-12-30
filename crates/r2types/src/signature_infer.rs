@@ -607,8 +607,20 @@ mod tests {
         ] {
             assert_eq!(render_signature_type(&ty, 64), spelled);
         }
+    }
+
+    /// `bool` over `_Bool` is `<stdbool.h>`'s; a program's own name for `_Bool`, and its own `bool`
+    /// over another type, are names it states.
+    #[test]
+    fn only_the_standard_name_of_bool_folds() {
         let named = CTypeLike::named("bool", CTypeLike::Bool);
         assert_eq!(resolve_builtin_typedefs(named, 64), CTypeLike::Bool);
+        for own in [
+            CTypeLike::named("flag_t", CTypeLike::Bool),
+            CTypeLike::named("bool", CTypeLike::uint(8)),
+        ] {
+            assert_eq!(resolve_builtin_typedefs(own.clone(), 64), own);
+        }
     }
 
     /// Where comparing types differs from comparing the text they print to.
