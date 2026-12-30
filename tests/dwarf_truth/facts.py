@@ -275,7 +275,7 @@ def record_array(dwarf, label: str, expected: c_types.CType, element: str, eleme
     laid = truths.record_members(dwarf, dwarf.strip(element_offset))
     members, unstated = laid if laid is not None else ([], [])
     judged = [judge_type("struct.member", label, expected, actual, False),
-              *laid_facts(dwarf, label, members, element, said),
+              *laid_facts(dwarf, label, dwarf.strip(element_offset), members, element, said),
               *invented_members(dwarf, label, dwarf.strip(element_offset), element, said)]
     if not members or unstated or any(not scalar(member[2]) for member in members):
         judged.append(Fact("struct.member", "missing", label))
@@ -317,11 +317,11 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
     if actual is not None and actual.kind == c_types.PTR and actual.target is not None:
         # `layouts` keys a record as C spells it, by its tag or its typedef's name; another pointee's name is no key.
         record = actual.target.name
-    yield from laid_facts(dwarf, f"{fn} {where}", members, record, said)
+    struct = source_verdict.pointed_struct(dwarf, pointer_offset)
+    yield from laid_facts(dwarf, f"{fn} {where}", struct, members, record, said)
     # A recovered tag's member in padding is judged once, by its pointer's type (`recovered_verdict`).
     if said is not None and record is not None and source_verdict.recovered_tag(actual) is None:
-        yield from invented_members(dwarf, f"{fn} {where}", source_verdict.pointed_struct(dwarf, pointer_offset),
-                                    record, said)
+        yield from invented_members(dwarf, f"{fn} {where}", struct, record, said)
 
 
 def stated_path(said: Said, record: str | None, offset: int, size: int) -> list:
@@ -345,34 +345,39 @@ def in_recovered(said: Said, record: str | None, offset: int, size: int) -> bool
     return bool(path) and source_verdict.RECOVERED_TAG.fullmatch(holder) is not None
 
 
-def laid_facts(dwarf, of: str, members: list, record: str | None, said: Said | None):
+def laid_facts(dwarf, of: str, struct: int | None, members: list, record: str | None, said: Said | None):
     """Each member DWARF states, against what r2s's C defines under the name ``record``: the bytes and their type, then
     the form its C states them in (doc/adr-dwarf-truth.md, "The form of a member"); a wrong or doubted one is kept."""
-    named: dict[str, list[tuple]] = {}
-    for member in members:
-        named.setdefault(member[3], []).append(member)
+    named: dict[str, set[int]] = {}
+    extents = set()
+    # A recovered tag's names state offsets, so none is compared.
+    if members and struct is not None and not source_verdict.RECOVERED_TAG.fullmatch(record or ""):
+        for at, size, name in truths.stated_members(dwarf, struct):
+            named.setdefault(name, set()).add(at)
+            extents.add((at, size))
     paths = [stated_path(said, record, *member[:2]) if said is not None else [] for member in members]
     stated = {".".join(m[3] for m in path) for path in paths}
     for member, path, fact in zip(members, paths, placed_facts(dwarf, of, members, record, said), strict=True):
         form = None
         if path and fact.verdict in ("correct", "missing"):
-            form = swapped(dwarf, fact, member, path, record, named, stated) or wrapped(dwarf, fact, member, path, said)
+            form = swapped(fact, member, path, extents, named, stated) or wrapped(dwarf, fact, member, path, said)
         yield form or fact
 
 
-def swapped(dwarf, fact: Fact, member: tuple, path: list, record: str | None, named: dict[str, list[tuple]],
+def swapped(fact: Fact, member: tuple, path: list, extents: set[tuple[int, int]], named: dict[str, set[int]],
             stated: set[str]) -> Fact | None:
-    """The fact made wrong where r2s names the member's bytes as the source names another member of the same type. A
-    name the source does not state is no evidence, and a recovered tag's names state offsets."""
-    said = ".".join(m[3] for m in path)
-    others = named.get(said, [])
-    if source_verdict.RECOVERED_TAG.fullmatch(record or "") or any(m[0] == member[0] for m in others) or not any(
-            same_type(dwarf, member, m) for m in others):
+    """The fact made wrong where a name on r2s's path to the member stands at a member of the source, a struct held by
+    value too, and is the source's name for other bytes. A name the source does not state is no evidence."""
+    names = [".".join(m[3] for m in path[:depth]) for depth in range(1, len(path) + 1)]
+    if member[3] not in stated and flattens(names[-1], member[3]):
         return None
-    if member[3] not in stated and flattens(said, member[3]):
-        return None
-    return Fact(fact.cls, "silently_wrong", fact.label, "swapped_member",
-                f": the source's {member[3]!r} is at {member[0]}, said {said!r}, its member at {others[0][0]}")
+    at = 0
+    for held, name in zip(path, names, strict=True):
+        at += held[0]
+        if (at, held[1]) in extents and at not in named.get(name, {at}):
+            return Fact(fact.cls, "silently_wrong", fact.label, "swapped_member",
+                        f": said {name!r} is at {at}, the source's at {min(named[name])}")
+    return None
 
 
 def flattens(said: str, name: str) -> bool:
@@ -380,12 +385,6 @@ def flattens(said: str, name: str) -> bool:
     (*held, leaf), (*holders, own) = said.split("."), name.split(".")
     rest = iter(holders)
     return leaf == own and all(holder in rest for holder in held)
-
-
-def same_type(dwarf, one: tuple, other: tuple) -> bool:
-    """Two members of the source hold one type: the same DIE under typedefs and qualifiers, or one spelling of it."""
-    spelled = [truths.expressible(dwarf, m[4], decay=False) for m in (one, other)]
-    return dwarf.strip(one[4]) == dwarf.strip(other[4]) or spelled[0] is not None and spelled[0] == spelled[1]
 
 
 def wrapped(dwarf, fact: Fact, member: tuple, path: list, said: Said) -> Fact | None:

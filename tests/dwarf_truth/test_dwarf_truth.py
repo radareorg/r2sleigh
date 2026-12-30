@@ -936,12 +936,32 @@ class MemberFormTest(unittest.TestCase):
         # One name moved and the other lost: the bytes that carry the moved name are wrong, the unknown name is not.
         self.assertEqual(self.moved(("int64_t z;\n    int64_t w;", "int64_t w;\n    int64_t zz;")),
                          ({"z": "silently_wrong"}, "silently_wrong"))
+
+    def test_names_exchanged_between_two_types_are_wrong(self) -> None:
+        """Each type stays in place and only the names trade places (ruling 2026-12-29, D912)."""
+        for names, *edits in (
+                (("c", "w"), ("int8_t c;", "int8_t w;"), ("int64_t w;", "int64_t c;")),
+                (("a", "s"), ("int32_t a[4];", "int32_t s[4];"), ("char* s[2];", "char* a[2];")),
+                (("n", "z"), ("int32_t n;", "int32_t z;"), ("int64_t z;", "int64_t n;")),
+                (("t", "a"), ("int32_t a[4];", "int32_t t[4];"), ("struct T t[2];", "struct T a[2];")),
+                (("i.q", "i.v"), ("int64_t q;", "int64_t v;"), ("int32_t v;", "int32_t q;")),
+                # A struct held by value trades its own name: each member of it is read through a wrong one.
+                (("i.q", "i.h", "i.u", "i.v", "z"), ("struct I i;", "struct I z;"), ("int64_t z;", "int64_t i;")),
+                (("i.q", "i.h", "i.u", "i.v", "t"), ("struct I i;", "struct I t;"), ("struct T t[2];", "struct T i[2];"))):
+            with self.subTest(names=names):
+                self.assertEqual(self.moved(*edits), (dict.fromkeys(names, "silently_wrong"), "silently_wrong"))
+        # Inside the element of an array the record holds, the array is wrong.
+        self.assertEqual(self.moved(("int16_t x;\n    int32_t y;", "int16_t y;\n    int32_t x;")),
+                         ({"t": "silently_wrong"}, "silently_wrong"))
+        # One name moved and the other lost: the bytes that carry the moved name are wrong.
+        self.assertEqual(self.moved(("int8_t c;", "int8_t w;"), ("int64_t w;", "int64_t ww;")),
+                         ({"c": "silently_wrong"}, "silently_wrong"))
         # `long` and `long long` are two DIEs of one type.
         two = "struct L {\n    int64_t b;\n    int64_t a;\n};\n"
         self.assertEqual([f.verdict for f in self.facts("l", "L", two)], ["silently_wrong"] * 2)
-
-    def test_names_exchanged_between_two_types_are_not_the_ruling(self) -> None:
-        self.assertEqual(self.moved(("int16_t x;\n    int32_t y;", "int16_t y;\n    int32_t x;")), ({}, "correct"))
+        # A member the source leaves in padding, or a doubted type, is judged as before.
+        self.assertEqual(self.moved(("int8_t c;", "r2sleigh_unproven_u8 w;"), ("int64_t w;", "int64_t c;"))[0],
+                         {"c": "marked", "w": "silently_wrong"})
 
     def test_a_name_the_source_does_not_state_is_no_swap(self) -> None:
         for old, new in (("int64_t z;", "int64_t f_70;"), ("int32_t a[4];", "int32_t values[4];"),
@@ -961,7 +981,9 @@ class MemberFormTest(unittest.TestCase):
         self.assertEqual(self.both("Deep", j + "struct A {\n    struct J i;\n};\nstruct Deep {\n    struct J i;\n    struct A a;\n};\n"),
                          (dict.fromkeys(("a.i.u", "a.i.q", "i.u", "i.q"), "silently_wrong"), "silently_wrong"))
         other = mid.replace("struct C c;", "struct C d;").replace("struct J d;", "struct J e;").replace("int32_t u2", "int32_t v")
-        self.assertEqual(self.both("Mid", j + other), ({"c.i.u": "silently_wrong", "c.i.q": "silently_wrong"}, "silently_wrong"))
+        # `d` is the source's name for another struct, so the members r2s states through it are all wrong (D912).
+        self.assertEqual(self.both("Mid", j + other),
+                         (dict.fromkeys(("c.i.u", "c.i.q", "c.u"), "silently_wrong"), "silently_wrong"))
 
     def test_two_definitions_that_name_the_members_apart_state_no_name(self) -> None:
         apart = self.T.replace("int32_t y;", "int32_t zz;")
