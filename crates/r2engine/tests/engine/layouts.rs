@@ -497,6 +497,55 @@ fn a_call_through_a_frame_structs_member_takes_its_type_as_contract() {
     assert_eq!(member_call(&mut open), (true, 2, true));
 }
 
+/// A local whose type the graph names and cannot size (`_Float64x x;`) keeps its extent and states
+/// no type, and the local beside it keeps the type it states.
+#[test]
+fn a_local_of_an_unsized_type_states_its_extent_alone() {
+    use r2abi::{FrameBase, Keyword, Local, Prototype};
+    let types = types();
+    let mut graph = types.graph;
+    let unsized_name = graph.add(Type::Opaque {
+        keyword: Keyword::Typedef,
+        tag: "_Float64x".to_owned(),
+    });
+    let local = |name: &str, frame_offset, ty| Local {
+        name: name.to_owned(),
+        spelling: None,
+        frame_offset,
+        size_bytes: Some(16),
+        ty,
+        scopes: Vec::new(),
+    };
+    let prototype = Prototype {
+        name: "use".to_owned(),
+        returns: "void".into(),
+        return_type: TypeId::VOID,
+        frame_base: Some(FrameBase::CallFrameCfa),
+        locals: vec![
+            local("x", -0x30, unsized_name),
+            local("o", -0x20, types.ops),
+        ],
+        ..Prototype::default()
+    };
+    let mut declarations = r2abi::Declarations::new(graph);
+    declarations.declare_function(BASE, prototype);
+    let mut open = program(FRAME_MEMBER_CALL, declarations);
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let shared = prepared.artifact().shared_artifact();
+    let interface = (shared.machine_context().function_interface()).expect("an interface");
+    let slots = (interface.stack_slots().iter())
+        .map(|slot| {
+            (
+                slot.offset(),
+                slot.size_bytes(),
+                slot.logical_type().is_some(),
+            )
+        })
+        .collect::<Vec<_>>();
+    // From the entry stack pointer, eight bytes under the canonical frame address.
+    assert_eq!(slots, [(-0x28, 16, false), (-0x18, 16, true)]);
+}
+
 /// `at(struct table *t, unsigned i)`, `struct table { int n; int a[4]; }`.
 fn table_index(code: &'static [u8]) -> OpenProgram<Literal> {
     use r2abi::{Parameter, Prototype, Scalar, ScalarKind, Width};
