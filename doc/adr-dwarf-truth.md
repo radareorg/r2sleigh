@@ -386,7 +386,11 @@ name is right on none.
 | `struct W a` around the whole of `struct I a`, where W's member `k` is named after I's first member | right |
 | two names exchanged, one moved alone, or three rotated, with the struct that holds them kept, renamed or flattened | wrong where the name stands |
 | last names exchanged under structs that keep theirs (`next.u` for `next.next`, `b.next` for `b.u`) | both wrong |
-| a struct, or an array of structs, that trades names with a member inside it | wrong |
+| a struct, or an array of structs, that trades names with a member inside it, where that member does not fill it | wrong |
+| a union's bytes under the name of a narrower bit-field inside it (`uint32_t f` for `unsigned f : 12`) | wrong |
+| an invented name that is another member's (`n_2` for a second `n`, where the source has its own `n_2`) | wrong |
+
+Where the member fills the struct (`struct I { double d; }; struct I a[1];`), the trade is right in either order.
 
 A doubted member stays marked. A name DWARF repeats (anonymous members) is right at each of its offsets.
 
