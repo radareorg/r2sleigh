@@ -273,11 +273,11 @@ EOF
 EXPECT=<<EOF
 void ack(void)
 {
-    extern uint64_t status;
+    extern char status[];
 
-    /* r2dec proof: no individual construct is marked; 11 source obligations: 7 rendered, 4 elided, 0 refused; 2 statements rendered; 1 data object type supplied by the source; the declared result is kept against the body: a return defines the integer result register */
+    /* r2dec proof: no individual construct is marked; 11 source obligations: 7 rendered, 4 elided, 0 refused; 2 statements rendered; 1 data object type refused; the declared result is kept against the body: a return defines the integer result register */
     {
-        r2sleigh_atomic_exchange_u64_seq_cst((void*)(uint64_t)0x402000U, (uint64_t)status);
+        r2sleigh_atomic_exchange_u64_seq_cst((void*)(uint64_t)0x402000U, (uint64_t)r2sleigh_load_u64((void*)&status));
         return;
     }
 }
