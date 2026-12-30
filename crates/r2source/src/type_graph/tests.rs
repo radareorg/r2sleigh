@@ -346,13 +346,82 @@ fn a_type_graph_in_which_an_aggregate_contains_itself_is_refused() {
     assert!(nested.is_ok(), "{nested:?}");
 }
 
-/// `_Bool` is one byte on every graded ABI; a node of another size states another type (D890).
+/// `_Bool` is one byte on every graded ABI; a node of another size or alignment states another
+/// type (D890).
 #[test]
 fn a_bool_is_one_byte() {
-    let stated = |bits| {
-        let types = vec![SourceType::new(0, SourceTypeKind::Bool, bits, bits)];
+    let stated = |size, align| {
+        let types = vec![SourceType::new(0, SourceTypeKind::Bool, size, align)];
         SourceTypeGraph::new(types, []).is_ok()
     };
-    assert!(stated(8));
-    assert!(!stated(32));
+    assert!(stated(8, 8));
+    for (size, align) in [(32, 32), (16, 8), (8, 16)] {
+        assert!(!stated(size, align), "{size} bits aligned to {align}");
+    }
+}
+
+/// An integer or a float narrower than its register is that register's low bits. One that fills it
+/// is the whole of it, and a pointer is no such scalar.
+#[test]
+fn a_value_in_the_low_bits_is_a_scalar_narrower_than_its_carrier() {
+    let pointer = SourceTypeKind::Pointer {
+        target_type_id: 0,
+        const_target: false,
+    };
+    let graph = SourceTypeGraph::new(
+        [
+            int(0, 32, 32),
+            ty(1, SourceTypeKind::Float, 64, 64),
+            ty(2, pointer, 32, 32),
+        ],
+        [],
+    )
+    .expect("three scalars");
+    let low_bits = |id: u32, carrier_bytes| {
+        let bits = graph.types()[id as usize].size_bits();
+        let low = SourceCarrierProjection::new(SourceCarrierKind::LowBits, 0, bits);
+        graph.validates_logical_value(SourceLogicalValue::new(id, low), carrier_bytes)
+    };
+    assert!(low_bits(0, 8), "an int in rax");
+    assert!(low_bits(1, 16), "a double in xmm0");
+    assert!(!low_bits(0, 4), "an int in a register of its own width");
+    assert!(!low_bits(2, 8), "a pointer");
+}
+
+/// C17 6.7.2.1p4: a named bit-field has an integer type, at least one bit, and no more than its
+/// type holds.
+#[test]
+fn a_bit_field_is_some_bits_of_an_integer() {
+    let with_field = |kind, bits| {
+        let field = SourceAggregateMember::new_bit_field(0, 0, 0, bits, "field");
+        let record = SourceTypeKind::Struct { aggregate_id: 0 };
+        let layout = SourceAggregateLayout::new(0, 1, 64, 32, AggregateName::tag("flags"), [field]);
+        SourceTypeGraph::new([ty(0, kind, 32, 32), ty(1, record, 64, 32)], [layout]).map(|_| ())
+    };
+    let refused = Err(SourceTypeGraphError::InvalidMember);
+    let integer = SourceTypeKind::UnsignedInteger;
+    assert_eq!(with_field(integer, 3), Ok(()));
+    assert_eq!(with_field(integer, 32), Ok(()));
+    assert_eq!(with_field(integer, 0), refused);
+    assert_eq!(with_field(integer, 33), refused);
+    assert_eq!(with_field(SourceTypeKind::Float, 3), refused);
+}
+
+/// What a node lacks travels with it through a graph's closure, under the name a verdict prints
+/// (D890).
+#[test]
+fn a_loss_stays_with_its_node_and_has_a_name() {
+    use SourceTypeLoss::{Atomic, FloatFormat, Volatile};
+    let losses = [None, Some(Volatile), Some(Atomic), Some(FloatFormat)];
+    let float = |id| ty(id, SourceTypeKind::Float, 128, 128);
+    let types = (0..).zip(losses).map(|(id, loss)| float(id).without(loss));
+    let graph = SourceTypeGraph::new(types.collect::<Vec<_>>(), []).expect("four floats");
+    let closure = graph.closure([1, 2, 3]);
+    let kept = closure.graph().types().iter();
+    let names = kept.map(|node| node.loss().map(SourceTypeLoss::name));
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [Some("volatile"), Some("atomic"), Some("float-format")]
+    );
+    assert_eq!(graph.types()[0].loss(), None);
 }

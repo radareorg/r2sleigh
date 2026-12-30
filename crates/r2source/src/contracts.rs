@@ -3589,26 +3589,57 @@ mod tests {
         assert_eq!(decided.closed_decision(), Some(decision));
     }
 
-    /// A cycle seeds its members with the byte a declared `_Bool` result holds (D890).
-    #[test]
-    fn a_bool_result_is_a_stated_one() {
+    /// An interface whose result is a `kind` of `bits` bits in the low bits of `slot`.
+    fn low_bits_result(
+        kind: SourceTypeKind,
+        bits: u64,
+        slot: CanonicalStorageId,
+    ) -> SourceFunctionInterface {
         use crate::{SourceCarrierKind, SourceCarrierProjection};
-        let slot = register_storage(0, 8);
-        let types = vec![SourceType::new(0, SourceTypeKind::Bool, 8, 8)];
-        let low_byte = SourceCarrierProjection::new(SourceCarrierKind::LowBits, 0, 8);
-        let interface = SourceFunctionInterface::new_exact_with_logical_types(
-            b"bool".to_vec(),
+        let types = vec![SourceType::new(0, kind, bits, bits)];
+        let low = SourceCarrierProjection::new(SourceCarrierKind::LowBits, 0, bits);
+        SourceFunctionInterface::new_exact_with_logical_types(
+            b"low-bits".to_vec(),
             ConventionId::SysVAmd64,
             [],
             SourceFunctionReturn::Register { storage: slot },
             [],
             [],
-            Some(SourceLogicalValue::new(0, low_byte)),
+            Some(SourceLogicalValue::new(0, low)),
             SourceTypeGraph::new(types, []).ok(),
         )
-        .expect("the interface states");
+        .expect("the interface states")
+    }
+
+    /// A cycle seeds its members with the byte a declared `_Bool` result holds (D890).
+    #[test]
+    fn a_bool_result_is_a_stated_one() {
+        let slot = register_storage(0, 8);
+        let interface = low_bits_result(SourceTypeKind::Bool, 8, slot);
         let seed = interface.stated_result().expect("a result");
         assert_eq!((seed.slot, seed.bits), (slot, 8));
+    }
+
+    /// An integer result is its own low bytes and the fill above them. A float states no fill, so it
+    /// is read as its whole register, and a function with no result has no width.
+    #[test]
+    fn an_integer_result_is_as_wide_as_its_type() {
+        let slot = register_storage(0, 8);
+        for (kind, bits) in [
+            (SourceTypeKind::Bool, 8),
+            (SourceTypeKind::SignedInteger, 32),
+        ] {
+            let interface = low_bits_result(kind, bits, slot).with_result_above(SourceAbove::Zero);
+            let width = interface.result_width().expect("a register result");
+            assert_eq!(u64::from(width.logical) * 8, bits);
+            assert_eq!(width.above, SourceAbove::Zero);
+        }
+        let vector = register_storage(256, 16);
+        let double = low_bits_result(SourceTypeKind::Float, 64, vector);
+        let whole = SourceResultWidth::whole(vector);
+        assert_eq!(double.result_width(), Some(whole));
+        let void = exact_return_interface(b"void", ConventionId::SysVAmd64, []);
+        assert_eq!(void.result_width(), None);
     }
 
     /// Each contract carries the convention it was built under, as an id; no spelling is parsed.
