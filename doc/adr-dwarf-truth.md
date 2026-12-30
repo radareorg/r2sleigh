@@ -370,9 +370,9 @@ wrong where the source has the name and
 - no source member of the name covers all of E, and
 - none lies inside E, or the source names E itself and r2s gives E none of those names.
 
-A name claims its bytes alone, and again under each name r2s holds it in: `y.x` is judged against the source's `x` in a
-`y`. So two structs of one type `P { int x; int y; }` that trade the names `x` and `y` are caught, though each holds a
-member of its new name. A name the source does not have, a `_pad` name, and every name in a tag r2s recovered (its
+A name claims its bytes alone, and again under each name r2s holds it in. In `struct I { int next; short len[3]; }`
+held as `next`, a `next` on the bytes of `len` lies in the outer `next`, so alone it is right. As `next` in a `next` the
+source has it on the first four bytes only, so it is wrong. A name the source does not have, a `_pad` name, and every name in a tag r2s recovered (its
 `f_<offset>` states an offset) claim nothing. A member that holds no byte names no bytes: its name is right on none.
 
 | Source and answer | Verdict |

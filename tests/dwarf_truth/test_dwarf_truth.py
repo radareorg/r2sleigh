@@ -841,6 +841,15 @@ class MemberNameTest(unittest.TestCase):
         "a member exchanged with one of its struct's name": (
             "struct I { int len; char *a; }; struct T { struct I len; long k; };",
             "struct T { int32_t a; char* len; int64_t k; };", ("len.len",)),
+        "a member named after another one of its struct, which has that name too": (
+            "struct I { int next; short len[3]; }; struct T { struct I next; long k; };",
+            "struct I { int32_t zz; int16_t next[3]; }; struct T { struct I next; int64_t k; };", ("next.len",)),
+        "a union named by an arm shorter than it": (
+            "struct I { union { long l; char s[3]; }; int k; }; struct T { struct I i; long l; };",
+            "struct T { uint64_t s; int32_t k; int64_t l; };", ()),
+        "a struct r2s adds, named after a struct that holds no byte": (
+            "struct E {}; struct T { struct E e; int a; int b; long k; };",
+            "struct Z { int32_t a; int32_t b; }; struct T { struct Z e; int64_t k; };", ("a", "b")),
         "a flattened struct that reuses a name": (
             "struct In { int a; }; struct G { struct In g; long a; }; struct T { struct G g; int a; };",
             "struct In { int32_t a; }; struct T { struct In g; int64_t a; int32_t a2; };", ()),
