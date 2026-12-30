@@ -2329,10 +2329,7 @@ impl SourceFunctionInterface {
             .as_ref()?
             .types()
             .get(usize::try_from(logical.type_id()).ok()?)?;
-        if !matches!(
-            held.kind(),
-            SourceTypeKind::Bool | SourceTypeKind::SignedInteger | SourceTypeKind::UnsignedInteger
-        ) {
+        if !held.kind().is_integer() {
             return None;
         }
         Some(SourceResultSeed {
@@ -3612,13 +3609,19 @@ mod tests {
         .expect("the interface states")
     }
 
-    /// A cycle seeds its members with the byte a declared `_Bool` result holds (D890).
+    /// A cycle seeds its members with the byte a declared `_Bool` or `char` result holds (D890). The
+    /// seed is an integer, so a float states none.
     #[test]
-    fn a_bool_result_is_a_stated_one() {
+    fn a_result_of_one_byte_is_a_stated_one() {
         let slot = register_storage(0, 8);
-        let interface = low_bits_result(SourceTypeKind::Bool, 8, slot);
-        let seed = interface.stated_result().expect("a result");
-        assert_eq!((seed.slot, seed.bits), (slot, 8));
+        let signed = Some(true);
+        for kind in [SourceTypeKind::Bool, SourceTypeKind::Char { signed }] {
+            let interface = low_bits_result(kind, 8, slot);
+            let seed = interface.stated_result().expect("a result");
+            assert_eq!((seed.slot, seed.bits), (slot, 8), "{kind:?}");
+        }
+        let float = low_bits_result(SourceTypeKind::Float, 32, slot);
+        assert_eq!(float.stated_result(), None);
     }
 
     /// A cycle's assumed result is the seed's integer in its register, whole or in its low bits. A
