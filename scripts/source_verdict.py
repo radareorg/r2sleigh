@@ -255,7 +255,7 @@ def records(code: str) -> tuple[dict[str, list[tuple[int, int, c_types.CType]]],
     return out, arrays, members
 
 
-def _bit_field_bytes(dwarf, member, base: int) -> tuple[int, int] | None:
+def bit_field_bytes(dwarf, member, base: int) -> tuple[int, int] | None:
     """The bytes a bit-field's bits lie in (DWARF 4's data bit offset), else its stated storage unit (DWARF 2's);
     None where DWARF states neither, so no byte range is known."""
     if member.bit_offset is not None:
@@ -337,7 +337,7 @@ def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int =
     for index, member in enumerate(members):
         last = index == len(members) - 1
         if member.bit_size is not None:
-            bits = _bit_field_bytes(dwarf, member, base)
+            bits = bit_field_bytes(dwarf, member, base)
             if bits is None:
                 return None
             unstated.append(bits)

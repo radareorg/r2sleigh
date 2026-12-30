@@ -10,6 +10,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -801,6 +802,104 @@ class RecordArrayTest(unittest.TestCase):
             self.assertEqual(self.members("f", "S", self.T + code)["t"], "silently_wrong")
 
 
+class MemberNameTest(unittest.TestCase):
+    """A name of the source is wrong on bytes that share no extent of it (ROADMAP D905, D912)."""
+
+    # Each source, r2s's C for it, and the members whose names are wrong.
+    CASES = {
+        "a struct named after its only member": (
+            "struct I { int b; }; struct T { long a; struct I i; };",
+            "struct Z { int32_t zz; }; struct T { int64_t a; struct Z b; };", ()),
+        "an unnamed struct named after its only member": (
+            "struct T { struct { char *next; }; short u; };",
+            "struct Z { char* f; }; struct T { struct Z next; int16_t u; };", ()),
+        "a member and a flattened one, where one name is a struct's too": (
+            "struct B { double i; }; struct A { struct B b; }; struct T { char *len; struct A a; double b; };",
+            "struct T { char* len; double b; double i; };", ("b",)),
+        "one name moved out of a flattened struct": (
+            "struct I { int a; long b; }; struct T { struct I i; int c; };",
+            "struct T { int32_t zz; int64_t a; int32_t c; };", ("i.b",)),
+        "one name moved in an unnamed struct r2s names": (
+            "struct T { struct { int a; int b; }; long k; };",
+            "struct Z { int32_t zz; int32_t a; }; struct T { struct Z f_0; int64_t k; };", (".b",)),
+        "three names rotated in a flattened struct": (
+            "struct I { int a; int b; int c; }; struct T { struct I i; long k; };",
+            "struct T { int32_t b; int32_t c; int32_t a; int64_t k; };", ("i.a", "i.b", "i.c")),
+        "three names rotated in a renamed struct": (
+            "struct I { int a; int b; int c; }; struct T { struct I i; long k; };",
+            "struct I { int32_t b; int32_t c; int32_t a; }; struct T { struct I zz; int64_t k; };", ("i.a", "i.b", "i.c")),
+        "a union named by an arm": (
+            "struct I { union { long l; char s[8]; }; int k; }; struct T { struct I i; long l; };",
+            "struct T { uint64_t l; int32_t k; int64_t l_2; };", ()),
+        "a member named by an arm of another union": (
+            "struct T { union { int p; float q; } u; int k; };",
+            "struct T { uint32_t u; int32_t p; };", ("k",)),
+        "last names exchanged under structs that keep theirs": (
+            "struct I { unsigned next; }; struct J { unsigned u; }; struct T { struct I next; struct J b; long k; };",
+            "struct I { uint32_t u; }; struct J { uint32_t next; }; struct T { struct I next; struct J b; int64_t k; };",
+            ("next.next", "b.u")),
+        "a member exchanged with one of its struct's name": (
+            "struct I { int len; char *a; }; struct T { struct I len; long k; };",
+            "struct T { int32_t a; char* len; int64_t k; };", ("len.len",)),
+        "a flattened struct that reuses a name": (
+            "struct In { int a; }; struct G { struct In g; long a; }; struct T { struct G g; int a; };",
+            "struct In { int32_t a; }; struct T { struct In g; int64_t a; int32_t a2; };", ()),
+        "two structs of one type exchanged, with members of their names": (
+            "struct P { int x; int y; }; struct T { struct P x; struct P y; long k; };",
+            "struct P { int32_t x; int32_t y; }; struct T { struct P y; struct P x; int64_t k; };",
+            ("x.x", "x.y", "y.x", "y.y")),
+        "two structs exchanged that each hold a member of the other's name": (
+            "struct A { int b; int c; }; struct B { int a; int c; }; struct T { struct A a; struct B b; long k; };",
+            "struct A { int32_t b; int32_t c; }; struct B { int32_t a; int32_t c; }; "
+            "struct T { struct A b; struct B a; int64_t k; };", ("a.b", "a.c", "b.a", "b.c")),
+        "the name of a struct that holds no byte": (
+            "struct E {}; struct T { struct E e; int a; long b; };",
+            "struct T { int32_t e; int64_t b; };", ("a",)),
+        "the name of a bit-field": (
+            "struct T { unsigned a : 3; unsigned : 0; int b; };",
+            "struct T { uint8_t _pad_0[4]; int32_t a; };", ("b",)),
+        "the name of a member of an array's elements": (
+            "struct E { int q; int a; }; struct T { struct E u[2]; int k; };",
+            "struct E { int32_t q; int32_t a; }; struct T { struct E u[2]; int32_t q; };", ("k",)),
+        "a name of the struct around the member, past a member of that name": (
+            "struct X { int a; int x; long b; }; struct T { struct X x; };",
+            "struct T { int32_t a; int32_t zz; int64_t x; };", ()),
+        "a name of a member in a struct r2s regroups": (
+            "struct X { int b; int x; int c; }; struct T { int a; struct X x; };",
+            "struct Z { int32_t a; int32_t b; int32_t zz; }; struct T { struct Z x; int32_t c; };", ()),
+        "offset names of a recovered struct held by value": (
+            "struct I { int f_4; int f_0; }; struct T { long a; struct I i; };",
+            "struct fcn_10_at_58 { int32_t f_0; int32_t f_4; }; struct T { int64_t a; struct fcn_10_at_58 i; };", ()),
+        "a struct that trades names with its first member": (
+            "struct I { int u; int v; }; struct T { struct I i; long k; };",
+            "struct I { int32_t i; int32_t v; }; struct T { struct I u; int64_t k; };", ("i.u", "i.v")),
+        "an array named after a member of its elements": (
+            "struct E { int q; int a; }; struct T { struct E u[2]; long a; };",
+            "struct E { int32_t q; int32_t a; }; struct T { struct E a[2]; int64_t zz; };", ("u",)),
+        "two structs exchanged that each hold a member of their new name": (
+            "struct A { char *e; }; struct B { signed char g; signed char f[3]; }; struct T { struct A g; struct B e; };",
+            "struct A { char* e; }; struct B { int8_t g; int8_t f[3]; }; struct T { struct A e; struct B g; };",
+            ("e.g", "e.f")),
+        "a struct around a whole struct, named after its first member": (
+            "struct I { int k; int u; }; struct T { struct I a; long m; };",
+            "struct I { int32_t k; int32_t u; }; struct W { struct I k; }; struct T { struct W a; int64_t m; };", ()),
+    }
+
+    def test_each_case(self) -> None:
+        for name, (declared, said, wrong) in self.CASES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / "s.c").write_text(f"{declared}\nint f(struct T *p) {{ return p != 0; }}\n")
+                subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
+                dwarf = truths.Dwarf.read(Path(directory) / "s.o")
+                (function,) = dwarf.subprograms()
+                code = said.replace("{ ", "{\n    ").replace("; }", ";\n}").replace("}; ", "};\n")
+                code = re.sub(r"; (?=\S)", ";\n    ", code) + "\n"
+                facts = list(graded.member_facts(dwarf, "f", "p", function.parameters[0].type_offset,
+                                                 c_types.parse_type("struct T*"), defines(code)))
+                self.assertEqual({f.label.removeprefix("f p->"): f.bucket for f in facts if f.verdict == "silently_wrong"},
+                                 dict.fromkeys(wrong, "swapped_member"))
+
+
 class MemberFormTest(unittest.TestCase):
     """r2s's C states a member in the source's form (ruling 2026-12-29), on a plain record and in an array of records."""
 
@@ -974,9 +1073,11 @@ class MemberFormTest(unittest.TestCase):
 
     def test_a_name_the_source_does_not_state_is_no_swap(self) -> None:
         for old, new in (("int64_t z;", "int64_t f_70;"), ("int32_t a[4];", "int32_t values[4];"),
-                         ("struct I i;", "struct I inner;"), ("int32_t u;\n", "int32_t n;\n")):
+                         ("struct I i;", "struct I inner;"), ("int32_t u;\n", "int32_t uu;\n")):
             with self.subTest(new=new):
                 self.assertEqual(self.moved((old, new)), ({}, "correct"))
+        # The source has an `n`, and `i.u` is no part of it.
+        self.assertEqual(self.moved(("int32_t u;\n", "int32_t n;\n")), ({"i.u": "silently_wrong"}, "silently_wrong"))
 
     def test_a_flattened_struct_that_reuses_a_name_is_no_swap(self) -> None:
         flat = "    int32_t u;\n    int64_t q;\n    int32_t u2;\n"
@@ -988,7 +1089,7 @@ class MemberFormTest(unittest.TestCase):
         self.assertEqual(self.both("Flat", f"struct Flat {{\n{flat.replace('u2', 'w')}    int32_t u2;\n}};\n"),
                          ({"u": "silently_wrong"}, "silently_wrong"))
         self.assertEqual(self.both("Deep", j + "struct A {\n    struct J i;\n};\nstruct Deep {\n    struct J i;\n    struct A a;\n};\n"),
-                         (dict.fromkeys(("a.i.u", "a.i.q", "i.u", "i.q"), "silently_wrong"), "silently_wrong"))
+                         (dict.fromkeys(("i.u", "i.q"), "silently_wrong"), "silently_wrong"))
         other = mid.replace("struct C c;", "struct C d;").replace("struct J d;", "struct J e;").replace("int32_t u2", "int32_t v")
         # `d` is the source's name for another struct, so the members r2s states through it are all wrong (D912).
         self.assertEqual(self.both("Mid", j + other),
@@ -1016,21 +1117,22 @@ class MemberFormTest(unittest.TestCase):
                          ({"m": "silently_wrong"}, "silently_wrong"))
 
     def test_last_names_exchanged_through_a_holder_are_wrong(self) -> None:
-        """`i.q` and `i` trade last names; neither full name r2s gives is one the source states."""
+        """`i.q` and the outer `i` trade last names: `i` is also the name of the struct that holds `i.q`, so one is wrong."""
         e = "struct E {\n    struct J i;\n    int32_t k;\n};\nstruct Skip {\n    struct E a;\n    int64_t q;\n};\n"
         self.assertEqual(self.both("Skip", self.J.replace(" q;", " i;") + e),
-                         (dict.fromkeys(("a.i.q", "i"), "silently_wrong"), "silently_wrong"))
-        # One last name alone is no exchange: `k` is unstated there, and nothing took it.
-        self.assertEqual(self.both("Skip", self.J.replace(" q;", " k;") + e.replace("int64_t q;", "int64_t i;")), ({}, "correct"))
+                         ({"i": "silently_wrong"}, "silently_wrong"))
+        # `k` is the name of the member behind `i`, and `i.q` is no part of it.
+        self.assertEqual(self.both("Skip", self.J.replace(" q;", " k;") + e.replace("int64_t q;", "int64_t i;")),
+                         ({"a.i.q": "silently_wrong"}, "silently_wrong"))
 
     def test_a_struct_held_by_value_is_not_read_as_its_member(self) -> None:
         """`o` holds one `int c`, so `struct M c` at its bytes is no flattened `o.c`."""
         one = "struct One {\n    struct M c;\n    int32_t o;\n};\n"
         self.assertEqual(self.both("One", self.M + one), (dict.fromkeys(("o.a", "c"), "silently_wrong"), "silently_wrong"))
 
-        # The outer `c` is lost, and its name stands on a struct: `o.c` is no struct, so that is no flattened name.
+        # `c` is also the name of what `o` holds, so it is right for `o`'s bytes though the outer `c` is lost.
         same = "struct Same {\n    struct M c;\n    int32_t c2;\n};\n"
-        self.assertEqual(self.both("Same", self.M + same), ({"o.c": "silently_wrong"}, "silently_wrong"))
+        self.assertEqual(self.both("Same", self.M + same), ({}, "correct"))
 
     def test_a_struct_and_its_first_member_that_trade_names_are_wrong(self) -> None:
         kept = "struct Bag {\n    int32_t a;\n    struct J i;\n};\nstruct Kept {\n    struct Bag k;\n    int32_t m;\n};\n"
@@ -1044,9 +1146,9 @@ class MemberFormTest(unittest.TestCase):
         self.assertEqual(self.both("Mid", self.J + mid), ({"c.i.u": "silently_wrong"}, "silently_wrong"))
 
     def test_a_flattened_name_is_exchanged_where_its_holders_name_moved(self) -> None:
-        """`u` is right for `i.u` alone, but r2s gives the outer `u` the name `i`: the two traded names."""
+        """`u` is right for `i.u`, and the name `i` on the outer `u` is not."""
         flat = "struct Flat {\n    int32_t u;\n    int64_t q;\n    int32_t i;\n    int32_t w;\n};\n"
-        self.assertEqual(self.both("Flat", flat), (dict.fromkeys(("i.u", "u"), "silently_wrong"), "silently_wrong"))
+        self.assertEqual(self.both("Flat", flat), ({"u": "silently_wrong"}, "silently_wrong"))
 
     def test_a_struct_around_a_whole_struct_is_no_exchange(self) -> None:
         """`a.k` names all 24 bytes of `a`, of which the source's `a.k` is the first four."""
@@ -1095,8 +1197,8 @@ class MemberFormTest(unittest.TestCase):
 
     def test_a_struct_around_anything_but_one_array_is_no_wrapped_array(self) -> None:
         for wrap, *edit in (("struct W {\n    int64_t z;\n};\n", "int64_t z;", "struct W z;"),
-                            ("struct W {\n    int32_t n;\n    int32_t a[4];\n};\n",
-                             "int32_t n;\n    int32_t a[4];", "struct W w;")):
+                            ("struct W {\n    int32_t head;\n    int32_t a[4];\n};\n",
+                             "int32_t n;\n    int32_t a[4];", "struct W both;")):
             with self.subTest(wrap=wrap):
                 self.assertEqual(self.K.count(edit[0]), 1)
                 code = self.T + self.I + wrap + self.K.replace(*edit)

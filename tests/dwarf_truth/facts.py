@@ -6,6 +6,7 @@ and only then may a recorded fact change for a reason other than r2s (``grade.py
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import itertools
 import hashlib
@@ -316,7 +317,7 @@ def foreign_empty(dwarf, struct: int | None, record: str | None, said: Said) -> 
     if laid is None:
         return []
     left = truths.empty_arrays(dwarf, struct)
-    names = {last(name) for _, _, name in truths.stated_members(dwarf, struct)} | {name for _, name, _ in left}
+    names = {path[-1] for _, _, path in truths.named_members(dwarf, struct)} | {name for _, name, _ in left}
     unions = [(m[0], m[0] + m[1]) for m in laid[0] if dwarf.index[dwarf.strip(m[4])].tag == "DW_TAG_union_type"]
     out = []
     for at, name, ty, in_element in stated:
@@ -392,119 +393,78 @@ def in_recovered(said: Said, record: str | None, offset: int, size: int) -> bool
 def laid_facts(dwarf, of: str, struct: int | None, members: list, record: str | None, said: Said | None):
     """Each member DWARF states, against what r2s's C defines under the name ``record``: the bytes and their type, then
     the form its C states them in (doc/adr-dwarf-truth.md, "The form of a member"); a wrong or doubted one is kept."""
-    names = Names()
-    # A recovered tag's names state offsets, so none is compared.
-    if members and struct is not None and not source_verdict.RECOVERED_TAG.fullmatch(record or ""):
-        names = source_names(dwarf, struct)
     paths = [stated_path(said, record, *member[:2]) if said is not None else [] for member in members]
-    given = [names_given(path, names) for path in paths]
-    wrong = exchanged(names, {name for path in given for name in path})
-    for member, path, held, fact in zip(members, paths, given, placed_facts(dwarf, of, members, record, said), strict=True):
+    known = source_names(dwarf, struct) if struct is not None and any(paths) else SourceNames({}, {})
+    for member, path, fact in zip(members, paths, placed_facts(dwarf, of, members, record, said), strict=True):
         form = None
         if path and fact.verdict in ("correct", "missing"):
-            form = swapped(fact, held, wrong) or wrapped(dwarf, fact, member, path, said)
+            form = swapped(fact, record, path, known) or wrapped(dwarf, fact, member, path, said)
         yield form or fact
 
 
-Extent = tuple[int, int]
-# A name r2s's C gives bytes the source states: the extent, the full name, whether it is a struct held by value.
-Given = tuple[Extent, str, bool]
+class Extents:
+    """The bytes of every source member of one name, sorted by start. One that holds no byte names no bytes."""
+
+    def __init__(self, found: set[tuple[int, int]]):
+        self.first = min(found)[0]
+        some = sorted((start, end) for start, end in found if start < end)
+        self.starts = [start for start, _ in some]
+        self.last_end = list(itertools.accumulate((end for _, end in some), max))
+        self.next_end = list(itertools.accumulate((end for _, end in reversed(some)), min))[::-1]
+
+    def around(self, start: int, end: int) -> bool:
+        """Whether one of them holds all of ``[start, end)``. O(log members)."""
+        upto = bisect.bisect_right(self.starts, start)
+        return upto > 0 and self.last_end[upto - 1] >= end
+
+    def inside(self, start: int, end: int) -> bool:
+        """Whether one of them lies in ``[start, end)``. O(log members)."""
+        since = bisect.bisect_left(self.starts, start)
+        return since < len(self.starts) and self.next_end[since] <= end
 
 
-def apart(one: Extent, other: Extent) -> bool:
-    """Whether two extents are two members' bytes: a struct and its first member start together, and hold bytes both."""
-    return one[0] != other[0] or (one[1] == 0) != (other[1] == 0)
+def claims(path: tuple[str, ...]) -> list[tuple[str, ...]]:
+    """What the last name of a path claims: the name, and the name under each name that holds it."""
+    return [path[-1:], *((holder, path[-1]) for holder in path[:-1])]
 
 
 @dataclasses.dataclass(frozen=True)
-class Names:
-    """The names a record of the source declares: each extent's full names, the extents of each full and last name, and
-    the full names that hold others."""
+class SourceNames:
+    """Where a record of the source has each claim its names make, and the names of each extent."""
 
-    at: dict[Extent, list[str]] = dataclasses.field(default_factory=dict)
-    full: dict[str, list[Extent]] = dataclasses.field(default_factory=dict)
-    last: dict[str, list[Extent]] = dataclasses.field(default_factory=dict)
-    holders: set[str] = dataclasses.field(default_factory=set)
-
-    def of(self, extent: Extent, holds: bool) -> list[str]:
-        """The source's names a member of r2s's at the extent can have: a struct held by value is not read as a scalar."""
-        return [name for name in self.at[extent] if not holds or name in self.holders]
-
-    def own(self, given: Given) -> bool:
-        """Whether r2s gives the extent the source's name for it, whole or with holders left out, or a holder's."""
-        extent, said, holds = given
-        return any(name == said or name.startswith(f"{said}.") for name in self.at[extent]) or any(
-            flattens(said, name) for name in self.of(extent, holds))
-
-    def last_own(self, given: Given) -> bool:
-        extent, said, holds = given
-        return any(last(name) == last(said) for name in self.of(extent, holds))
-
-    def elsewhere(self, given: Given) -> bool:
-        """Whether r2s gives the extent the full name of other bytes alone."""
-        extent, said, _ = given
-        return said in self.full and all(apart(extent, other) for other in self.full[said])
+    of: dict[tuple[str, ...], Extents]
+    at: dict[tuple[int, int], set[str]]
 
 
-def source_names(dwarf, struct: int) -> Names:
-    names = Names()
-    for at, size, name in truths.stated_members(dwarf, struct):
-        names.at.setdefault((at, size), []).append(name)
-        names.full.setdefault(name, []).append((at, size))
-        names.last.setdefault(last(name), []).append((at, size))
-        names.holders.add(name.rpartition(".")[0])
-    return names
+def source_names(dwarf, struct: int) -> SourceNames:
+    found: dict[tuple[str, ...], set[tuple[int, int]]] = {}
+    at: dict[tuple[int, int], set[str]] = {}
+    for start, end, path in truths.named_members(dwarf, struct):
+        at.setdefault((start, end), set()).add(path[-1])
+        for claim in claims(path):
+            found.setdefault(claim, set()).add((start, end))
+    return SourceNames({claim: Extents(extents) for claim, extents in found.items()}, at)
 
 
-def last(name: str) -> str:
-    return name.rpartition(".")[2]
-
-
-def flattens(said: str, name: str) -> bool:
-    """Whether ``said`` is the source's ``name``, whole or with holders left out (``u`` for ``i.u``)."""
-    (*held, own), (*holders, leaf) = said.split("."), name.split(".")
-    rest = iter(holders)
-    return leaf == own and all(holder in rest for holder in held)
-
-
-def names_given(path: list, names: Names) -> list[Given]:
-    """The name r2s's C gives each extent of the source that its path to a member goes through, outermost first."""
-    out, at = [], 0
-    for depth, held in enumerate(path, 1):
-        at += held[0]
-        if (at, held[1]) in names.at:
-            out.append(((at, held[1]), ".".join(m[3] for m in path[:depth]), depth < len(path)))
-    return out
-
-
-def exchanged(names: Names, given: set[Given]) -> dict[Given, int]:
-    """Each name r2s gives the bytes of another member of the source, with where the source has that name
-    (doc/adr-dwarf-truth.md, "Two members swapped"). O(names given * extents of one last name)."""
-    wrong = {one: names.full[one[1]][0][0] for one in given if names.elsewhere(one) and not names.own(one)}
-    moved = {said for _, said, _ in wrong}
-    crossing = {(one[0], last(one[1])) for one in given if not names.own(one) and not names.last_own(one)}
-    for one in given - wrong.keys():
-        extent, said, _ = one
-        if names.own(one):
-            # `u` for `i.u` is also the record's own `u`: exchanged only where `i.u` or `i` names other bytes.
-            if names.elsewhere(one) and any(whole in moved for name in names.at[extent]
-                                            for whole in itertools.accumulate(name.split("."), "{}.{}".format)):
-                wrong[one] = names.full[said][0][0]
-        elif (extent, last(said)) in crossing:
-            # Two last names that trade places, however r2s names what holds them.
-            for other in names.last.get(last(said), []):
-                if any((other, last(name)) in crossing for name in names.at[extent]):
-                    wrong[one] = other[0]
-                    break
-    return wrong
-
-
-def swapped(fact: Fact, given: list[Given], wrong: dict[Given, int]) -> Fact | None:
-    """The fact made wrong where a name on r2s's path to the member, a struct's held by value too, is an exchanged one."""
-    for one in given:
-        if one in wrong:
-            return Fact(fact.cls, "silently_wrong", fact.label, "swapped_member",
-                        f": said {one[1]!r} is at {one[0][0]}, the source's at {wrong[one]}")
+def swapped(fact: Fact, record: str | None, path: list, known: SourceNames) -> Fact | None:
+    """The fact made wrong where a name on r2s's path to the member claims bytes the source gives other names
+    (doc/adr-dwarf-truth.md, "Two members swapped"); a recovered tag's names state offsets, so they claim nothing."""
+    at, names, given = 0, (), []
+    for offset, size, ty, name in (held[:4] for held in path):
+        at += offset
+        if not source_verdict.RECOVERED_TAG.fullmatch(record or ""):
+            names = (*names, name)
+            given.append(((at, at + size), names))
+        record = ty.name
+    for extent, names in given:
+        own = known.at.get(extent, set())
+        # The source names these bytes itself and r2s gives none of those names, so a member inside them lends none.
+        withheld = bool(own) and not any(other == extent and said[-1] in own for other, said in given)
+        for claim in claims(names):
+            place = known.of.get(claim)
+            if place and not place.around(*extent) and (withheld or not place.inside(*extent)):
+                return Fact(fact.cls, "silently_wrong", fact.label, "swapped_member",
+                            f": said {'.'.join(claim)!r} is at {extent[0]}, the source's at {place.first}")
     return None
 
 

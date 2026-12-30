@@ -362,26 +362,35 @@ bytes of a union, which DWARF does not lay out.
 type right. So do two members of different types whose names alone trade places (`int16_t y; int32_t x;` for `int16_t x;
 int32_t y;`), which the user ruled wrong too, later on 2026-12-29.
 
-`facts.names_given` reads the full name r2s's C gives each extent the source states, from the outermost struct held by
-value to the member (`i`, then `i.u`). r2s may flatten a struct, so a name with holders left out (`u` for `i.u`) is the
-source's name for those bytes too. So is the name of a struct that holds them (`a` for `a.i`). `facts.exchanged`
-compares all the names of the record at once:
+One rule judges every name on r2s's path to a member: that of the member, and of each struct held by value it is stated
+through. A name is judged at its own bytes E, against the bytes of every source member of that name
+(`truths.named_members`: at any depth, bit-fields and an array's first element too, an arm with its union's bytes). It is
+wrong where the source has the name and
 
-| The name r2s's C gives the bytes of a source member | Verdict |
+- no source member of the name covers all of E, and
+- none lies inside E, or the source names E itself and r2s gives E none of those names.
+
+A name claims its bytes alone, and again under each name r2s holds it in: `y.x` is judged against the source's `x` in a
+`y`. So two structs of one type `P { int x; int y; }` that trade the names `x` and `y` are caught, though each holds a
+member of its new name. A name the source does not have, a `_pad` name, and every name in a tag r2s recovered (its
+`f_<offset>` states an offset) claim nothing. A member that holds no byte names no bytes: its name is right on none.
+
+| Source and answer | Verdict |
 |---|---|
-| the source's name for them, whole, with holders left out, or a holder's | as the bytes and the type say, though the record may have a `u` of its own |
-| the same with holders left out, where it is also the full name of other bytes, and r2s gives the whole name (`i.u`) or its holder's (`i`) to other bytes | silently wrong: two whole structs traded names |
-| the source's full name for other bytes, of whatever type | silently wrong |
-| neither, where its last name and another member's trade places (`c` in `i` and `u` outside it, for `i.u` and `c`) | silently wrong |
-| any other name (a renamed member, `f_70`) | as the bytes and the type say: it claims no field of the source |
-| any name in a tag r2s recovered, whose `f_<offset>` states an offset | as the bytes and the type say |
+| `u`, or a struct's `i`, for the bytes of `i.u` (r2s flattens `i`), though the record has a `u` of its own | right |
+| `struct Z b` for `struct I i`, whose only member is `b`; a union named by an arm | right |
+| `struct W a` around the whole of `struct I a`, where W's member `k` is named after I's first member | right |
+| two names exchanged, one moved alone, or three rotated, with the struct that holds them kept, renamed or flattened | wrong where the name stands |
+| last names exchanged under structs that keep theirs (`next.u` for `next.next`, `b.next` for `b.u`) | both wrong |
+| a struct, or an array of structs, that trades names with a member inside it | wrong |
 
-A member is wrong where its own name is, or that of a struct held by value it is stated through (`x` and `mode`
-exchanged, where `x` is a struct). A struct and its first member start together, so neither is other bytes for the
-other. An undeclared name is never a swap, and a doubted member stays marked. A name DWARF repeats (anonymous members)
-is right at each of its offsets. One name moved while the other is lost is wrong too, since the source's name stands on
-the wrong bytes. Two exchanges are not caught: between a bit-field and a plain member, since a bit-field states no
-extent, and between two members that hold no byte.
+A member is wrong where any name on its path is, and a doubted member stays marked. Of two members that trade names, one
+can be right: `i` for `i.q` is the name of the struct that holds it, and only the outer `i`, now `q`, is wrong. Not
+caught: a name on bytes that hold only bit-fields or arrays of no elements, since no fact is stated there; a name
+exchanged between two members that hold no byte; and a name lent by a struct around the member (`b` for `a.b.i`), where
+the other member of the exchange has a name the source lacks; and a name moved to a struct r2s adds around bytes that
+keep their own name, where a member inside has it. The cost is O(n log n) in the names of the record for a
+fixed depth of nesting.
 
 **An array wrapped in a struct** (ROADMAP D906). `struct W { int32_t a[4]; }; struct W a;` for `int a[4]` lays the
 same bytes, so the flattened layout saw no difference. `facts.wrapped` counts the structs held by value that r2s's C

@@ -392,17 +392,25 @@ def padding(dwarf: Dwarf, struct: int | None) -> list[tuple[int, int]]:
     return out
 
 
-def stated_members(dwarf: Dwarf, struct: int, base: int = 0, prefix: str = "") -> list[tuple[int, int, str]]:
-    """``(offset, size, name)`` of each member of a struct ``record_members`` lays out, bit-fields left out: one that
-    holds no byte (``int z[0]``), and a struct held by value before its own members. O(members)."""
-    out: list[tuple[int, int, str]] = []
+def named_members(dwarf: Dwarf, struct: int, base: int = 0, held: tuple[str, ...] = (),
+                  arm: tuple[int, int] | None = None) -> list[tuple[int, int, tuple[str, ...]]]:
+    """``(start, end, path)`` of each member a record names at any depth, bit-fields and an array's first element too; an
+    arm has its union's bytes, and a member of no stated size none. The path is every name, outside in. O(members)."""
+    out: list[tuple[int, int, tuple[str, ...]]] = []
     for member in dwarf.members(struct):
+        start = base + member.offset
+        extent = start, start + (source_verdict.stated_size(dwarf, member.type_offset) or 0)
+        path = (*held, member.name) if member.name else held
         if member.bit_size is not None:
-            continue
-        at, name, inner = base + member.offset, prefix + member.name, dwarf.strip(member.type_offset)
-        out.append((at, source_verdict.stated_size(dwarf, member.type_offset), name))
-        if dwarf.index[inner].tag == "DW_TAG_structure_type":
-            out += stated_members(dwarf, inner, at, f"{name}.")
+            extent = source_verdict.bit_field_bytes(dwarf, member, base) or extent
+        if member.name:
+            out.append((*(arm or extent), path))
+        inner = dwarf.strip(member.type_offset)
+        while inner is not None and dwarf.index[inner].tag == "DW_TAG_array_type":
+            inner = dwarf.strip(dwarf.index[inner].ref("DW_AT_type"))
+        if inner is not None and dwarf.index[inner].tag in ("DW_TAG_structure_type", "DW_TAG_union_type"):
+            union = dwarf.index[inner].tag == "DW_TAG_union_type"
+            out += named_members(dwarf, inner, start, path, (arm or extent) if union else None)
     return out
 
 
