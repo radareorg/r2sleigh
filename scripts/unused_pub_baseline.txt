@@ -635,7 +635,6 @@ crates/r2ssa/src/obligation.rs is_positive_observation_root 1
 crates/r2ssa/src/obligation.rs probe_shape 1
 crates/r2ssa/src/obligation.rs source_instruction_count 1
 crates/r2ssa/src/obligation.rs structural_unused_values 1
-crates/r2ssa/src/obligation.rs unstructured_cycle_blocks 1
 crates/r2ssa/src/op.rs DIRECTION_INPUT 1
 crates/r2ssa/src/op.rs InsertOp 1
 crates/r2ssa/src/op.rs OpTransfer 1

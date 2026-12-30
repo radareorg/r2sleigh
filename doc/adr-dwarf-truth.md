@@ -455,7 +455,7 @@ Over the 192 debug and 192 stripped cells, against 6a0a6df6d, only `control.loop
 | debug | 502 | 24 | 12 (113 to 101 silent) | 0 |
 | stripped | 579 | 32 | 14 (107 to 93 silent) | 0 |
 
-The other 12 and 18 at -O0 are lz4 functions with no loop fact. `sqlite3VdbeExec` and `quickscan` print one loop more than
+The other 12 and 18 at -O0 are lz4 functions with no loop fact. `sqlite3VdbeExec` (external) and `quickscan` print one loop more than
 the source, so the clause says that a cycle is left out of the count and not that the count is too low.
 
 ### Switches
