@@ -325,18 +325,15 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
 
 def stated_path(said: Said, record: str | None, offset: int, size: int) -> list:
     """The members r2s's C states exactly ``size`` bytes at ``offset`` of ``record`` through, outermost first: a struct
-    held by value, then its member. Empty where none does. O(nesting * log of a record's members), past empty ones."""
+    held by value, then its member. Empty where none does. O(nesting * log of a record's members)."""
     path: list = []
     while True:
-        # Members are laid in order and share no byte, so those that hold the bytes are neighbours; the first is taken.
-        members, holder = said.members.get(record, []), None
-        for index in range(bisect.bisect_right(members, offset, key=lambda m: m[0]) - 1, -1, -1):
-            if offset + size <= members[index][0] + members[index][1]:
-                holder = members[index]
-            elif members[index][1]:
-                break
-        if holder is None:
+        # Members are laid in order and share no byte, so only the last that starts here or before can hold the bytes.
+        members = said.members.get(record, [])
+        index = bisect.bisect_right(members, offset, key=lambda m: m[0]) - 1
+        if index < 0:
             return []
+        holder = members[index]
         path.append(holder)
         if holder[2].kind != c_types.NAMED or holder[2].name not in said.members:
             return path if holder[:2] == (offset, size) else []
@@ -418,8 +415,9 @@ def misnamed(fact: Fact, record: str | None, path: list, known: SourceNames) -> 
         own = known.at.get(extent, set())
         # The source names these bytes itself and r2s gives none of those names, so a member inside them lends none.
         withheld = bool(own) and not any(other == extent and said in own for other, said in given)
-        # A struct on just these bytes holds nothing else, so the name under it says no more than the name.
-        for claim in ((name,), *((holder, name) for other, holder in given[:index] if other != extent)):
+        # Where the source gives these bytes both names, a struct on just them and its member are right in either order.
+        for claim in ((name,), *((holder, name) for other, holder in given[:index]
+                                 if other != extent or name not in own or holder not in own)):
             place = known.of.get(claim)
             if place and not place.around(*extent) and (withheld or not place.inside(*extent)):
                 return Fact(fact.cls, "silently_wrong", fact.label, "swapped_member",

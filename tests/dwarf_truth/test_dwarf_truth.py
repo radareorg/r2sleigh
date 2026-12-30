@@ -825,6 +825,36 @@ class MemberNameTest(unittest.TestCase):
         "two structs of one member that trade names, which is the C of two named after their member": (
             "struct R { int f; }; struct Q { long b; }; struct T { struct R b; struct Q f; };",
             "struct R { int32_t f; }; struct Q { int64_t b; }; struct T { struct R f; struct Q b; };", ()),
+        "a name moved into a struct of one member that keeps its name": (
+            "struct I { int b; }; struct T { struct I i; struct { int i; } k; long b; };",
+            "struct I { int32_t k; }; struct T { struct I i; struct I zz; int64_t b; };", ("i.b",)),
+        "a struct named after its only member, with that name in a struct of that name elsewhere": (
+            "struct I { int b; }; struct X { int q; long b; }; struct T { struct I i; struct X b; };",
+            "struct I { int32_t b; }; struct X { int32_t q; int64_t b; }; struct T { struct I b; struct X b_2; };", ()),
+        "a struct and its only member, both named after structs around them": (
+            "struct I { int b; }; struct K { struct I i; int z; }; struct N { struct K k; int w; }; "
+            "struct H { int q; long n; }; struct S { struct H k; }; struct T { struct N n; struct S s; };",
+            "struct I { int32_t n; }; struct N { struct I k; int32_t z; int32_t w; }; struct T { struct N n; };",
+            ("n.k.i.b",)),
+        "an only member that keeps its name in a struct named after a member of it": (
+            "struct B { int k; int m; }; struct I { struct B b; }; struct H { int q; char b; }; struct S { struct H k; }; "
+            "struct T { struct I i; struct S s; };",
+            "struct B { int32_t k; int32_t m; }; struct I { struct B b; }; struct T { struct I k; };", ("i.b.k", "i.b.m")),
+        "an only member named after a struct around the one that keeps its name": (
+            "struct I { int b; }; struct K { struct I i; int z; }; struct H { int q; long k; }; "
+            "struct T { struct K k; struct H i; };",
+            "struct I { int32_t k; }; struct T { struct I i; int32_t z; };", ("k.i.b",)),
+        "a member named after one two structs down in the struct of that name": (
+            "struct M { int next; }; struct I { struct M m; short len[3]; }; struct T { struct I next; long k; };",
+            "struct I { int32_t zz; int16_t next[3]; }; struct T { struct I next; int64_t k; };", ("next.len",)),
+        "a member named after an arm of a union beside it": (
+            "struct M { union { long l; char s[3]; } u; int k; }; struct T { struct M m; };",
+            "struct M { uint64_t u; int32_t l; }; struct T { struct M m; };", ("m.k",)),
+        "a right flattened name, where the other member's type is another DIE of one spelling": (
+            "struct I { long q; long n; }; struct T { struct I i; long long n; };",
+            "struct T { int64_t q; int64_t n; int64_t n_2; };", ("i.n",)),
+        "an array stated in part, whose bytes no one member holds": (
+            "struct T { int a[4]; long q; };", "struct T { int32_t q; uint8_t _pad_4[12]; };", ()),
         "a name moved into the elements of an array of structs": (
             "struct E { int a; long b; }; struct T { struct E e[2]; int c; };",
             "struct E { int32_t c; int64_t b; }; struct T { struct E e[2]; int32_t a; };", ("c",)),

@@ -374,10 +374,10 @@ wrong where the source has the name and
 
 A name claims its bytes alone, and again under each name r2s holds it in. In `struct I { int next; short len[3]; }` held
 as `next`, a `next` on the bytes of `len` lies in the outer `next`, so alone it is right. As `next` in a `next` the
-source has it on the first four bytes only, so it is wrong. A struct on exactly the member's bytes adds no such claim:
-it holds nothing else. A name the source does not have, a `_pad` name, and every name in a tag r2s recovered (its
-`f_<offset>` states an offset) claim nothing here. A member that holds no byte names no bytes: its name is right on
-none.
+source has it on the first four bytes only, so it is wrong. A struct on exactly the member's bytes adds no such claim
+where the source gives those bytes both names. A name the source does not have, a `_pad` name, and every name in a tag
+r2s recovered (its `f_<offset>` states an offset) claim nothing here. A member that holds no byte names no bytes: its
+name is right on none.
 
 | Source and answer | Verdict |
 |---|---|
@@ -408,13 +408,14 @@ Not caught:
   outside, it passes whole;
 - a name on bytes that hold only bit-fields or arrays of no elements, since no fact is stated there, and a name exchanged
   between two members that hold no byte;
+- a name exchanged with a struct that holds no byte, inside a struct on the same bytes that has that name;
 - a name lent by a struct around the member (`b` for `a.b.i`), where no other member of that type has it as its full
   name, and one moved to a struct r2s adds around bytes that keep their own name, where a member inside has it.
 
 Cost: let N be the members of every record type reached, U the distinct (extent, name) entries of one record, and d the
 nesting. `truths.named_members` reads each type once and takes O(N * U * d), so nested unions that repeat a type do not
 multiply. Sorting takes O(U * d * log U), and each stated name O(d * log U). `facts.stated_path` finds a member in O(d *
-log m) among m members in offset order, past the ones that hold no byte.
+log m) among m members in offset order.
 
 **An array wrapped in a struct** (ROADMAP D906). `struct W { int32_t a[4]; }; struct W a;` for `int a[4]` lays the
 same bytes, so the flattened layout saw no difference. `facts.wrapped` counts the structs held by value that r2s's C
