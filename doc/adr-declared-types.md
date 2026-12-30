@@ -89,10 +89,6 @@ would be a false claim, so the node names what it lacks (`r2source::SourceTypeLo
 `_Bool` is a kind of its own. C converts to it by `!= 0` over the whole operand, and the ABI states the low byte, so a
 returned or passed value is cut to its byte first: `(_Bool)(uint8_t)rax_1`.
 
-A formal whose own location list names it by `DW_OP_GNU_parameter_ref`, in any range, is `Arrival::Unpassed` (D735)
-unless a register holds it at the entry: GCC removed it from the clone, so its declaration places nothing and the
-clone's parameters print unproven.
-
 ## Why no operation proves a type
 
 C lets a program cast at every use, and a compiler rewrites a value's operations without a cast in the source.

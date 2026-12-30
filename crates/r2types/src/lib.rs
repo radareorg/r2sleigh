@@ -39,9 +39,8 @@ pub use solver::{SolvedTypes, solve_constraints};
 
 pub use context::{ParsedExternalContext, ProgramExtents, sanitize_c_identifier};
 pub use convert::{
-    CTypeLike, PreludeTypedef, UnheldTypes, bit_vector_tag, c_object_declaration,
-    declared_type_loss, source_type_like, spellable_c_type_like, spelling_names_a_type,
-    spells_its_structure,
+    CTypeLike, PreludeTypedef, UnheldTypes, bit_vector_tag, c_object_declaration, source_type_like,
+    spellable_c_type_like, spelling_names_a_type, spells_its_structure,
 };
 pub use data_object::{
     DataObjectTypeFact, DataObjectTypeProvenance, DataObjectTypeRefusal, ProgramDataObjectTypeFacts,

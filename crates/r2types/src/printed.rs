@@ -18,7 +18,7 @@ impl Declaration {
 
     /// This declaration, where the node `type_id` holds all it states (D890).
     pub(crate) fn of_node(self, graph: &r2ssa::SourceTypeGraph, type_id: u32) -> Option<Self> {
-        (crate::declared_type_loss(graph, type_id).is_none()).then_some(self)
+        (crate::convert::declared_type_loss(graph, type_id).is_none()).then_some(self)
     }
 
     /// The declaration a stated aggregate's layout is: a recovered graph holds no aggregate.

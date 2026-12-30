@@ -532,7 +532,7 @@ pub fn source_type_like(graph: &r2source::SourceTypeGraph, type_id: u32) -> Opti
 
 /// What the declaration of `type_id` states and its node, or one its spelling reaches, does not
 /// hold (D890).
-pub fn declared_type_loss(
+pub(crate) fn declared_type_loss(
     graph: &r2source::SourceTypeGraph,
     type_id: u32,
 ) -> Option<r2source::SourceTypeLoss> {

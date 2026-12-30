@@ -810,7 +810,6 @@ crates/r2types/src/constraint.rs SolverNode 1
 crates/r2types/src/context.rs ExternalCalleeLinkageJson 1
 crates/r2types/src/context.rs ExternalRegisterParamSpec 1
 crates/r2types/src/convert.rs i16 1
-crates/r2types/src/convert.rs is_integer 1
 crates/r2types/src/convert.rs machine_storage 1
 crates/r2types/src/convert.rs may_be_subscripted 1
 crates/r2types/src/convert.rs subscript_element 1
