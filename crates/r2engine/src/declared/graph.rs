@@ -919,29 +919,10 @@ mod tests {
             Qualifiers::ATOMIC.union(Qualifiers::VOLATILE),
             integer,
         );
-        let held = graph.add(Type::Record(Record {
-            kind: RecordKind::Struct,
-            name: Some(AggregateName::tag("held")),
-            size_bytes: 4,
-            members: vec![Member {
-                name: Some("seq".to_owned()),
-                ty: volatile,
-                offset_bits: 0,
-                bit_size: None,
-            }],
-        }));
-        let volatile_held = qualified(&mut graph, Qualifiers::VOLATILE, held);
-        let atomic_held = qualified(&mut graph, Qualifiers::ATOMIC, held);
         let mut interned = Interned::new(&graph, CDataModel::unstated(64));
         interned
             .variable(byte)
             .expect("an unsigned byte is no `_Bool`");
-        assert_eq!(
-            interned.variable(volatile_held),
-            None,
-            "one layout, one node"
-        );
-        assert_eq!(interned.variable(atomic_held), None);
         let nodes = [
             (boolean, None),
             (wide, Some(FloatFormat)),
@@ -950,7 +931,6 @@ mod tests {
             (to_volatile, Some(Volatile)),
             (volatile_row, Some(Volatile)),
             (to_integer, None),
-            (held, None),
             (atomic, Some(Atomic)),
             (to_atomic, Some(Atomic)),
             (atomic_row, Some(Atomic)),
@@ -965,9 +945,37 @@ mod tests {
             placed.types()[nodes[0].0 as usize].kind(),
             SourceTypeKind::Bool
         );
+    }
+
+    /// D890: a record's own qualifier has no node, one layout being one node; a member's is a loss.
+    #[test]
+    fn a_qualified_record_has_no_node_and_its_member_names_its_loss() {
+        let mut graph = TypeGraph::new();
+        let integer = int(&mut graph);
+        let volatile = qualified(&mut graph, Qualifiers::VOLATILE, integer);
+        let held = graph.add(Type::Record(Record {
+            kind: RecordKind::Struct,
+            name: Some(AggregateName::tag("held")),
+            size_bytes: 4,
+            members: vec![Member {
+                name: Some("seq".to_owned()),
+                ty: volatile,
+                offset_bits: 0,
+                bit_size: None,
+            }],
+        }));
+        let volatile_held = qualified(&mut graph, Qualifiers::VOLATILE, held);
+        let atomic_held = qualified(&mut graph, Qualifiers::ATOMIC, held);
+        let mut interned = Interned::new(&graph, CDataModel::unstated(64));
+        assert_eq!(interned.variable(volatile_held), None);
+        assert_eq!(interned.variable(atomic_held), None);
+        let node = interned.variable(held).expect("a node");
+        let placed = interned.finish().expect("the graph states");
+        assert_eq!(placed.types()[node as usize].loss(), None);
         let member = placed.aggregates()[0].members()[0].type_id();
-        assert_eq!(placed.types()[member as usize].loss(), Some(Volatile));
-        assert_eq!(placed.types()[member as usize].size_bits(), 32);
+        let member = &placed.types()[member as usize];
+        assert_eq!(member.loss(), Some(SourceTypeLoss::Volatile));
+        assert_eq!(member.size_bits(), 32);
     }
 
     /// `struct A { using T = int; }; using T = double;`: a name bound to two structures names
