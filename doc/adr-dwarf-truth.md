@@ -327,6 +327,10 @@ A record r2s recovered has no declaration, so its members claim the bytes the co
 silently wrong, and a recovered one held in a declared record is missing (`facts.in_recovered`). An element of an array
 of records names its element, so a recovered name there is silently wrong before its members are read.
 
+Two answers stay silently wrong until they are ruled on. An array of records written as separate right members in a
+recovered record is misplaced. An array of the source whose elements r2s states half in a declared struct and half as
+plain members of a recovered record is one written as separate members.
+
 Two shorter arrays (`int32_t a[2]; int32_t b[2];`), and records written one by one for an array of records, were
 silently wrong before and stay so. One element for an array of one (`int32_t a;` for `int a[1]`) stays correct.
 `recovered_verdict`, which source-gold shares, still grades an element of an array alone.
@@ -340,32 +344,44 @@ global the code does not reference is, so the counts of the truth do not move wi
 array of records it makes the array wrong. Four cases are left as they were:
 
 - a `_pad` member is never invented;
-- the source's own array of no elements before the last member (`int z[0]`) holds no byte, so DWARF's laid-out members
-  leave it out and its offset can lie in padding (`truths.stated_members`). An empty array anywhere else is invented;
+- the source's own array of no elements (`int z[0]`) is not invented, see below;
 - a member in padding of a tag r2s recovered and named after a function is judged once, by the pointer's type ("Marked"
   above: silently wrong). Those are the 12 such members of the stripped answers, lua's `GCObject` read as the
   larger object that holds it and sqlite's `Index`;
 - a member that starts past the size of a plain record is not compared, and neither is a member after one whose size
   the grader cannot read (`UNKNOWN`).
 
+**An array of no elements** holds no byte, so DWARF's laid-out members leave it out. `facts.foreign_empty` matches each
+one r2s's C states with one of the source's (`truths.empty_arrays`), through structs held by value and the elements of
+arrays. The two agree where the offset, the element type and the last name are the same. A name the source's record does
+not state (`int f_4[0]`) agrees too, as for a member that holds bytes. Each array of the source answers for one of
+r2s's, in the source's order. One that agrees with none is invented, in padding or not. Nothing is said of one in the
+bytes of a union, which DWARF does not lay out.
+
 **Two members swapped** (ROADMAP D905, D912). Two members of one type that trade places leave every offset, size and
 type right. So do two members of different types whose names alone trade places (`int16_t y; int32_t x;` for `int16_t x;
 int32_t y;`), which the user ruled wrong too, later on 2026-12-29.
 
-`facts.swapped` reads the name r2s's C gives the bytes of each member of the source, through the structs held by
-value that enclose them (`i.u`):
+`facts.names_given` reads the full name r2s's C gives each extent the source states, from the outermost struct held by
+value to the member (`i`, then `i.u`). r2s may flatten a struct, so a name with holders left out (`u` for `i.u`) is the
+source's name for those bytes too. So is the name of a struct that holds them (`a` for `a.i`). `facts.exchanged`
+compares all the names of the record at once:
 
 | The name r2s's C gives the bytes of a source member | Verdict |
 |---|---|
-| the source's name for them | as the bytes and the type say |
-| the source's name for another member of that record, of whatever type | silently wrong |
-| the source's name for them with holders left out (`u` for `i.u`, a nested struct r2s flattens), where r2s gives no other bytes the full name | as the bytes and the type say, though the record has a `u` of its own |
-| the source's name for other bytes, given to the struct held by value that r2s states the member through (`x` and `mode` exchanged, where `x` is a struct) | silently wrong, where the source states a member of the struct's extent there |
-| a name the source's record does not state (a renamed member, `f_70`) | as the bytes and the type say: it claims no field of the source |
+| the source's name for them, whole, with holders left out, or a holder's | as the bytes and the type say, though the record may have a `u` of its own |
+| the same with holders left out, where it is also the full name of other bytes, and r2s gives the whole name (`i.u`) or its holder's (`i`) to other bytes | silently wrong: two whole structs traded names |
+| the source's full name for other bytes, of whatever type | silently wrong |
+| neither, where its last name and another member's trade places (`c` in `i` and `u` outside it, for `i.u` and `c`) | silently wrong |
+| any other name (a renamed member, `f_70`) | as the bytes and the type say: it claims no field of the source |
 | any name in a tag r2s recovered, whose `f_<offset>` states an offset | as the bytes and the type say |
 
-So a swap is counted only where r2s's C uses a declared name for the wrong bytes. An undeclared name is never one, and
-a doubted member stays marked. A name DWARF repeats (anonymous members) is right at each of its offsets.
+A member is wrong where its own name is, or that of a struct held by value it is stated through (`x` and `mode`
+exchanged, where `x` is a struct). A struct and its first member start together, so neither is other bytes for the
+other. An undeclared name is never a swap, and a doubted member stays marked. A name DWARF repeats (anonymous members)
+is right at each of its offsets. One name moved while the other is lost is wrong too, since the source's name stands on
+the wrong bytes. Two exchanges are not caught: between a bit-field and a plain member, since a bit-field states no
+extent, and between two members that hold no byte.
 
 **An array wrapped in a struct** (ROADMAP D906). `struct W { int32_t a[4]; }; struct W a;` for `int a[4]` lays the
 same bytes, so the flattened layout saw no difference. `facts.wrapped` counts the structs held by value that r2s's C

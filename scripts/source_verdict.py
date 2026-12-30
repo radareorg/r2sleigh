@@ -284,6 +284,15 @@ def _array_size(dwarf, die) -> int | None:
     first states no constant, or the element states no size."""
     if any(name in die.attrs for name in ("DW_AT_byte_stride", "DW_AT_bit_stride")):
         return None
+    elements = array_elements(die)
+    if not elements:
+        return elements  # a flexible or zero-length array
+    element = stated_size(dwarf, die.ref("DW_AT_type"))
+    return None if element is None else elements * element
+
+
+def array_elements(die) -> int | None:
+    """An array's elements over every dimension, as `_array_size` counts them; None where a bound states no constant."""
     bounds = [child for child in die.children if child.tag == "DW_TAG_subrange_type"]
     elements = 1 if bounds else 0  # an array of no subrange states no element
     for index, bound in enumerate(bounds):
@@ -295,10 +304,7 @@ def _array_size(dwarf, die) -> int | None:
         if count is None:
             return None  # a VLA's bound, or an inner dimension of no bound
         elements *= count
-    if not elements:
-        return 0  # a flexible or zero-length array
-    element = stated_size(dwarf, die.ref("DW_AT_type"))
-    return None if element is None else elements * element
+    return elements
 
 
 def stated_size(dwarf, type_offset: int | None) -> int | None:

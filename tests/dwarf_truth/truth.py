@@ -406,6 +406,25 @@ def stated_members(dwarf: Dwarf, struct: int, base: int = 0, prefix: str = "") -
     return out
 
 
+def empty_arrays(dwarf: Dwarf, struct: int) -> list[tuple[int, str, int | None]]:
+    """``(offset, last name, type DIE)`` of each array of no elements of a struct ``record_members`` lays out, in each
+    struct it holds by value and in each element of an array of them, in the order of the source."""
+    out: list[tuple[int, str, int | None]] = []
+    for member in dwarf.members(struct):
+        if member.bit_size is not None:
+            continue
+        at, element, count = member.offset, dwarf.strip(member.type_offset), 1
+        while dwarf.index[element].tag == "DW_TAG_array_type":
+            count *= source_verdict.array_elements(dwarf.index[element]) or 0
+            element = dwarf.strip(dwarf.index[element].ref("DW_AT_type"))
+        if count == 0:
+            out.append((at, member.name, member.type_offset))
+        elif dwarf.index[element].tag == "DW_TAG_structure_type":
+            inner, size = empty_arrays(dwarf, element), source_verdict.stated_size(dwarf, element) or 0
+            out += [(at + k * size + o, name, ty) for k in range(count if inner else 0) for o, name, ty in inner]
+    return out
+
+
 def preprocessed_shapes(units: dict[str, Path]) -> dict[str, dict[str, source.Shape]]:
     """``unit -> name -> Shape`` for each unit's preprocessed text, the unit named as the compiler named it."""
     out: dict[str, dict[str, source.Shape]] = {}
