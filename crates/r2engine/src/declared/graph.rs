@@ -879,6 +879,10 @@ mod tests {
         );
     }
 
+    fn qualified(graph: &mut TypeGraph, qualifiers: Qualifiers, target: TypeId) -> TypeId {
+        graph.add(Type::Qualified { qualifiers, target })
+    }
+
     /// D890: a qualifier or a format the graph has no place for is named on the node that lacks it,
     /// and the type without it stays whole.
     #[test]
@@ -897,29 +901,24 @@ mod tests {
         let boolean = graph.add(scalar(ScalarKind::Bool, 8, "_Bool"));
         let wide = graph.add(scalar(ScalarKind::Float, 128, "long double"));
         let double = graph.add(scalar(ScalarKind::Float, 64, "double"));
-        let volatile = graph.add(Type::Qualified {
-            qualifiers: Qualifiers::VOLATILE,
-            target: integer,
-        });
+        let volatile = qualified(&mut graph, Qualifiers::VOLATILE, integer);
         let to_volatile = graph.add(Type::Pointer { target: volatile });
         let volatile_row = graph.add(Type::Array {
             element: volatile,
             count: Some(2),
         });
         let to_integer = graph.add(Type::Pointer { target: integer });
-        let atomic = graph.add(Type::Qualified {
-            qualifiers: Qualifiers::ATOMIC,
-            target: integer,
-        });
+        let atomic = qualified(&mut graph, Qualifiers::ATOMIC, integer);
         let to_atomic = graph.add(Type::Pointer { target: atomic });
         let atomic_row = graph.add(Type::Array {
             element: atomic,
             count: Some(2),
         });
-        let both = graph.add(Type::Qualified {
-            qualifiers: Qualifiers::ATOMIC.union(Qualifiers::VOLATILE),
-            target: integer,
-        });
+        let both = qualified(
+            &mut graph,
+            Qualifiers::ATOMIC.union(Qualifiers::VOLATILE),
+            integer,
+        );
         let held = graph.add(Type::Record(Record {
             kind: RecordKind::Struct,
             name: Some(AggregateName::tag("held")),
@@ -931,14 +930,8 @@ mod tests {
                 bit_size: None,
             }],
         }));
-        let volatile_held = graph.add(Type::Qualified {
-            qualifiers: Qualifiers::VOLATILE,
-            target: held,
-        });
-        let atomic_held = graph.add(Type::Qualified {
-            qualifiers: Qualifiers::ATOMIC,
-            target: held,
-        });
+        let volatile_held = qualified(&mut graph, Qualifiers::VOLATILE, held);
+        let atomic_held = qualified(&mut graph, Qualifiers::ATOMIC, held);
         let mut interned = Interned::new(&graph, CDataModel::unstated(64));
         interned
             .variable(byte)

@@ -452,16 +452,21 @@ impl<'a> Declarator<'a> {
     /// `[4]` or `(int32_t)`, which binds tighter than a `*`, so the open ones are grouped first.
     fn suffix(&mut self, text: &str) {
         if !self.pointers.is_empty() {
-            for constant in self.pointers.drain(..) {
-                let last = self.name.is_empty() && self.before.is_empty();
-                self.before
-                    .extend(constant.then_some(if last { "const" } else { "const " }));
-                self.before.push("*");
-            }
-            self.before.push("(");
-            self.after.push(')');
+            self.group();
         }
         self.after.push_str(text);
+    }
+
+    /// Closes the open `*`s into one group around the name.
+    fn group(&mut self) {
+        for constant in self.pointers.drain(..) {
+            let last = self.name.is_empty() && self.before.is_empty();
+            let qualifier = if last { "const" } else { "const " };
+            self.before.extend(constant.then_some(qualifier));
+            self.before.push("*");
+        }
+        self.before.push("(");
+        self.after.push(')');
     }
 
     /// The whole declaration, whose innermost level is `specifier`.
@@ -1383,6 +1388,22 @@ mod tests {
         Some(name)
     }
 
+    /// Object `p{index}` declared by its typedef chain, then by the speller twice; none for `void`.
+    fn redeclared(ty: &CTypeLike, index: usize) -> Option<String> {
+        if matches!(ty.unqualified(), CTypeLike::Void) {
+            return None;
+        }
+        let mut lines = Vec::new();
+        let chain = typedef_chain(ty, &mut lines, index)?;
+        let name = format!("p{index}");
+        let declared = c_object_declaration(ty, &name);
+        let spelled = render_c_type_like(ty);
+        lines.push(format!(
+            "extern {chain} {name}; extern {declared}; extern __typeof__({spelled}) {name};\n"
+        ));
+        Some(lines.join(" "))
+    }
+
     /// Every shape three levels deep, redeclared beside its typedef chain: C refuses the second
     /// declaration of an object at another type.
     #[test]
@@ -1403,21 +1424,9 @@ mod tests {
         let mut compared = 0;
         for _ in 0..=3 {
             for ty in &level {
-                let mut lines = Vec::new();
-                let Some(chain) = typedef_chain(ty, &mut lines, compared) else {
-                    continue;
-                };
-                if matches!(ty.unqualified(), CTypeLike::Void) {
-                    continue;
-                }
-                let name = format!("p{compared}");
-                unit += &lines.join(" ");
-                unit += &format!(
-                    " extern {chain} {name}; extern {}; extern __typeof__({}) {name};\n",
-                    c_object_declaration(ty, &name),
-                    render_c_type_like(ty)
-                );
-                compared += 1;
+                let text = redeclared(ty, compared);
+                compared += usize::from(text.is_some());
+                unit += &text.unwrap_or_default();
             }
             level = (level.iter())
                 .flat_map(|ty| {
