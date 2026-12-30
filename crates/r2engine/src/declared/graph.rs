@@ -28,7 +28,7 @@ pub(crate) struct Interned<'a> {
     /// Each declared node's place, or nothing where it has none.
     nodes: BTreeMap<TypeId, Option<u32>>,
     /// One node per scalar shape, and one `void`.
-    leaves: BTreeMap<(u8, u64), u32>,
+    leaves: BTreeMap<(SourceTypeKind, u64), u32>,
     /// One row per incomplete tag.
     tags: BTreeMap<(u8, AggregateName), u32>,
     /// Which declared record each aggregate name stands for: a consumer finds
@@ -352,23 +352,11 @@ impl<'a> Interned<'a> {
     }
 
     fn leaf(&mut self, kind: SourceTypeKind, size: u64, align: u64) -> u32 {
-        let shape = match kind {
-            SourceTypeKind::SignedInteger => 0,
-            SourceTypeKind::UnsignedInteger => 1,
-            SourceTypeKind::Float => 2,
-            SourceTypeKind::Char { signed: Some(true) } => 4,
-            SourceTypeKind::Char {
-                signed: Some(false),
-            } => 5,
-            SourceTypeKind::Char { signed: None } => 6,
-            SourceTypeKind::Bool => 7,
-            _ => 3,
-        };
-        if let Some(found) = self.leaves.get(&(shape, size)) {
+        if let Some(found) = self.leaves.get(&(kind, size)) {
             return *found;
         }
         let id = self.push(kind, size, align);
-        self.leaves.insert((shape, size), id);
+        self.leaves.insert((kind, size), id);
         id
     }
 

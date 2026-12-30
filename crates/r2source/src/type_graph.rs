@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 pub const SOURCE_TYPE_GRAPH_SCHEMA_VERSION: u32 = 6;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum SourceTypeKind {
     /// `_Bool`: one byte that holds 0 or 1, and no integer of its width.
     Bool,
