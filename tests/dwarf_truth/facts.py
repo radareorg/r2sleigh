@@ -296,7 +296,10 @@ def invented_members(dwarf, of: str, struct: int | None, record: str | None, sai
     O(r2s's members * the record's gaps)."""
     gaps = truths.padding(dwarf, struct)
     extent = dwarf.index[struct].number("DW_AT_byte_size") if gaps else 0
+    empty = {at for at, size, _ in truths.stated_members(dwarf, struct) if size == 0} if gaps else set()
     for at, size, ty in said.structs.get(record, []):
+        if size == 0 and at in empty:
+            continue  # the source's own `int z[0]`, which its laid-out members leave out
         # One that also covers a member of the source is judged there; only the tail's padding ends at no member.
         if (at, size, ty) != source_verdict.UNKNOWN and any(
                 start <= at < end and (at + size <= end or end == extent) for start, end in gaps):
@@ -340,13 +343,17 @@ def laid_facts(dwarf, of: str, members: list, record: str | None, said: Said | N
     named: dict[str, list[tuple]] = {}
     for member in members:
         named.setdefault(member[3], []).append(member)
-    for member, fact in zip(members, placed_facts(dwarf, of, members, record, said), strict=True):
-        path = stated_path(said, record, *member[:2]) if said is not None and fact.verdict in ("correct", "missing") else []
-        form = swapped(dwarf, fact, member, path, record, named) or wrapped(dwarf, fact, member, path, said) if path else None
+    paths = [stated_path(said, record, *member[:2]) if said is not None else [] for member in members]
+    stated = {".".join(m[3] for m in path) for path in paths}
+    for member, path, fact in zip(members, paths, placed_facts(dwarf, of, members, record, said), strict=True):
+        form = None
+        if path and fact.verdict in ("correct", "missing"):
+            form = swapped(dwarf, fact, member, path, record, named, stated) or wrapped(dwarf, fact, member, path, said)
         yield form or fact
 
 
-def swapped(dwarf, fact: Fact, member: tuple, path: list, record: str | None, named: dict[str, list[tuple]]) -> Fact | None:
+def swapped(dwarf, fact: Fact, member: tuple, path: list, record: str | None, named: dict[str, list[tuple]],
+            stated: set[str]) -> Fact | None:
     """The fact made wrong where r2s names the member's bytes as the source names another member of the same type. A
     name the source does not state is no evidence, and a recovered tag's names state offsets."""
     said = ".".join(m[3] for m in path)
@@ -354,8 +361,17 @@ def swapped(dwarf, fact: Fact, member: tuple, path: list, record: str | None, na
     if source_verdict.RECOVERED_TAG.fullmatch(record or "") or any(m[0] == member[0] for m in others) or not any(
             same_type(dwarf, member, m) for m in others):
         return None
+    if member[3] not in stated and flattens(said, member[3]):
+        return None
     return Fact(fact.cls, "silently_wrong", fact.label, "swapped_member",
                 f": the source's {member[3]!r} is at {member[0]}, said {said!r}, its member at {others[0][0]}")
+
+
+def flattens(said: str, name: str) -> bool:
+    """Whether ``said`` is the source's ``name`` with holders left out (``u`` for ``i.u``)."""
+    (*held, leaf), (*holders, own) = said.split("."), name.split(".")
+    rest = iter(holders)
+    return leaf == own and all(holder in rest for holder in held)
 
 
 def same_type(dwarf, one: tuple, other: tuple) -> bool:

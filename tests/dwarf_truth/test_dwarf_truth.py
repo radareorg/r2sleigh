@@ -820,7 +820,15 @@ class MemberFormTest(unittest.TestCase):
                   "struct L { long a; long long b; };\nint l(struct L *p) { return p->a; }\n"
                   "struct R { int f_4; int f_0; };\nint r(struct R *p) { return p->f_4; }\n"
                   "struct O { int c[4]; };\nstruct H { struct O o; };\nint h(struct H *p) { return p->o.c[1]; }\n"
-                  "struct P { struct K k[2]; };\nint k(struct K *p) { return p->n; }\nint c(struct P *p) { return p->k[1].n; }\n")
+                  "struct P { struct K k[2]; };\nint k(struct K *p) { return p->n; }\nint c(struct P *p) { return p->k[1].n; }\n"
+                  "struct Zero { signed char c; int z[0]; long l; };\nstruct Nest { signed char c; struct Zero in; };\n"
+                  "struct J { int u; long q; };\nstruct A { struct J i; };\n"
+                  "struct Flat { struct J i; int u; int w; };\nstruct Deep { struct A a; struct J i; };\n"
+                  "struct C { struct J i; int u; };\nstruct Mid { struct C c; struct J d; int u; };\n")
+        # Each of these is read through a pointer to it, and as the element of an array of two.
+        for tag in ("Zero", "Nest", "Flat", "Deep", "Mid"):
+            source += (f"struct {tag}s {{ struct {tag} e[2]; }};\nint {tag}(struct {tag} *p) {{ return p != 0; }}\n"
+                       f"int {tag}s(struct {tag}s *p) {{ return p != 0; }}\n")
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "s.c").write_text(source)
             subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
@@ -840,6 +848,13 @@ class MemberFormTest(unittest.TestCase):
         plain = {f.label.removeprefix("k p->"): f.verdict for f in self.facts("k", "K", before + code)}
         (array,) = self.facts("c", "P", before + code)
         self.assertFalse(array.claimed)
+        return {name: how for name, how in plain.items() if how != "correct"}, array.verdict
+
+    def both(self, tag: str, code: str) -> tuple[dict[str, str], str]:
+        """What is not correct of the plain record, and the verdict of an array of two of them."""
+        code += f"struct {tag}s {{\n    struct {tag} e[2];\n}};\n"
+        plain = {f.label.removeprefix(f"{tag} p->"): f.verdict for f in self.facts(tag, tag, code)}
+        (array,) = self.facts(f"{tag}s", f"{tag}s", code)
         return {name: how for name, how in plain.items() if how != "correct"}, array.verdict
 
     def test_the_sources_form_is_right(self) -> None:
@@ -895,6 +910,20 @@ class MemberFormTest(unittest.TestCase):
                          ("struct I i;", "struct I inner;"), ("int32_t u;\n", "int32_t n;\n")):
             with self.subTest(new=new):
                 self.assertEqual(self.moved((old, new)), ({}, "correct"))
+
+    def test_a_flattened_struct_that_reuses_a_name_is_no_swap(self) -> None:
+        flat = "    int32_t u;\n    int64_t q;\n    int32_t u2;\n"
+        self.assertEqual(self.both("Flat", f"struct Flat {{\n{flat}    int32_t w;\n}};\n"), ({}, "correct"))
+        j = "struct J {\n    int32_t u;\n    int64_t q;\n};\n"
+        mid = f"struct C {{\n{flat}}};\nstruct Mid {{\n    struct C c;\n    struct J d;\n    int32_t u;\n}};\n"
+        self.assertEqual(self.both("Mid", j + mid), ({}, "correct"))
+        # A flattened struct hides no swap: of another member's name, or of two whole structs' names.
+        self.assertEqual(self.both("Flat", f"struct Flat {{\n{flat.replace('u2', 'w')}    int32_t u2;\n}};\n"),
+                         ({"u": "silently_wrong"}, "silently_wrong"))
+        self.assertEqual(self.both("Deep", j + "struct A {\n    struct J i;\n};\nstruct Deep {\n    struct J i;\n    struct A a;\n};\n"),
+                         (dict.fromkeys(("a.i.u", "a.i.q", "i.u", "i.q"), "silently_wrong"), "silently_wrong"))
+        other = mid.replace("struct C c;", "struct C d;").replace("struct J d;", "struct J e;").replace("int32_t u2", "int32_t v")
+        self.assertEqual(self.both("Mid", j + other), ({"c.i.u": "silently_wrong", "c.i.q": "silently_wrong"}, "silently_wrong"))
 
     def test_two_definitions_that_name_the_members_apart_state_no_name(self) -> None:
         apart = self.T.replace("int32_t y;", "int32_t zz;")
@@ -954,6 +983,18 @@ class MemberFormTest(unittest.TestCase):
         self.assertEqual(self.moved(("int16_t x;", "int16_t x;\n    int16_t zz;")),
                          ({"t": "silently_wrong"}, "silently_wrong"))
         self.assertEqual(self.moved(("int8_t c;", "int8_t c;\n    r2sleigh_unproven_u32 zz;"))[0], {"padding at 108": "marked"})
+
+    def test_the_sources_own_empty_array_is_not_invented(self) -> None:
+        zero = "struct Zero {\n    int8_t c;\n    int32_t z[0];\n    int64_t l;\n};\n"
+        nest = "struct Nest {\n    int8_t c;\n    struct Zero in;\n};\n"
+        self.assertEqual(self.both("Zero", zero), ({}, "correct"))
+        self.assertEqual(self.both("Nest", zero + nest), ({}, "correct"))
+        for at, new in ((2, "int16_t zz[0];\n    int32_t z[0];"), (4, "int32_t z[1];")):
+            with self.subTest(new=new):
+                wrong = zero.replace("int32_t z[0];", new)
+                self.assertEqual(self.both("Zero", wrong), ({f"padding at {at}": "silently_wrong"}, "silently_wrong"))
+                self.assertEqual(self.both("Nest", wrong + nest),
+                                 ({f"padding at {8 + at}": "silently_wrong"}, "silently_wrong"))
 
     def test_a_pad_member_in_padding_is_right(self) -> None:
         for old, new in (("int32_t a[4];", "int32_t a[4];\n    uint8_t _pad_14[4];"),

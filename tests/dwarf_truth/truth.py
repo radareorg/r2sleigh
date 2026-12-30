@@ -392,6 +392,20 @@ def padding(dwarf: Dwarf, struct: int | None) -> list[tuple[int, int]]:
     return out
 
 
+def stated_members(dwarf: Dwarf, struct: int, base: int = 0, prefix: str = "") -> list[tuple[int, int, str]]:
+    """``(offset, size, name)`` of each member of a struct ``record_members`` lays out, bit-fields left out: one that
+    holds no byte (``int z[0]``), and a struct held by value before its own members. O(members)."""
+    out: list[tuple[int, int, str]] = []
+    for member in dwarf.members(struct):
+        if member.bit_size is not None:
+            continue
+        at, name, inner = base + member.offset, prefix + member.name, dwarf.strip(member.type_offset)
+        out.append((at, source_verdict.stated_size(dwarf, member.type_offset), name))
+        if dwarf.index[inner].tag == "DW_TAG_structure_type":
+            out += stated_members(dwarf, inner, at, f"{name}.")
+    return out
+
+
 def preprocessed_shapes(units: dict[str, Path]) -> dict[str, dict[str, source.Shape]]:
     """``unit -> name -> Shape`` for each unit's preprocessed text, the unit named as the compiler named it."""
     out: dict[str, dict[str, source.Shape]] = {}

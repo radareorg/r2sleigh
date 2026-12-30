@@ -331,9 +331,11 @@ bit-field's bytes, a flexible array's tail and a union's extent are not padding.
 fact for each member of r2s's that starts in such a run and covers no member of the source. It is silently wrong, or
 marked where the member's own type states r2s's doubt. On a plain record the fact is a claim of r2s's alone, as a
 global the code does not reference is, so the counts of the truth do not move with the engine. In an element of an
-array of records it makes the array wrong. Three cases are left as they were:
+array of records it makes the array wrong. Four cases are left as they were:
 
 - a `_pad` member is never invented;
+- the source's own array of no elements before the last member (`int z[0]`) holds no byte, so DWARF's laid-out members
+  leave it out and its offset can lie in padding (`truths.stated_members`). An empty array anywhere else is invented;
 - a member in padding of a tag r2s recovered and named after a function is judged once, by the pointer's type ("Marked"
   above: silently wrong). Those are the 12 such members of the stripped answers, lua's `GCObject` read as the
   larger object that holds it and sqlite's `Index`;
@@ -348,6 +350,7 @@ value that enclose them (`i.u`):
 |---|---|
 | the source's name for them | as the bytes and the type say |
 | the source's name for another member of the same type in that record | silently wrong |
+| the source's name for them with holders left out (`u` for `i.u`, a nested struct r2s flattens), where r2s gives no other bytes the full name | as the bytes and the type say, though the record has a `u` of its own |
 | the source's name for a member of another type | as the bytes and the type say: the ruling names two members of one type |
 | a name the source's record does not state (a renamed member, `f_70`) | as the bytes and the type say: it claims no field of the source |
 | any name in a tag r2s recovered, whose `f_<offset>` states an offset | as the bytes and the type say |
