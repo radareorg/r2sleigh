@@ -1069,6 +1069,50 @@ fn untyped(returns: r2ssa::SourceFunctionReturn) -> r2ssa::SourceFunctionInterfa
     .expect("an exact interface")
 }
 
+/// `if (rdi) goto y; x: rdi -= 1; y: rsi -= 1; if (rsi) goto x; return`: x and y are a cycle, and
+/// the entry block reaches both.
+fn a_cycle_with_two_entries() -> SsaArtifact {
+    let reg = |offset| Varnode::register(offset, 8);
+    let counted = |at, register| {
+        let mut block = R2ILBlock::new(at, 4);
+        block.push(R2ILOp::IntSub {
+            dst: reg(register),
+            a: reg(register),
+            b: Varnode::constant(1, 8),
+        });
+        block
+    };
+    let branch = |block: &mut R2ILBlock, register, target| {
+        block.push(R2ILOp::IntNotEqual {
+            dst: Varnode::unique(0, 1),
+            a: reg(register),
+            b: Varnode::constant(0, 8),
+        });
+        block.push(R2ILOp::CBranch {
+            target: Varnode::constant(target, 8),
+            cond: Varnode::unique(0, 1),
+        });
+    };
+    let mut entry = R2ILBlock::new(0x5000, 4);
+    branch(&mut entry, RDI, 0x5008);
+    let x = counted(0x5004, RDI);
+    let mut y = counted(0x5008, RSI);
+    branch(&mut y, RSI, 0x5004);
+    let mut exit = R2ILBlock::new(0x500c, 4);
+    exit.push(R2ILOp::Return { target: reg(RIP) });
+    prepared(&[entry, x, y, exit])
+}
+
+/// D910: the verdict reads from the function whether a cycle has more than one entry.
+#[test]
+fn a_cycle_with_two_entries_leaves_the_loop_count_incomplete() {
+    let (text, clauses) = verdict(a_cycle_with_two_entries());
+    assert!(clauses.loop_count_incomplete(), "{text}");
+    assert!(text.contains("goto "), "{text}");
+    let (text, clauses) = verdict(swaps_in_a_loop());
+    assert!(!clauses.loop_count_incomplete(), "{text}");
+}
+
 /// A callee declared with its `int64_t` parameter and no result (D330): its carrier `rax`.
 fn unstated_callee() -> r2ssa::SourceFunctionInterface {
     let seed = r2source::SourceResultSeed {
