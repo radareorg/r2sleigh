@@ -139,7 +139,7 @@ the listing's labels are about the table. r2dec reads the certificate through `S
 
 The binary does not tell a hole from a case the source writes on the default's own statements (`case 5: default:`):
 both are rows with the default's address. r2s prints neither, since the C means the same and the table states no such
-label. A switch whose source writes them therefore prints fewer cases than its source: sbase-sed's `match_addr`
+label. A switch whose source writes them therefore prints fewer cases than its source: sbase-sed's `match_addr` (external)
 (`default: case IGNORE: return 0;`, x86-64 -O0) prints 5 of 6, zstd's `ZSTD_nextInputType` 6 of 8.
 
 Limit: without a guard's certificate the holes stay cases. The certificate wants the guard to compare the dispatch's own
