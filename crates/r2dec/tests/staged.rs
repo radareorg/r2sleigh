@@ -1707,6 +1707,92 @@ fn a_tail_to_a_declared_callee_returns_at_its_declared_class() {
     assert!(text.contains("return (int32_t)fcn_2000(arg0);"), "{text}");
 }
 
+/// `int32_t* f(int32_t*)`, or its callee, in `rdi` and `rax`; `loss` is what the pointer lacks.
+fn an_int32_pointer(loss: Option<r2source::SourceTypeLoss>) -> r2ssa::SourceFunctionInterface {
+    let pointer = r2ssa::SourceTypeKind::Pointer {
+        target_type_id: 0,
+        const_target: false,
+    };
+    let types = [
+        r2ssa::SourceType::new(0, r2ssa::SourceTypeKind::SignedInteger, 32, 32),
+        r2ssa::SourceType::new(1, pointer, 64, 64).without(loss),
+    ];
+    let graph = r2ssa::SourceTypeGraph::new(types, []).expect("an int32_t and its pointer");
+    let whole = r2ssa::SourceCarrierProjection::new(r2ssa::SourceCarrierKind::Full, 0, 64);
+    let value = r2ssa::SourceLogicalValue::new(1, whole);
+    let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
+    r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
+        b"staged".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [rdi],
+        r2ssa::SourceFunctionReturn::Register {
+            storage: register(RAX),
+        },
+        [],
+        [Some(value)],
+        Some(value),
+        Some(graph),
+    )
+    .map(|interface| interface.with_types(r2source::Confidence::of(r2source::Basis::Declared)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(RSP)))
+    .and_then(|interface| interface.with_return_address_storage(register(RIP)))
+    .expect("an exact interface")
+}
+
+/// A tail returns a callee's result as it is at the function's own type, and a `uint64_t` as a
+/// pointer by a cast: a C `return` converts between integers, and no integer to a pointer.
+#[test]
+fn a_tail_returns_an_integer_as_a_pointer_by_a_cast() {
+    let unsigned = r2types::CTypeLike::Int {
+        bits: 64,
+        signedness: r2types::Signedness::Unsigned,
+    };
+    let returned = |callee: r2ssa::SourceFunctionInterface, at, own, returns| {
+        let tail = Calling {
+            tail: true,
+            stored: None,
+            result: r2ssa::SourceCallResult::Register {
+                storage: at,
+                width: callee.result_width().expect("a register result"),
+            },
+            callee: Some(callee.clone()),
+            own,
+            tabled: false,
+        };
+        let declared = prototype(Calling::TARGET, callee, returns);
+        render_calling(tail.artifact(), [declared]).0
+    };
+    let rax = register(RAX);
+    let callee = widths_returning(r2ssa::SourceFunctionReturn::Register { storage: rax });
+    let text = returned(callee, rax, an_int32_pointer(None), unsigned);
+    assert!(text.contains("return (int32_t*)fcn_2000("), "{text}");
+    let xmm0 = register(XMM0);
+    let double = returning_a_double(xmm0);
+    let text = returned(double.clone(), xmm0, double, r2types::CTypeLike::Float(64));
+    assert!(text.contains("return fcn_2000("), "{text}");
+}
+
+/// D890: the verdict names each declared subject its type graph holds without a qualifier.
+#[test]
+fn a_volatile_pointee_is_named_by_the_verdict() {
+    let named = |loss| {
+        let tail = Calling {
+            tail: false,
+            stored: None,
+            result: r2ssa::SourceCallResult::Void,
+            callee: Some(widths_returning(r2ssa::SourceFunctionReturn::Void)),
+            own: an_int32_pointer(loss),
+            tabled: false,
+        };
+        let (_, clauses) = verdict(tail.artifact());
+        clauses.unheld_types().to_vec()
+    };
+    let loss = r2source::SourceTypeLoss::Volatile;
+    assert_eq!(named(None), []);
+    let subjects = ["the result", "parameter 0"].map(|subject| (subject.to_owned(), loss));
+    assert_eq!(named(Some(loss)), subjects);
+}
+
 /// A call whose site states its result in `eax`, the low lane of the `rax` it defines, is
 /// declared at that lane's class, `uint32_t`, not the whole register's.
 #[test]
