@@ -404,8 +404,8 @@ Not caught:
   struct Q f; };` stated `struct R f; struct Q b;` is also the right C of two structs named after their only member;
 - a name of the outer struct that stands in an element of an array of structs. `facts.record_array` judges an element
   against the element's struct alone, and `c` is no name of `struct E { int a; long b; }`. In `struct T { struct E e[2];
-  int c; };` stated with `c` in E and `a` for the outer member, only the outer member is wrong; with `struct E e;` both are. Moved alone, with an invented name
-  outside, it passes whole;
+  int c; };` stated with `c` in E and `a` for the outer member, only the outer member is wrong; with `struct E e;` both
+  are. Moved alone, with an invented name outside, it passes whole;
 - a name on bytes that hold only bit-fields or arrays of no elements, since no fact is stated there, and a name exchanged
   between two members that hold no byte;
 - a name exchanged with a struct that holds no byte, inside a struct on the same bytes that has that name;
