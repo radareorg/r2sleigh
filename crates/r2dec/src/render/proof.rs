@@ -929,16 +929,32 @@ impl UnsolvedRanges {
     }
 }
 
+/// What `r2ssa` leaves open of a function, as its verdict states it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct OpenAnalysis {
+    unsolved_ranges: Option<UnsolvedRanges>,
+    /// A cycle has more than one entry, so `goto` writes it (D910).
+    unstructured_cycle: bool,
+}
+
+impl OpenAnalysis {
+    pub(crate) fn of(artifact: &r2ssa::SsaArtifact) -> Self {
+        Self {
+            unsolved_ranges: UnsolvedRanges::of(artifact),
+            unstructured_cycle: !(artifact.structured().unstructured_cycle_blocks).is_empty(),
+        }
+    }
+}
+
 impl ProofClauses {
     /// The verdict of `func`, whose body and declarations are final, with the reads left unassigned
-    /// and whether r2ssa finds a cycle with more than one entry in it.
+    /// and what `r2ssa` leaves open in it.
     pub(crate) fn of(
         func: &CFunction,
         unassigned: &[UnassignedRead],
         arity: Arity,
         result: ResultVerdict,
-        unsolved_ranges: Option<UnsolvedRanges>,
-        unstructured_cycle: bool,
+        open: OpenAnalysis,
     ) -> Self {
         let refused_object_types = (func.extern_objects.iter())
             .filter(|object| object.type_fact.is_none() && object.type_refusal.is_some())
@@ -962,9 +978,9 @@ impl ProofClauses {
             result,
             refused_object_types,
             unassigned: by_cause,
-            unsolved_ranges,
+            unsolved_ranges: open.unsolved_ranges,
             source_local_count_unknown: crate::report::source_local_count_unknown(func),
-            loop_count_incomplete: unstructured_cycle,
+            loop_count_incomplete: open.unstructured_cycle,
         }
     }
 
@@ -1284,7 +1300,8 @@ mod tests {
             floor: Some((2, vec![r2source::SourceFloorCause::UnresolvedTransfer])),
             unclassed: None,
         };
-        let clauses = ProofClauses::of(&func, &reads, arity, void_result(), None, false);
+        let clauses =
+            ProofClauses::of(&func, &reads, arity, void_result(), OpenAnalysis::default());
         assert_eq!(clauses.marked(), 1);
         let groups = (clauses.unassigned().iter()).map(|(cause, reads)| (*cause, reads.len()));
         let groups = groups.collect::<Vec<_>>();
@@ -1415,7 +1432,13 @@ mod tests {
         let line = |result| {
             let mut func = CFunction::new("f", crate::ast::CType::uint(32));
             func.body.push(CStmt::Break);
-            let clauses = ProofClauses::of(&func, &[], no_parameters(), void_result(), None, false);
+            let clauses = ProofClauses::of(
+                &func,
+                &[],
+                no_parameters(),
+                void_result(),
+                OpenAnalysis::default(),
+            );
             let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
             let ledger = ledger(result);
             note_unproven_constructs(&mut func, Some(&ledger), 0, 0, 0, parameters, 0);
@@ -1441,7 +1464,7 @@ mod tests {
             unclassed: Some(0),
             ..no_parameters()
         };
-        let clauses = ProofClauses::of(&func, &[], arity, void_result(), None, false);
+        let clauses = ProofClauses::of(&func, &[], arity, void_result(), OpenAnalysis::default());
         let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
         note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, 0);
         let mut codegen =
@@ -1491,8 +1514,11 @@ mod tests {
             assert_eq!(unsolved.kind(), kind);
             let mut func = func.clone();
             let verdict = void_result();
-            let some = Some(unsolved.clone());
-            let clauses = ProofClauses::of(&func, &[], no_parameters(), verdict, some, false);
+            let open = OpenAnalysis {
+                unsolved_ranges: Some(unsolved.clone()),
+                ..OpenAnalysis::default()
+            };
+            let clauses = ProofClauses::of(&func, &[], no_parameters(), verdict, open);
             assert_eq!(clauses.unsolved_ranges(), Some(&unsolved));
             assert!(
                 !clauses.source_local_count_unknown(),
@@ -1509,8 +1535,14 @@ mod tests {
     #[test]
     fn the_verdict_states_whether_the_local_count_is_known() {
         let unknown = |func: &crate::ast::CFunction| {
-            ProofClauses::of(func, &[], no_parameters(), void_result(), None, false)
-                .source_local_count_unknown()
+            ProofClauses::of(
+                func,
+                &[],
+                no_parameters(),
+                void_result(),
+                OpenAnalysis::default(),
+            )
+            .source_local_count_unknown()
         };
         let mut func = crate::ast::CFunction::new("f", crate::ast::CType::Void);
         assert!(!unknown(&func));
@@ -1532,7 +1564,11 @@ mod tests {
         for cycle in [false, true] {
             let mut func = CFunction::new("f", crate::ast::CType::Void);
             func.body.push(CStmt::Break);
-            let clauses = ProofClauses::of(&func, &[], no_parameters(), void_result(), None, cycle);
+            let open = OpenAnalysis {
+                unstructured_cycle: cycle,
+                ..OpenAnalysis::default()
+            };
+            let clauses = ProofClauses::of(&func, &[], no_parameters(), void_result(), open);
             assert_eq!(clauses.loop_count_incomplete(), cycle);
             let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
             note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, 0);
