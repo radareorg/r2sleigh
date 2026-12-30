@@ -991,6 +991,7 @@ fn producerless_switch_selector_is_retained_as_a_leaf() {
         .switches
         .get(&0x1080)
         .expect("switch certificate");
+    assert_eq!(certificate.out_of_range(), Some((0x10b0, 0x1080)));
     let selector = certificate.selector.expect("producerless selector leaf");
     let value = artifact
         .graph()
@@ -1009,6 +1010,102 @@ fn producerless_switch_selector_is_retained_as_a_leaf() {
         })
         .expect("branch instruction");
     assert_eq!(artifact.graph().inputs(branch.id), [selector]);
+}
+
+/// `if (selector <u 4)` into a table of four rows; the guard's default at 0x1004 returns by register 16.
+/// The arm at 0x1008 writes that register and goes to the default too.
+fn guarded_table(rows: [u64; 2], dispatched: Option<R2ILOp>) -> crate::SwitchCertificate {
+    let cond = Varnode {
+        space: SpaceId::Unique,
+        offset: 0x2000,
+        size: 1,
+    };
+    let mut guard = R2ILBlock::new(0x1000, 4);
+    guard.push(R2ILOp::IntLess {
+        dst: cond.clone(),
+        a: make_reg(8, 8),
+        b: make_const(4, 8),
+    });
+    guard.push(R2ILOp::CBranch {
+        target: make_const(0x1010, 8),
+        cond,
+    });
+    let mut dispatch = R2ILBlock::new(0x1010, 4);
+    dispatch.ops.extend(dispatched);
+    dispatch.push(R2ILOp::BranchInd {
+        target: make_reg(8, 8),
+    });
+    let targets = [0x1020, rows[0], 0x1030, rows[1]];
+    dispatch.set_switch_info(R2ILSwitchInfo {
+        switch_addr: 0x1010,
+        default_target: None,
+        cases: (0..)
+            .zip(targets)
+            .map(|(value, target)| SwitchCase { value, target })
+            .collect(),
+    });
+    let mut writes = R2ILBlock::new(0x1008, 4);
+    writes.push(R2ILOp::Copy {
+        dst: make_reg(16, 8),
+        src: make_const(9, 8),
+    });
+    writes.push(R2ILOp::Branch {
+        target: make_const(0x1004, 8),
+    });
+    let arms = [0x1004, 0x1020, 0x1030, 0x1050].map(|addr| {
+        let mut block = R2ILBlock::new(addr, 4);
+        block.push(R2ILOp::Return {
+            target: make_reg(16, 8),
+        });
+        block
+    });
+    let writes = rows.contains(&0x1008).then_some(writes);
+    let blocks = (std::iter::once(guard).chain(writes))
+        .chain([dispatch])
+        .chain(arms)
+        .collect::<Vec<_>>();
+    let artifact = SsaArtifact::raw(&blocks, None).expect("switch artifact");
+    artifact.certificates().switches[&0x1010].clone()
+}
+
+/// D901: a row that enters the guard's default as the guard does is a hole of the table.
+#[test]
+fn a_row_that_reaches_the_guards_default_is_a_hole() {
+    let switch = guarded_table([0x1004, 0x1008], None);
+    assert_eq!(switch.guard.expect("a guard").default, 0x1004);
+    assert_eq!(switch.default, Some(0x1004));
+    assert_eq!(switch.cases.len(), 4, "the rows stay the table's");
+    assert_eq!(
+        switch.named_cases().collect::<Vec<_>>(),
+        [(0, 0x1020), (2, 0x1030), (3, 0x1008)]
+    );
+    assert_eq!(switch.out_of_range(), Some((0x1004, 0x1000)));
+}
+
+/// D901: no row there, or a register or memory the dispatch leaves otherwise, and every row is a case.
+#[test]
+fn a_row_that_enters_the_default_otherwise_is_a_case() {
+    let register = R2ILOp::Copy {
+        dst: make_reg(16, 8),
+        src: make_const(7, 8),
+    };
+    let memory = R2ILOp::Store {
+        space: SpaceId::Ram,
+        addr: make_reg(24, 8),
+        val: make_const(7, 8),
+        ordering: r2il::AccessOrdering::Plain,
+    };
+    for (rows, dispatched) in [
+        ([0x1050, 0x1050], None),
+        ([0x1004, 0x1008], Some(register)),
+        ([0x1004, 0x1008], Some(memory)),
+    ] {
+        let switch = guarded_table(rows, dispatched.clone());
+        assert!(switch.guard.is_some());
+        assert_eq!(switch.default, None, "{dispatched:?}");
+        assert_eq!(switch.named_cases().count(), 4, "{dispatched:?}");
+        assert_eq!(switch.out_of_range(), Some((0x1004, 0x1000)));
+    }
 }
 
 #[test]

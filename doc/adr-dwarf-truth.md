@@ -539,7 +539,7 @@ hole's row does ([structure ADR](adr-structure-dominator-tree.md) §4, "Table ho
 
 Only the stripped fact has a `judged.json` entry, because the gate grades stripped builds alone. Stripped, `match_addr` (external)
 is marked and so is no silent fact, and an entry for it would be stale. Its cell's correct count falls from 72 to 71,
-which no entry admits, so the full tier still reports that fall. A judged entry admits its fact to a re-record only: a
+which no entry admits, so the full tier still reports that fall. The ruling of 2026-12-30 accepts it by name, once. A judged entry admits its fact to a re-record only: a
 run without `--accept-baseline` names it `judged` and still exits 1. `Silent Facts vs Base` reads the fast tier's
 report, which holds neither program.
 
