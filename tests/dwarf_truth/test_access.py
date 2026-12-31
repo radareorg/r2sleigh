@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import access  # noqa: E402
 import build as corpus  # noqa: E402
+import decode  # noqa: E402
 import facts as graded  # noqa: E402
 import grade  # noqa: E402
 import source  # noqa: E402
@@ -69,7 +70,7 @@ class TouchedTest(BothTest):
             ("a pair", None, "ldp x1, x2, [x0, #16]; mov w0, #0x0; ret", span((16, 16))),
             ("a pair of words", None, "stp w1, w2, [x0, #4]; mov w0, #0x0; ret", span((4, 8))),
             ("16 bytes", "movups 0x10(%rdi),%xmm0; xor %eax,%eax; ret", "ldr q0, [x0, #16]; mov w0, #0x0; ret", span((16, 16))),
-            ("32 bytes", "vmovups 0x10(%rdi),%ymm0; xor %eax,%eax; ret", "ldp q0, q1, [x0, #16]; mov w0, #0x0; ret", span((16, 32))),
+            ("32 bytes", "movups 0x10(%rdi),%xmm0; movups 0x20(%rdi),%xmm1; xor %eax,%eax; ret", "ldp q0, q1, [x0, #16]; mov w0, #0x0; ret", span((16, 32))),
             ("a double", "movsd 0x8(%rdi),%xmm0; xor %eax,%eax; ret", "ldr d0, [x0, #8]; mov w0, #0x0; ret", span((8, 8))),
             ("a float", "movss 0x8(%rdi),%xmm0; xor %eax,%eax; ret", "ldr s0, [x0, #8]; mov w0, #0x0; ret", span((8, 4))),
             ("one string store", "xor %eax,%eax; stos %eax,%es:(%rdi); ret", None, span((0, 4))),
@@ -106,7 +107,7 @@ class TouchedTest(BothTest):
              "str x0, [sp, #-16]!; ldur x0, [sp, #4]; ret", None),
             ("a slot read as a vector", "mov %rdi,-0x8(%rsp); movups -0x8(%rsp),%xmm0; ret",
              "str x0, [sp, #-16]!; ldr q0, [sp], #16; ret", None),
-            ("a slot above a store of unknown size", "mov %rdi,-0x8(%rsp); vmovhps %xmm0,-0x10(%rsp); mov -0x8(%rsp),%rax; ret", None, None),
+            ("a slot above a store of unknown size", "mov %rdi,-0x8(%rsp); movhps %xmm0,-0x10(%rsp); mov -0x8(%rsp),%rax; ret", None, None),
             ("a slot written over by a vector", "mov %rdi,-0x8(%rsp); movups %xmm0,-0x10(%rsp); mov -0x8(%rsp),%rax; ret",
              "str x0, [sp, #-16]!; str q0, [sp]; ldr x0, [sp], #16; ret", []),
         ))
@@ -270,8 +271,8 @@ class ReviewTest(BothTest):
             ("movl int then pointer on the stack", True, "sub $0x18,%rsp; movl $0x5,(%rsp); mov %rdi,0x8(%rsp); xor %edi,%edi; call 3000 <g>; ret", None),
             ("struct by value (movups) then pointer", True, "push %rdi; sub $0x10,%rsp; movdqu (%rsi),%xmm0; movups %xmm0,(%rsp); xor %edi,%edi; call 3000 <g>; ret", None),
             ("vector arg str q0 then pointer", False, "sub sp, sp, #0x20; str q0, [sp]; str x0, [sp, #16]; mov x0, #0x0; bl 3000 <g>; ret", None),
-            ("vmovq store kills next slot", True, "mov %rdi,-0x8(%rsp); vmovq %xmm0,-0x10(%rsp); mov -0x8(%rsp),%rax; mov 0x8(%rax),%eax; ret", span((8, 4))),
-            ("vmovd store kills next slot", True, "mov %rdi,-0x8(%rsp); vmovd %xmm0,-0x10(%rsp); mov -0x8(%rsp),%rax; mov 0x8(%rax),%eax; ret", span((8, 4))),
+            ("movq store kills next slot", True, "mov %rdi,-0x8(%rsp); movq %xmm0,-0x10(%rsp); mov -0x8(%rsp),%rax; mov 0x8(%rax),%eax; ret", span((8, 4))),
+            ("movd store kills next slot", True, "mov %rdi,-0x8(%rsp); movd %xmm0,-0x10(%rsp); mov -0x8(%rsp),%rax; mov 0x8(%rax),%eax; ret", span((8, 4))),
             ("st1 {v0.8b} kills next slot", False, "sub sp, sp, #0x20; str x0, [sp, #8]; st1 {v0.8b}, [sp]; ldr x1, [sp, #8]; ldr w0, [x1, #8]; ret", span((8, 4))),
             ("cpyfp source", False, "mov x3, x1; mov x4, x0; mov x2, #0x20; cpyfp [x3]!, [x4]!, x2!; ret", None),
             ("retaa returns x0", False, "retaa", None),
@@ -345,6 +346,83 @@ class ReviewTest(BothTest):
                     self.assertEqual(found.touched["local", slot], {(at, at + size) for at, size in touched})
 
 
+class FormsTest(BothTest):
+    """Forms whose effect unicorn found to be another than ``decode.py`` stated (doc/adr-dwarf-truth.md)."""
+
+    def test_an_eight_bit_product_or_quotient_leaves_rdx(self) -> None:
+        for text in ("mul %cl", "imul %cl", "div %cl", "idiv %cl", "mulb (%rsi)", "divb (%rsi)"):
+            with self.subTest(text):
+                self.assertEqual(behind(True, f"mov %rdi,%rdx; {text}; mov 0x8(%rdx),%eax; ret"), span((8, 4)))
+
+    def test_what_a_register_keeps_or_takes_a_part_of_is_not_forgotten(self) -> None:
+        for text in ("mov %rdi,%rdx; mul %cx", "mov %rdi,%rdx; imul %cx", "mov %rdi,%rdx; cwtd", "mov %rdi,%rdx; bsf %ecx,%edx",
+                     "mov %rdi,%rdx; bsr %rcx,%rdx", "mov %rdi,%rdx; lea 0x10(%rip),%dx", "xor %edx,%edx; bts %rdi,%rdx",
+                     "xor %edx,%edx; btc %rdi,%rdx", "bts %rdi,(%rsi)", "mov %rdi,%rax; cpuid"):
+            with self.subTest(text):
+                self.assertIsNone(behind(True, f"{text}; mov 0x8(%rdx),%eax; ret"))
+
+    def test_what_an_instruction_reads_unnamed_is_used(self) -> None:
+        for text in ("mov %rdi,%rax; mul %cl", "mov %rdi,%rdx; xor %eax,%eax; div %rcx"):
+            with self.subTest(text):
+                self.assertIsNone(behind(True, f"{text}; mov 0x8(%rax),%eax; ret"))
+        self.assertIsNone(behind(True, "mov %rsi,%rcx; rep stos %al,%es:(%rdi); xor %eax,%eax; ret", ("parameter", 1)))
+
+    def test_a_call_target_of_two_bytes_is_not_stated(self) -> None:
+        with self.assertRaises(decode.Unread):
+            decode.X86.effects("call", "*%dx")
+
+    def test_a_register_added_to_itself_and_exchanged_holds_the_sum(self) -> None:
+        self.assertIsNone(self.after("mov $0x2,%eax", "xadd %rax,%rax").numbers.get("rax"))
+
+    def test_a_repeated_store_uses_the_count_up(self) -> None:
+        self.assertEqual(self.after("mov $0x2,%ecx", "rep stos %al,%es:(%rdi)").numbers, {"rcx": 0})
+        self.assertEqual(self.after("mov $0x2,%ecx", "repz cmpsb %es:(%rdi),%ds:(%rsi)").numbers, {})
+
+    def test_a_jump_through_memory_loads_its_target(self) -> None:
+        self.assertEqual(self.after("jmp *0x10(%rdi)").found.touched, {POINTER: {(16, 24)}})
+
+    def test_aarch64_numbers_hold_their_value(self) -> None:
+        for text, value in (("mov x1, #0xffffffffffffffff", -1), ("movn x1, #0xf", -16), ("movn w1, #0xf", 0xFFFFFFF0),
+                            ("movn x1, #0x1, lsl #16", ~0x10000)):
+            with self.subTest(text):
+                self.assertEqual(self.after(text, x86=False).numbers, {"x1": value})
+        self.assertEqual(self.after("mov x1, #0x0", "movk x1, #0xffff, lsl #48", x86=False).numbers, {"x1": -(1 << 48)})
+
+    def test_a_call_writes_the_link_register(self) -> None:
+        for text in ("bl 40", "blr x3"):
+            with self.subTest(text):
+                machine = access.Machine(access.Frame({0: 0}, returns=0), access.Code(False, [], {}, frozenset({0x40})))
+                machine.regs, machine.slots, machine.numbers = machine.entry()
+                machine.step("mov", "x30, x0")
+                machine.step(*text.split(None, 1))
+                self.assertFalse(machine.regs.get("x30"))
+
+    def test_an_exclusive_store_that_may_fail_keeps_the_slot(self) -> None:
+        for text in ("stxr wzr, x1, [sp]", "stlxr w3, x1, [sp]"):
+            with self.subTest(text):
+                self.assertIn((POINTER, 0), self.after("str x0, [sp]", text, x86=False).slots[0][1])
+
+    def after(self, *texts: str, x86: bool = True) -> access.Machine:
+        machine = access.Machine(access.Frame({0: 0}, returns=0), access.Code(x86, [], {}))
+        machine.regs, machine.slots, machine.numbers = machine.entry()
+        for text in texts:
+            machine.step(*(*text.split(None, 1), "")[:2])
+        return machine
+
+    def test_what_the_machine_refuses_or_unicorn_cannot_run_is_not_stated(self) -> None:
+        for x86, texts in ((True, ("syscall", "vmovdqa %xmm0,%xmm1", "vpaddd %ymm0,%ymm1,%ymm2", "vzeroupper", "sha256rnds2 %xmm0,%xmm1,%xmm2",
+                                   "gf2p8mulb %xmm0,%xmm1", "cmpps $0x10,%xmm0,%xmm1", "imul %rax,%rcx,%rdx", "bextr $0x5,%rax,%rcx",
+                                   "lock add (%rcx),%eax", "lock mov %eax,(%rcx)", "rep add %eax,(%rcx)", "rdtsc", "call *%dx",
+                                   "rep lods %ds:(%rsi),%al")),
+                           (False, ("mov x9, x0; mov x0, #0x1; svc #0x0; ldr w1, [x9, #8]", "ldp x1, x1, [x2]", "mrs x1, cntvct_el0",
+                                    "b.al 40", "usdot v0.4s, v1.16b, v2.16b", "fcvtzs d0, s1", "scvtf d0, s1",
+                                    "fcvtn v0.8b, v1.4h, v2.4h", "ldtp x3, x4, [x1]", "stlp x3, x4, [x1]", "stlur d0, [x1]",
+                                    "stlr w3, [x1, #-4]!", "ldr x1, [x1], #8", "stxr w3, w3, [x1]", "stxr w3, x4, [x3]"))):
+            for text in texts:
+                with self.subTest(text, x86=x86):
+                    self.assertIsNone(behind(x86, f"{text}; ret"))
+
+
 class ClosedListTest(BothTest):
     """What ``decode.py`` does not state ends the proof, and what it states is stated with its width."""
 
@@ -385,8 +463,8 @@ class ClosedListTest(BothTest):
         load, arm = "; mov -0x8(%rsp),%rax; mov 0x8(%rax),%ecx; ret", "; ldr x1, [sp, #24]; ldr w2, [x1, #8]; ret"
         for x86, held, stores in (
                 (True, "mov %rdi,-0x8(%rsp); ", ("movb $0x0,-0x9(%rsp)", "movw $0x0,-0xa(%rsp)", "movl $0x0,-0xc(%rsp)", "movq $0x0,-0x10(%rsp)",
-                                                 "movss %xmm0,-0xc(%rsp)", "movsd %xmm0,-0x10(%rsp)", "vmovdqa %xmm0,-0x18(%rsp)",
-                                                 "vmovdqu %ymm0,-0x28(%rsp)", "vextracti128 $0x1,%ymm0,-0x18(%rsp)", "vextractf128 $0x1,%ymm0,-0x18(%rsp)",
+                                                 "movss %xmm0,-0xc(%rsp)", "movsd %xmm0,-0x10(%rsp)", "movdqa %xmm0,-0x18(%rsp)",
+                                                 "movdqu %xmm0,-0x18(%rsp)",
                                                  "pextrw $0x1,%xmm0,-0xa(%rsp)", "fstps -0xc(%rsp)", "fstpl -0x10(%rsp)", "fstpt -0x12(%rsp)",
                                                  "sete -0x9(%rsp)", "movhps %xmm0,-0x10(%rsp)")),
                 (False, "sub sp, sp, #0x20; str x0, [sp, #24]; ", (
@@ -425,8 +503,8 @@ class ClosedListTest(BothTest):
         self.assertEqual(machine.load(slot, 4), {(("parameter", 0), None)})
 
     def test_a_widening_vector_load_reads_half_or_less(self) -> None:
-        for text, touched in (("vpmovzxbw (%rdi),%ymm0", 16), ("vpmovzxbw (%rdi),%xmm0", 8), ("pmovzxbd (%rdi),%xmm0", 4),
-                              ("vcvtps2pd (%rdi),%ymm0", 16), ("vmovddup (%rdi),%ymm0", 32), ("vpbroadcastq (%rdi),%ymm0", 8)):
+        for text, touched in (("pmovzxbw (%rdi),%xmm0", 8), ("pmovzxbd (%rdi),%xmm0", 4),
+                              ("cvtps2pd (%rdi),%xmm0", 8), ("movddup (%rdi),%xmm0", 8)):
             with self.subTest(text):
                 self.assertEqual(behind(True, text + "; ret", frame=access.Frame({0: 0}, returns=0)), span((0, touched)))
 

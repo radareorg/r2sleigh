@@ -63,34 +63,38 @@ for _index in range(8, 16):
 
 _MEMORY = re.compile(r"(?:%([c-gs]s):)?(-?0x[0-9a-f]+|0)?(?:\((?:%(\w+))?(?:,%(\w+),[1248])?\))?")
 _IMMEDIATE = re.compile(r"\$(-?0x[0-9a-f]+|-?\d+)")
-_VECTOR = re.compile(r"%([xyz])mm(\d+)")
+_VECTOR = re.compile(r"%xmm\d+")
 _STACK = re.compile(r"%st(\(\d\))?")
 _SUFFIX = {"b": 1, "w": 2, "l": 4, "q": 8}
 _CONDITION = r"(?:n?[abglosepcz]|n?[abgl]e|p[eo])"
-_PREFIXES = _names("lock notrack bnd data16 cs ds es ss rex.W repz repnz rep")
+# A prefix and what it may stand before: elsewhere the machine refuses it or its meaning is another.
+_PREFIXES = {name: re.compile(before) for name, before in {
+    "lock": r"(?:add|adc|sub|sbb|and|or|xor|inc|dec|neg|not|bt[src]|xadd|xchg|cmpxchg)[bwlq]?",
+    "notrack": r"(?:call|jmp)q?", "data16": r"data16|cs|nopw", "cs": r"nopw",
+    "rep": r"(?:movs|stos)[bwlq]?", "repz": r"(?:cmps|scas)[bwlq]?|retq?", "repnz": r"(?:cmps|scas)[bwlq]?"}.items()}
 _ADDRESS = re.compile(r"[0-9a-f]+")
 
 _BINARY = _names("add sub and or xor adc sbb")
 _UNARY = _names("inc dec neg not")
-_SHIFTS = _names("shl shr sar sal rol ror rcl rcr")
+_SHIFTS = _names("shl shr sar rol ror rcl rcr")
 _COUNTS = _names("bsf bsr tzcnt lzcnt popcnt blsr blsi blsmsk adcx adox")
 _THREE = _names("andn bextr bzhi shlx shrx sarx rorx pdep pext")
 _STRINGS = re.compile(r"(movs|stos|lods|scas|cmps)([bwlq]?)")
 _WIDENING = re.compile(r"mov[sz](bw|bl|bq|wl|wq|lq)")
-_NOTHING = _names("nop nopw nopl endbr64 pause mfence lfence sfence cld hlt ud2 int3 emms vzeroupper vzeroall fwait "
+_NOTHING = _names("nop nopw nopl endbr64 pause mfence lfence sfence cld hlt ud2 int3 emms fwait "
                   "prefetcht0 prefetcht1 prefetcht2 prefetchnta prefetchw clc stc cmc")
 # No operand: what is read, what is written from it, what is cleared.
 _FIXED = {"cltq": ("rax", "rax"), "cwtl": ("rax", "rax"), "cbtw": ("rax", "rax"), "cltd": ("rax", "rdx"), "cqto": ("rax", "rdx"),
-          "cwtd": ("rax", "rdx")}
-_CLEARS = {"cpuid": ("rax", "rbx", "rcx", "rdx"), "xgetbv": ("rax", "rdx"), "rdtsc": ("rax", "rdx"), "rdtscp": ("rax", "rcx", "rdx")}
+          "cwtd": ("rax", "rdx", "rdx")}  # `dx` alone is written
+_CLEARS = {"cpuid": (("rax", "rcx"), ("rax", "rbx", "rcx", "rdx")), "xgetbv": (("rcx",), ("rax", "rdx"))}  # read, written
 
-# Vector instructions whose memory operand is a whole register wide, with or without the `v` of AVX.
+# Vector instructions whose memory operand is a whole register wide. Unicorn runs no AVX, so none of it is stated.
 _VECTOR_WHOLE = _names("""
     movaps movups movapd movupd movdqa movdqu lddqu movntdq movntps movntpd movntdqa movshdup movsldup
     andps andpd andnps andnpd orps orpd xorps xorpd pand pandn por pxor ptest
     addps addpd subps subpd mulps mulpd divps divpd maxps maxpd minps minpd sqrtps sqrtpd addsubps addsubpd haddps haddpd hsubps hsubpd
-    shufps shufpd unpcklps unpckhps unpcklpd unpckhpd blendps blendpd blendvps blendvpd pblendw pblendvb pblendd movhlps movlhps
-    cmpps cmppd cmpeqps cmpltps cmpleps cmpneqps cmpnltps cmpnleps cmpunordps cmpordps
+    shufps shufpd unpcklps unpckhps unpcklpd unpckhpd blendps blendpd blendvps blendvpd pblendw pblendvb movhlps movlhps
+    cmpeqps cmpltps cmpleps cmpneqps cmpnltps cmpnleps cmpunordps cmpordps
     cmpeqpd cmpltpd cmplepd cmpneqpd cmpnltpd cmpnlepd cmpunordpd cmpordpd
     paddb paddw paddd paddq psubb psubw psubd psubq paddsb paddsw paddusb paddusw psubsb psubsw psubusb psubusw
     pmulld pmullw pmulhw pmulhuw pmuludq pmuldq pmulhrsw pmaddwd pmaddubsw psadbw pavgb pavgw pabsb pabsw pabsd psignb psignw psignd
@@ -98,29 +102,24 @@ _VECTOR_WHOLE = _names("""
     pcmpeqb pcmpeqw pcmpeqd pcmpeqq pcmpgtb pcmpgtw pcmpgtd pcmpgtq pshufb pshufd pshufhw pshuflw palignr
     punpcklbw punpcklwd punpckldq punpcklqdq punpckhbw punpckhwd punpckhdq punpckhqdq packsswb packssdw packuswb packusdw
     aesenc aesenclast aesdec aesdeclast aesimc aeskeygenassist pclmulqdq pclmullqlqdq pclmulhqhqdq pclmullqhqdq pclmulhqlqdq
-    sha1rnds4 sha1nexte sha1msg1 sha1msg2 sha256rnds2 sha256msg1 sha256msg2 gf2p8affineqb
-    cvtdq2ps cvtps2dq cvttps2dq perm2i128 perm2f128 permq permd permps permilps permpd psllvd psrlvd psllvq psrlvq pternlogd
-    pcmpistri pcmpestri pcmpistrm pcmpestrm phminposuw mpsadbw roundps roundpd""")
+        cvtdq2ps cvtps2dq cvttps2dq
+    pcmpistri pcmpistrm phminposuw mpsadbw roundps roundpd""")
 _VECTOR_FIXED = {
-    **dict.fromkeys(_names("psllw pslld psllq psrlw psrld psrlq psraw psrad pslldq psrldq extracti128 extractf128 inserti128 "
-                           "insertf128 broadcasti128 broadcastf128"), 16),
+    **dict.fromkeys(_names("psllw pslld psllq psrlw psrld psrlq psraw psrad pslldq psrldq"), 16),
     **dict.fromkeys(_names("movq movsd movlps movhps movlpd movhpd movddup addsd subsd mulsd divsd sqrtsd maxsd minsd ucomisd "
                            "comisd cvtsd2ss cvttsd2si cvtsd2si roundsd cmpeqsd cmpltsd cmplesd cmpneqsd cmpnltsd cmpnlesd "
-                           "cmpunordsd cmpordsd cvtdq2pd cvtps2pd pmovzxbw pmovzxwd pmovzxdq pmovsxbw pmovsxwd pmovsxdq pbroadcastq "
-                           "broadcastsd pinsrq pextrq cvtsi2sdq cvtsi2ssq"), 8),
+                           "cmpunordsd cmpordsd cvtdq2pd cvtps2pd pmovzxbw pmovzxwd pmovzxdq pmovsxbw pmovsxwd pmovsxdq "
+                           "pinsrq pextrq cvtsi2sdq cvtsi2ssq"), 8),
     **dict.fromkeys(_names("movd movss addss subss mulss divss sqrtss maxss minss ucomiss comiss cvtss2sd cvttss2si cvtss2si "
                            "roundss cmpeqss cmpltss cmpless cmpneqss cmpnltss cmpnless cmpunordss cmpordss pmovzxbd pmovzxwq "
-                           "pmovsxbd pmovsxwq pbroadcastd broadcastss pinsrd pextrd cvtsi2sdl cvtsi2ssl extractps insertps"), 4),
-    **dict.fromkeys(_names("pinsrw pextrw pbroadcastw pmovzxbq pmovsxbq"), 2),
-    **dict.fromkeys(_names("pinsrb pextrb pbroadcastb"), 1),
+                           "pmovsxbd pmovsxwq pinsrd pextrd cvtsi2sdl cvtsi2ssl extractps insertps"), 4),
+    **dict.fromkeys(_names("pinsrw pextrw pmovzxbq pmovsxbq"), 2),
+    **dict.fromkeys(_names("pinsrb pextrb"), 1),
     # No memory form is stated: a register's size decides.
     **dict.fromkeys(_names("cvtsi2sd cvtsi2ss movmskps movmskpd pmovmskb cvtpd2ps cvttpd2dq cvtpd2dq"), 0),
 }
-# With a 256-bit destination these read twice as much.
-_VECTOR_HALF = _names("cvtdq2pd cvtps2pd pmovzxbw pmovzxwd pmovzxdq pmovsxbw pmovsxwd pmovsxdq pmovzxbd pmovzxwq pmovsxbd pmovsxwq "
-                      "pmovzxbq pmovsxbq")
 _VECTOR_STORES = _names("movaps movups movapd movupd movdqa movdqu movntdq movntps movntpd movq movsd movlps movhps movlpd movhpd movd "
-                        "movss extracti128 extractf128 extractps pextrb pextrw pextrd pextrq")
+                        "movss extractps pextrb pextrw pextrd pextrq")
 _X87_MEMORY = {
     **{f"f{name}s": 4 for name in ("ld", "add", "sub", "subr", "mul", "div", "divr", "com", "comp")},
     **{f"f{name}l": 8 for name in ("ld", "add", "sub", "subr", "mul", "div", "divr", "com", "comp")},
@@ -199,8 +198,10 @@ def _x86_unprefixed(mnemonic: str, operands: str) -> tuple[frozenset, str, str]:
     held = set()
     while mnemonic in _PREFIXES:
         held.add(mnemonic)
-        mnemonic, _, operands = operands.partition(" ")
+        before, (mnemonic, _, operands) = _PREFIXES[mnemonic], operands.partition(" ")
+        _need(before.fullmatch(mnemonic))
         operands = operands.strip()
+    _need("lock" not in held or operands and _MEMORY.fullmatch(split(operands)[-1]))
     return frozenset(held), mnemonic, operands
 
 
@@ -208,7 +209,7 @@ def _x86_unprefixed(mnemonic: str, operands: str) -> tuple[frozenset, str, str]:
 def _x86_flow(mnemonic: str, operands: str) -> tuple[str, int | None]:
     _, mnemonic, operands = _x86_unprefixed(mnemonic, operands)
     target = int(operands, 16) if _ADDRESS.fullmatch(operands) else None
-    if mnemonic in ("call", "callq", "syscall"):
+    if mnemonic in ("call", "callq"):
         return "call", target
     if mnemonic in ("jmp", "jmpq"):
         return "jump", target
@@ -216,6 +217,7 @@ def _x86_flow(mnemonic: str, operands: str) -> tuple[str, int | None]:
         _need(target is not None)
         return "branch", target
     if mnemonic in ("ret", "retq"):
+        _need(not operands)
         return "return", None
     return "trap" if mnemonic in ("hlt", "ud2", "int3") else "next", None
 
@@ -226,24 +228,27 @@ def _x86_effects(mnemonic: str, operands: str) -> tuple:
     texts = split(operands)
     if mnemonic == "xchg" and operands == "%ax,%ax":
         return ()
-    if mnemonic in _NOTHING or mnemonic in ("jmp", "jmpq", "syscall") or re.fullmatch("j" + _CONDITION, mnemonic):
+    if mnemonic in _NOTHING or re.fullmatch("j" + _CONDITION, mnemonic):
         return ()
-    if mnemonic in ("call", "callq"):
+    if mnemonic in ("call", "callq", "jmp", "jmpq"):
         if _ADDRESS.fullmatch(operands):
             return ()
         _need(operands[:1] == "*")
-        return tuple(_X86Operand(operands[1:]).read(8)[0])
+        target = _X86Operand(operands[1:])
+        _need(target.width in (None, 8))
+        return tuple(target.read(8)[0])
     if mnemonic in ("ret", "retq"):
         _need(not texts)
         return (("leave",),)
     if not texts and mnemonic in _FIXED:
-        source, to = _FIXED[mnemonic]
-        return (("mix", to, source),)
+        source, to, *kept = _FIXED[mnemonic]
+        return (("mix", to, source, *kept),)
     if not texts and mnemonic in _CLEARS:
-        return (("clear", *_CLEARS[mnemonic]),)
+        read, written = _CLEARS[mnemonic]
+        return ("escape", *read), ("clear", *written)
     if mnemonic == "leave":
         return ("copy", "rsp", "rbp"), ("load", "rbp", Place("rsp"), 8), ("add", "rsp", "rsp", 8)
-    vectors = mnemonic.startswith(("cvt", "vcvt")) or any(_VECTOR.fullmatch(text) for text in texts)
+    vectors = mnemonic.startswith("cvt") or any(_VECTOR.fullmatch(text) for text in texts)
     if (string := _STRINGS.fullmatch(mnemonic)) and not vectors:
         return tuple(_x86_string(string, texts, bool(prefixes & {"rep", "repz", "repnz"})))
     _need(not prefixes & {"rep", "repz", "repnz"})
@@ -265,8 +270,9 @@ def _x86_string(string: re.Match, texts: tuple[str, ...], repeated: bool) -> lis
     out: list = []
     if kind in ("stos", "scas"):
         held = ("rax",)
-    if repeated:  # it reaches as far as the count says
-        return [("escape", *uses, *held), *(("mix", register, register) for register in uses)]
+    if repeated:  # it reaches as far as the count says, and the count runs out or stops at a match
+        return [("escape", *uses, *held, "rcx"), *(("mix", register, register) for register in uses),
+                ("number", "rcx", 0) if kind in ("movs", "stos") else ("part", "rcx", "rcx")]
     if kind != "stos":
         for register in uses if kind != "movs" else ("rsi",):
             out.append(("load", T, Place(register), width))
@@ -292,25 +298,19 @@ def _x87(mnemonic: str, texts: tuple[str, ...]) -> list:
 
 def _x86_vector(mnemonic: str, texts: tuple[str, ...]) -> list:
     """No vector register holds a followed pointer, so what goes in from elsewhere escapes and what comes out is none."""
-    known = next((name for name in (mnemonic, mnemonic[1:] if mnemonic[0] == "v" else mnemonic)
-                  if name in _VECTOR_WHOLE or name in _VECTOR_FIXED), None)
-    _need(known)
-    sizes = [{"x": 16, "y": 32, "z": 64}[found.group(1)] for text in texts if (found := _VECTOR.fullmatch(text))]
-    widest = max(sizes, default=16)
-    width = widest if known in _VECTOR_WHOLE or known == "movddup" and widest > 16 else _VECTOR_FIXED[known]
-    if known in _VECTOR_HALF:
-        width *= widest // 16
+    _need(mnemonic in _VECTOR_WHOLE or mnemonic in _VECTOR_FIXED)
+    width = 16 if mnemonic in _VECTOR_WHOLE else _VECTOR_FIXED[mnemonic]
     out: list = []
     for index, text in enumerate(texts):
         if _VECTOR.fullmatch(text):
             continue
         operand, last = _X86Operand(text), index == len(texts) - 1
         if operand.place is not None:
-            _need(width and (not last or known in _VECTOR_STORES))
+            _need(width and (not last or mnemonic in _VECTOR_STORES))
             out += [*operand.before, ("store", operand.place, width, None) if last else ("load", None, operand.place, width)]
         elif operand.register is not None:
             out.append(("mix", operand.register) if last else ("escape", operand.register))
-    if known in ("pcmpistri", "pcmpestri"):
+    if mnemonic == "pcmpistri":
         out.append(("clear", "rcx"))
     return out
 
@@ -347,7 +347,7 @@ def _x86_integer(mnemonic: str, ops: list[_X86Operand]) -> list:
         exact = ("add", last.register, place.base, place.by) if place.index is None else None
         if last.width == 8 and exact and place.base:
             return [exact]
-        if place.base is None and place.index is None:
+        if place.base is None and place.index is None and last.width >= 4:
             return [("fixed", last.register)]
         return [("address", T, place), *last.write(last.width, T, exact=("copy", last.register, T))]
     if base := _x86_named(mnemonic, _BINARY):
@@ -379,10 +379,11 @@ def _x86_integer(mnemonic: str, ops: list[_X86Operand]) -> list:
     if base := _x86_named(mnemonic, _names("bt bts btr btc")):
         _need(len(ops) == 2 and ops[0].place is None)
         if last.place is not None and ops[0].register:
-            return [*last.before, ("reach", last.place)]  # a bit offset in a register reaches past the operand
+            # A bit offset in a register reaches past the operand.
+            return [*last.before, ("escape", ops[0].register), ("reach", last.place)]
         width = _x86_size(mnemonic, base, last)
         before, own = last.read(width)
-        return [*before, ("compared", *own)] if base == "bt" else [*before, *last.write(width, *own)]
+        return [*before, ("compared", *own)] if base == "bt" else [*before, *last.write(width, *own, ops[0].register)]
     if re.fullmatch(f"set{_CONDITION}", mnemonic):
         _need(len(ops) == 1 and last.width in (None, 1))
         return last.write(1)
@@ -393,6 +394,8 @@ def _x86_integer(mnemonic: str, ops: list[_X86Operand]) -> list:
     if mnemonic in _COUNTS or mnemonic in _THREE or mnemonic in ("imul", "mulx") and len(ops) >= 2:
         _need(last.register and len(ops) == (2 if mnemonic in _COUNTS else 3) or mnemonic == "imul" and len(ops) in (2, 3))
         _need(all(op.width in (None, last.width) for op in ops))
+        numbered = mnemonic == "rorx" or mnemonic == "imul" and len(ops) == 3
+        _need([op.number is not None for op in ops] == [numbered, *(False for _ in ops[1:])])
         before, held = [], []
         for op in ops[:-2] if mnemonic == "mulx" else ops[:-1]:
             more, names = op.read(last.width)
@@ -400,14 +403,17 @@ def _x86_integer(mnemonic: str, ops: list[_X86Operand]) -> list:
         if mnemonic == "mulx":
             return [*before, ("copy", T, T) if not held else ("mix", T, *held, "rdx"),
                     *ops[1].write(last.width, T), *last.write(last.width, T)]
-        if mnemonic in ("adcx", "adox") or len(ops) == 2 and mnemonic == "imul":
+        if mnemonic in ("adcx", "adox", "bsf", "bsr") or len(ops) == 2 and mnemonic == "imul":
             held.append(last.register)
         return [*before, *last.write(last.width, *held)]
     if base := _x86_named(mnemonic, _names("mul imul div idiv")):
         _need(len(ops) == 1 and last.number is None)
         width = _x86_size(mnemonic, base, last)
         before, held = last.read(width)
-        return [*before, ("mix", T, *held, "rax", *(["rdx"] if "div" in base else [])), ("mix", "rax", T), ("mix", "rdx", T)]
+        if width == 1:  # `ax` alone is read and written
+            return [*before, ("mix", "rax", *held, "rax")]
+        both = "div" in base or width == 2  # `ax` and `dx` alone are written
+        return [*before, ("mix", T, *held, "rax", *(["rdx"] if both else [])), ("mix", "rax", T), ("mix", "rdx", T)]
     if mnemonic == "bswap":
         _need(len(ops) == 1 and last.register)
         return last.write(last.width, last.register)
@@ -419,8 +425,9 @@ def _x86_integer(mnemonic: str, ops: list[_X86Operand]) -> list:
             return [*before, ("copy", "t2", *own), *last.write(width, source.register, exact=("copy", last.register, source.register)),
                     *source.write(width, "t2", exact=("copy", source.register, "t2"))]
         if base == "xadd":
-            return [*before, ("copy", "t2", *own), *last.write(width, source.register, *own),
-                    *source.write(width, "t2", exact=("copy", source.register, "t2"))]
+            # The sum is written last: it is what a register that is both holds.
+            return [*before, ("copy", "t2", *own), ("mix" if width == 8 else "part", T, source.register, *own),
+                    *source.write(width, "t2", exact=("copy", source.register, "t2")), *last.write(width, T)]
         return [*before, ("copy", "t2", *own),
                 *last.write(width, source.register, *own, exact=("copy", last.register, source.register, last.register), sure=False),
                 ("mix", "rax", "rax", "t2")]
@@ -444,29 +451,33 @@ _A64_ELEMENT = {"b": 1, "h": 2, "s": 4, "d": 8, "q": 16}
 
 _A64_COMPUTES = _names("""
     and ands orr orn eor eon bic bics adc adcs sbc sbcs ngc ngcs neg negs mvn lsl lsr asr ror mul mneg madd msub smull umull
-    smaddl umaddl smsubl umsubl smnegl umnegl smulh umulh udiv sdiv clz cls rbit rev rev16 rev32 sxtb sxth sxtw uxtb uxth uxtw
+    smaddl umaddl smsubl umsubl smnegl umnegl smulh umulh udiv sdiv clz cls rbit rev rev16 rev32 sxtb sxth sxtw uxtb uxth
     ubfx sbfx ubfiz sbfiz bfi bfxil bfc extr csinc csinv csneg cset csetm cinc cinv cneg
     crc32b crc32h crc32w crc32x crc32cb crc32ch crc32cw crc32cx""")
 _A64_KEEPS = _names("bfi bfxil bfc")  # the rest of the destination stays
 _A64_COMPARES = _names("cmp cmn tst ccmp ccmn")
-_A64_NOTHING = _names("nop bti paciasp autiasp pacibsp autibsp dmb dsb isb hint yield prfm prfum csdb")
+_A64_NOTHING = _names("nop bti dmb dsb isb yield prfm prfum csdb")
+_A64_SIGNS = _names("paciasp autiasp pacibsp autibsp")  # the return address in x30, with the stack pointer
+_A64_SYSTEM = _names("tpidr_el0 fpcr fpsr")
 _A64_VECTORS = _names("""
     fmov fadd fsub fmul fdiv fnmul fmadd fmsub fnmadd fnmsub fmla fmls fabs fneg fsqrt fmax fmin fmaxnm fminnm fcmp fcmpe fccmp
     fccmpe fcsel fcvt fcvtl fcvtl2 fcvtn fcvtn2 fcvtzs fcvtzu fcvtas fcvtau fcvtms fcvtmu fcvtps fcvtpu fcvtns fcvtnu scvtf ucvtf
     frintm frintp frintz frinta frintx frinti frintn fabd faddp fmaxp fminp fmaxv fminv fmaxnmv fminnmv fcmeq fcmge fcmgt fcmle
     fcmlt facge facgt frecpe frecps frsqrte frsqrts fmulx
-    mov movi mvni dup ins umov smov ext tbl tbx zip1 zip2 uzp1 uzp2 trn1 trn2 rev16 rev32 rev64 rbit cnt clz cls
-    and orr eor bic orn mvn not bsl bit bif eor3 bcax rax1 xar add sub mul mla mls neg abs addp addv addhn addhn2 subhn raddhn
+    mov movi mvni dup umov smov ext tbl tbx zip1 zip2 uzp1 uzp2 trn1 trn2 rev16 rev32 rev64 rbit cnt clz cls
+    and orr eor bic orn mvn bsl bit bif eor3 bcax rax1 xar add sub mul mla mls neg abs addp addv addhn addhn2 subhn raddhn
     saddl saddl2 uaddl uaddl2 saddw saddw2 uaddw uaddw2 ssubl ssubl2 usubl usubl2 ssubw ssubw2 usubw usubw2 smull smull2 umull umull2
     smlal smlal2 umlal umlal2 smlsl smlsl2 umlsl umlsl2 sqdmulh sqrdmulh sqdmull sqdmull2 pmull pmull2 pmul
     sadalp uadalp saddlp uaddlp saddlv uaddlv smax smin umax umin smaxp sminp umaxp uminp smaxv sminv umaxv uminv
     sabd uabd saba uaba sabal sabal2 uabal uabal2 sabdl uabdl uabdl2 shadd uhadd srhadd urhadd shsub uhsub sqadd uqadd sqsub uqsub
     cmeq cmge cmgt cmhi cmhs cmle cmlt cmtst shl shll shll2 sshll sshll2 ushll ushll2 sshl ushl sshr ushr ssra usra srshr urshr
     srsra ursra srshl urshl sqshl uqshl sqshlu shrn shrn2 rshrn rshrn2 sqshrn sqshrn2 uqshrn uqshrn2 sqshrun sqshrun2 sqrshrn
-    sqrshrun sqrshrun2 uqrshrn sli sri xtn xtn2 sqxtn sqxtn2 uqxtn uqxtn2 sqxtun sqxtun2 sxtl sxtl2 uxtl uxtl2 udot sdot usdot
+    sqrshrun sqrshrun2 uqrshrn sli sri xtn xtn2 sqxtn sqxtn2 uqxtn uqxtn2 sqxtun sqxtun2 sxtl sxtl2 uxtl uxtl2 udot sdot
     aese aesd aesmc aesimc sha1c sha1h sha1m sha1p sha1su0 sha1su1 sha256h sha256h2 sha256su0 sha256su1 sha512h sha512h2 sha512su0
     sha512su1""")
 _A64_PLAIN = re.compile(r"(ld|st)(?:n|u|t|a|l|a?x|l?x|ap?u|lu)?(r|p)(sb|sh|sw|b|h)?")
+_A64_PAIRS = _names("ldp ldnp ldpsw ldxp ldaxp stp stnp stxp stlxp")
+_A64_MOVING = re.compile(r"(?:ld|st)(?:[rp](?:sb|sh|sw|b|h)?|[1-4]r?)")  # these may move their base register
 _A64_ATOMIC = re.compile(r"(cas|swp|ld(?:add|clr|eor|set|smax|smin|umax|umin))(?:a|l|al)?(b|h)?")
 _A64_LANES = re.compile(r"(ld|st)([1-4])(r?)")
 
@@ -490,11 +501,12 @@ def _is_general(operand: str) -> bool:
 def _a64_flow(mnemonic: str, operands: str) -> tuple[str, int | None]:
     ops = split(operands)
     target = int(ops[-1], 16) if ops and _ADDRESS.fullmatch(ops[-1]) else None
-    if mnemonic in ("bl", "blr", "svc"):
+    if mnemonic in ("bl", "blr"):
         return "call", target if mnemonic == "bl" else None
     if mnemonic in ("b", "br"):
         return "jump", target if mnemonic == "b" else None
-    if mnemonic in ("cbz", "cbnz", "tbz", "tbnz") or mnemonic[:2] == "b." and _A64_CONDITION.fullmatch(mnemonic[2:]):
+    conditional = mnemonic[:2] == "b." and _A64_CONDITION.fullmatch(mnemonic[2:]) and mnemonic not in ("b.al", "b.nv")
+    if mnemonic in ("cbz", "cbnz", "tbz", "tbnz") or conditional:
         _need(target is not None)
         return "branch", target
     if mnemonic == "ret":
@@ -508,8 +520,13 @@ def _a64_effects(mnemonic: str, operands: str) -> tuple:
     kind, _ = _a64_flow(mnemonic, operands)
     if mnemonic in ("cbz", "cbnz", "tbz", "tbnz"):
         return (("compared", *_registers(split(operands)[:1])),)
+    if kind == "call":
+        return (("clear", "x30"),)
     if kind != "next" or mnemonic in _A64_NOTHING:
         return (("leave",),) if kind == "return" else ()
+    if mnemonic in _A64_SIGNS:
+        _need(not operands)
+        return (("mix", "x30", "x30"),)
     ops = split(operands)
     _need(ops)
     if any(op[0] == "[" for op in ops):
@@ -518,6 +535,7 @@ def _a64_effects(mnemonic: str, operands: str) -> tuple:
         _need(len(ops) == 2 and _ADDRESS.fullmatch(ops[1]) and _is_general(ops[0]))
         return (("form", _general(ops[0])[0], mnemonic == "adrp", int(ops[1], 16)),)
     if mnemonic == "mrs":
+        _need(len(ops) == 2 and ops[1] in _A64_SYSTEM)
         return (("clear", _general(ops[0])[0]),)
     if not all(_is_general(op) or _A64_NUMBER.fullmatch(op) or _A64_SHIFT.fullmatch(op) or _A64_CONDITION.fullmatch(op) for op in ops):
         return tuple(_a64_vector(mnemonic, ops))
@@ -542,12 +560,13 @@ def _a64_integer(mnemonic: str, ops: tuple[str, ...]) -> list:
         _need(len(ops) == 3 or shift)
         if to is None:
             return [("compared", *sources)]
+        flags = [("compared", *sources)] if mnemonic[-1] == "s" else []
         if by := _A64_NUMBER.fullmatch(ops[2]):
             _need(shift is None or shift.group(1) == "lsl")
             if width == 8 and sources:
-                return [("add", to, sources[0], sign * int(by.group(1), 0) << int(shift.group(2)) if shift else sign * int(by.group(1), 0))]
+                return [*flags, ("add", to, sources[0], sign * int(by.group(1), 0) << int(shift.group(2)) if shift else sign * int(by.group(1), 0))]
         elif width == 8 and shift is None and len(sources) == 2:
-            return [("add_register", to, *sources, sign)]
+            return [*flags, ("add_register", to, *sources, sign)]
         return [("mix" if width == 8 else "part", to, *sources)]
     if to is None:
         _need(mnemonic in _A64_COMPUTES)
@@ -562,8 +581,8 @@ def _a64_integer(mnemonic: str, ops: tuple[str, ...]) -> list:
         value = int(number.group(1), 0)
         if mnemonic == "movk":
             return [("number_part", to, value, by)] if width == 8 else [("part", to, to)]
-        # Only a stack frame's size is ever added, so a negative number needs no value.
-        return [("number", to, value << by if mnemonic != "movn" else -1)]
+        value = ~(value << by) if mnemonic == "movn" else value << by
+        return [("number", to, value if width == 8 else value & 0xFFFFFFFF)]
     if mnemonic == "csel":
         _need(len(ops) == 4)
         if width == 8 and sources:
@@ -576,6 +595,10 @@ def _a64_integer(mnemonic: str, ops: tuple[str, ...]) -> list:
 def _a64_vector(mnemonic: str, ops: tuple[str, ...]) -> list:
     """No vector register holds a followed pointer, so what goes in from a general one escapes and what comes out is none."""
     _need(mnemonic in _A64_VECTORS)
+    # Between a number and an integer in vector registers the width stays.
+    if re.fullmatch(r"fcvt[amnpz][su]|[su]cvtf", mnemonic) and all(map(_A64_VECTOR.fullmatch, ops[:2])):
+        _need(ops[0][0] == ops[1][0])
+    _need(mnemonic not in ("fcvtn", "fcvtn2") or len(ops) == 2)
     for op in ops:
         _need(_is_general(op) or any(form.fullmatch(op) for form in (
             _A64_VECTOR, _A64_NUMBER, _A64_FLOAT, _A64_SHIFT, _A64_CONDITION, _A64_LIST)))
@@ -608,6 +631,7 @@ def _a64_memory(mnemonic: str, ops: tuple[str, ...]) -> list:
     place, moves = _a64_place(ops[at])
     _need(registers and len(after) <= (0 if moves else 1))
     base = place.base
+    _need(not moves and not after or _A64_MOVING.fullmatch(mnemonic) and base not in _registers(registers))
     steps = _a64_transfer(mnemonic, registers, place)
     if moves:
         return [*steps[0], ("add", base, base, place.by), *steps[1]]
@@ -624,13 +648,17 @@ def _a64_transfer(mnemonic: str, registers: tuple[str, ...], place: Place) -> tu
     """The accesses of a load or a store, and then what the registers take: a base register moves between the two."""
     if plain := _A64_PLAIN.fullmatch(mnemonic):
         loads, pair, suffix = plain.group(1) == "ld", plain.group(2) == "p", plain.group(3) or ""
-        status = []
-        if not loads and "x" in mnemonic[2:]:  # a store exclusive states first whether it took place
-            status, registers = [("clear", name) for name in _registers(registers[:1])], registers[1:]
-        _need(len(registers) == 1 + pair)
+        status, exclusive = [], not loads and "x" in mnemonic[2:]
+        if exclusive:  # it states first whether it took place
+            took, *given = (_general(register)[0] for register in registers)
+            _need(took not in (*given, place.base))
+            status, registers = [("clear", took)] if took else [], registers[1:]
+        _need(len(registers) == 1 + pair and (not pair or mnemonic in _A64_PAIRS))
         whole = [_is_general(register) for register in registers]
         _need(len(set(whole)) == 1 and (whole[0] or not suffix and re.fullmatch(r"[qdshb]\d+", registers[0])))
         _need(place.index is None or not pair)
+        _need(not loads or not pair or registers[0] != registers[1])
+        _need(whole[0] or re.fullmatch(r"(?:ld|st)(?:u?r|n?p)", mnemonic))
         size = _general(registers[0])[1] if whole[0] else _A64_ELEMENT[registers[0][0]]
         width = {"b": 1, "h": 2, "w": 4}[suffix[-1]] if suffix else size
         first, then = [], []
@@ -638,7 +666,7 @@ def _a64_transfer(mnemonic: str, registers: tuple[str, ...], place: Place) -> tu
             here = place._replace(by=place.by + index * width) if index else place
             name = _general(register)[0] if whole[0] else None
             if not loads:
-                first.append(("store", here, width, name or (ZERO if whole[0] else None), not status))
+                first.append(("store", here, width, name or (ZERO if whole[0] else None), not exclusive))
             else:
                 hold = f"t{index}" if name else None
                 first.append(("load", hold, here, width))

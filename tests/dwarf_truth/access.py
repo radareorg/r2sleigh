@@ -401,6 +401,7 @@ class Machine:
             self.put(register, self.born(EMPTY))
 
     def do_number(self, to: str, value: int) -> None:
+        value = signed(value)
         self.put(to, EMPTY if 0 <= value < SMALL else frozenset({(FIXED, 0)}))
         self.numbers[to] = value
 
@@ -411,7 +412,7 @@ class Machine:
         before = self.numbers.get(to)
         self.do_mix(to, to)
         if before is not None:
-            self.numbers[to] = before & ~(0xFFFF << shift) | value << shift
+            self.numbers[to] = signed(before & ~(0xFFFF << shift) | value << shift)
 
     def do_form(self, to: str, page: bool, address: int) -> None:
         self.put(to, frozenset({((PAGE if page else FORMED, self.at), address)}))
@@ -444,6 +445,11 @@ class Machine:
 
     def do_leave(self) -> None:
         self.leave()
+
+
+def signed(value: int) -> int:
+    """A number of 64 bits as an amount to add; objdump prints it without its sign."""
+    return (value + (1 << 63)) % (1 << 64) - (1 << 63)
 
 
 def mixed(value: frozenset) -> frozenset:
