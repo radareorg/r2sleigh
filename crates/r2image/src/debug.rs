@@ -36,11 +36,17 @@ type Value<'a> = AttributeValue<Slice<'a>>;
 
 /// Read every declaration the debug information states; nothing where there is none or a section
 /// of it does not read, which [`DebugSections`] names.
-pub(crate) fn read(sections: &DebugSections<'_>) -> Declarations {
+pub(crate) fn read(
+    sections: &DebugSections<'_>,
+) -> (Declarations, Option<sections::SectionRefusal>) {
     let dwarf = sections.dwarf();
     let units = Units::load(&dwarf);
     Reader::new(&units, sections.endian()).read()
 }
+
+/// Why a Go unit declares no function (doc/adr-debug-files.md, "Go").
+const GO_FUNCTIONS: &str = "Go units declare no function: results stand among the parameters, \
+     and a parameter in several registers has no location";
 
 /// One entry, by the unit it is in and its offset there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -228,15 +234,20 @@ impl<'u, 'd, 'a> Reader<'u, 'd, 'a> {
         }
     }
 
-    fn read(mut self) -> Declarations {
+    fn read(mut self) -> (Declarations, Option<sections::SectionRefusal>) {
         // The typedefs first: a pointer can reach a record before its typedef's entry is read.
         let mut declared = Vec::new();
         for unit in 0..self.units.units.len() {
             self.scan_unit(unit, &mut declared);
         }
+        let in_go = |unit| crate::language::unit_language(unit) == Some(crate::SourceLanguage::Go);
+        let go: Vec<bool> = self.units.units.iter().map(in_go).collect();
+        let mut refused = None;
         let mut found = Found::default();
         for (die, tag) in declared {
-            if tag == gimli::DW_TAG_subprogram {
+            if tag == gimli::DW_TAG_subprogram && go[die.unit] {
+                refused = Some((".debug_info", GO_FUNCTIONS.to_owned()));
+            } else if tag == gimli::DW_TAG_subprogram {
                 let function = self.subprogram(die, &mut found.objects);
                 found.functions.extend(function);
             } else {
@@ -254,7 +265,7 @@ impl<'u, 'd, 'a> Reader<'u, 'd, 'a> {
             object.ty = classes[object.ty.index()];
             declarations.declare_object(address, object);
         }
-        declarations
+        (declarations, refused)
     }
 
     /// Every subprogram and variable entry outside a body into `declared`, in walk order, and each
@@ -1164,7 +1175,7 @@ mod units {
         .concat();
         let bytes = elf(&info, &abbreviations());
         let file = object::File::parse(&*bytes).expect("the assembled ELF parses");
-        let declarations = read(&DebugSections::read(&file, None, None));
+        let declarations = read(&DebugSections::read(&file, None, None)).0;
         let taken = |entry| {
             let prototype = declarations.function_at(entry).expect("declared");
             prototype.parameters[0].ty

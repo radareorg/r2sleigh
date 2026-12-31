@@ -52,6 +52,19 @@ fn a_proved_debug_file_completes_the_image() {
     assert_eq!(image.debug_refused(), []);
 }
 
+/// Go units declare no function, and the image says so once.
+#[test]
+fn an_image_states_that_its_go_units_declare_nothing() {
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dwarf_go_gnu.elf");
+    let image = Image::open(data).expect("an elf");
+    let [(section, why)] = image.debug_refused() else {
+        panic!("{:?}", image.debug_refused());
+    };
+    assert_eq!(*section, ".debug_info");
+    assert!(why.starts_with("Go units declare no function"), "{why}");
+    assert_eq!(image.container().declarations.functions().count(), 1);
+}
+
 #[test]
 fn a_refused_file_changes_nothing() {
     let (refused, image) = offered(PROGRAM, "held_types_gcc_x64_O2g");
@@ -158,6 +171,27 @@ fn a_proved_file_must_hold_something_that_reads() {
         panic!("a damaged section was taken");
     };
     assert!(why.starts_with(".debug_info: invalid zstd"), "{why}");
+}
+
+/// Entries stored plainly are no more usable for it: a unit header or a first unit that does not
+/// read refuses the file, wherever the bad header stands.
+#[test]
+fn a_debug_info_that_does_not_parse_is_no_dwarf() {
+    let refused = |name: &str, bytes: &[u8]| match answered(name, bytes) {
+        Err(CompanionRefusal::Unread(why)) => why,
+        other => panic!("{name}: {other:?}"),
+    };
+    let one = with_section(read(DEBUG), ".debug_info", SIZE, 1);
+    assert!(refused("one_byte", &one).starts_with(".debug_info: "));
+    let table = with_section(read(DEBUG), ".debug_abbrev", SIZE, 0);
+    assert!(refused("no_abbreviations", &table).starts_with(".debug_info: "));
+    let long = |bytes: &[u8]| {
+        let file = object::File::parse(bytes).expect("an elf");
+        let section = object::Object::section_by_name(&file, ".debug_info").expect("held");
+        object::ObjectSection::size(&section) as u32
+    };
+    let after = with_section(read(DEBUG), ".debug_info", SIZE, long(&read(DEBUG)) + 1);
+    assert!(refused("a_byte_after", &after).starts_with(".debug_info: "));
 }
 
 /// The type and the size are judged before a byte is read; the file is sparse.

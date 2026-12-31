@@ -364,7 +364,7 @@ FILE=tests/fixtures/float_returns_zig_aarch64_O2g
 CMDS=aa; pdd @ 0x010106d0
 EXPECT=<<EOF
 /* r2sleigh: import stub at 0x10106d0; this symbol is the import `__libc_start_main` and has no body of its own. */
-extern int32_t __libc_start_main(int32_t(*)(int32_t, char**, char**), int32_t, char**, void*, void*, void*, void*);
+extern int32_t __libc_start_main(int32_t(*)(int32_t, char**, char**), int32_t, char**, r2sleigh_unproven_u8*, r2sleigh_unproven_u8*, r2sleigh_unproven_u8*, void*);
 
 EOF
 EXPECT_ERR=<<EOF

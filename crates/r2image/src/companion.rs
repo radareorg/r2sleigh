@@ -317,7 +317,7 @@ pub(crate) fn added(
     {
         return Err(CompanionRefusal::Unread(format!("{section}: {why}")));
     }
-    let dwarf = sections.states_dwarf();
+    let dwarf = (sections.states_dwarf()).map_err(CompanionRefusal::Unread)?;
     if !dwarf && !adds_symbols(program, file) {
         return Err(CompanionRefusal::Nothing);
     }

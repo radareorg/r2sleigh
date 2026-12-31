@@ -101,6 +101,8 @@ pub enum SourceTypeLoss {
     /// Which float format a width other than `float`'s and `double`'s is: x87 and binary128 are
     /// both 128 bits wide.
     FloatFormat,
+    /// What a pointer reaches: a type the graph has no place or no name for, so its target is `void`.
+    Pointee,
 }
 
 impl SourceTypeLoss {
@@ -109,6 +111,7 @@ impl SourceTypeLoss {
             Self::Volatile => "volatile",
             Self::Atomic => "atomic",
             Self::FloatFormat => "float-format",
+            Self::Pointee => "pointee",
         }
     }
 }

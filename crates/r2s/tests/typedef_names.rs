@@ -158,15 +158,15 @@ fn a_class_is_its_tag_and_an_untagged_record_its_typedef() {
 #[test]
 fn a_derived_class_costs_no_other_declared_type() {
     let fixture = "typedef_classes_gcc_x64_O0g";
-    let header = "int64_t by_derived(void* p)";
+    let header = "int64_t by_derived(r2sleigh_unproven_u8* p)";
     states(fixture, "by_derived", header, &[], &["Square"]);
     let plain = "typedef struct {\n    int32_t first;\n    int64_t second;\n} Plain;\n";
-    let header = "int64_t by_template(void* p, Plain* q, uint8_t c)";
+    let header = "int64_t by_template(r2sleigh_unproven_u8* p, Plain* q, uint8_t c)";
     states(fixture, "by_template", header, &[plain], &[]);
     let twin = "struct Twin {\n    int32_t only;\n    int64_t other;\n};\n";
-    let header = "int32_t by_twins(void* p, struct Twin* q)";
+    let header = "int32_t by_twins(r2sleigh_unproven_u8* p, struct Twin* q)";
     states(fixture, "by_twins", header, &[twin], &["struct Twin* p"]);
-    let header = "int32_t by_twin_call(void* p, struct Twin* q)";
+    let header = "int32_t by_twin_call(r2sleigh_unproven_u8* p, struct Twin* q)";
     let never = &["CallNotRendered"];
     states(fixture, "by_twin_call", header, &[twin], never);
     let text = decompiled(fixture, "by_twin_call");

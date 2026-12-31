@@ -25,9 +25,14 @@ const ORDER: &[u8] = include_bytes!("../../../../tests/fixtures/typedef_order_cl
 /// `tests/data/dwarf_scopes.cc`; see its header.
 const SCOPES: &[u8] = include_bytes!("../../tests/data/dwarf_scopes.elf");
 
+/// `tests/data/dwarf_go.s`, its sections plain, `.zdebug_` and `SHF_COMPRESSED`; see its header.
+const GO: &[u8] = include_bytes!("../../tests/data/dwarf_go.elf");
+const GO_GNU: &[u8] = include_bytes!("../../tests/data/dwarf_go_gnu.elf");
+const GO_ZLIB: &[u8] = include_bytes!("../../tests/data/dwarf_go_zlib.elf");
+
 fn declarations(bytes: &[u8]) -> Declarations {
     let file = object::File::parse(bytes).expect("the fixture parses");
-    read(&DebugSections::read(&file, None, None))
+    read(&DebugSections::read(&file, None, None)).0
 }
 
 /// Where the symbol table puts a function, which is where its body begins.
@@ -417,6 +422,25 @@ fn declarations_inside_a_namespace_a_struct_and_a_class_are_read() {
     }
 }
 
+/// A Go unit declares no function, in any of the three spellings of its sections; the C unit beside
+/// it does, and the reason is stated once.
+#[test]
+fn a_go_unit_declares_no_function() {
+    for bytes in [GO, GO_GNU, GO_ZLIB] {
+        let file = object::File::parse(bytes).expect("the fixture parses");
+        let (found, refused) = read(&DebugSections::read(&file, None, None));
+        let names: Vec<_> = (found.functions())
+            .map(|(_, function)| function.name.as_str())
+            .collect();
+        assert_eq!(names, ["in_c"]);
+        let (section, why) = refused.expect("a reason");
+        assert_eq!(section, ".debug_info");
+        assert!(why.starts_with("Go units declare no function"), "{why}");
+    }
+    let c = object::File::parse(GRAPH).expect("the fixture parses");
+    assert_eq!(read(&DebugSections::read(&c, None, None)).1, None);
+}
+
 /// Two units each define a `static helper`. Keyed by name, the second
 /// replaced the first, and its frame was applied to the other body.
 #[test]
@@ -553,7 +577,7 @@ fn an_unreadable_section_is_named_and_nothing_is_declared() {
     let refused = |bytes: &[u8]| {
         let file = object::File::parse(bytes).expect("the fixture parses");
         let sections = DebugSections::read(&file, None, None);
-        assert_eq!(read(&sections), Declarations::default());
+        assert_eq!(read(&sections).0, Declarations::default());
         sections.into_refused()
     };
     for bytes in COMPRESSED {
@@ -594,7 +618,7 @@ fn a_file_a_dwz_file_completes_declares_nothing() {
     bytes[at..at + link.len()].copy_from_slice(link);
     let file = object::File::parse(&*bytes).expect("still parses");
     let sections = DebugSections::read(&file, None, None);
-    assert_eq!(read(&sections), Declarations::default());
+    assert_eq!(read(&sections).0, Declarations::default());
     let refused = sections.into_refused();
     assert_eq!(refused.len(), 1);
     assert_eq!(refused[0].0, ".gnu_debugaltlink");

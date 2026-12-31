@@ -61,7 +61,8 @@ C keeps tags and typedef names in two name spaces (C17 6.2.3). `typedef struct {
   marked `r2sleigh_unproven_u8*` in a header, a member and a result, and a call whose prototype needs the name is
   refused. A parameter or a local that hides it from a type in its scope is renamed (`ctx* ctx_`).
 - **Enums.** An enum still prints as its integer, so its name reaches no output.
-- **C++.** A class has a tag. A derived class is refused, since the model has no base class: its pointer is `void*`.
+- **C++.** A class has a tag. A derived class is refused, since the model has no base class: its
+  pointer prints `r2sleigh_unproven_u8*`.
   Its tag alone would not do: `Boxed<int>` is no C identifier, and a tag does not say its namespace.
 
 ## A type held incompletely
@@ -73,6 +74,7 @@ would be a false claim, so the node names what it lacks (`r2source::SourceTypeLo
 |---|---|---|
 | `Volatile` | the pointer or array that reaches the object, or the member, local or global itself | `volatile int *status` |
 | `Atomic` | the same places; an object that is also `volatile` names that alone, since a node names one loss | `_Atomic int *hits` |
+| `Pointee` | a pointer whose target has no place in the graph, or is a record whose name is no C identifier (Go's `runtime.hiter`, a C++ template) and that no typedef names | `*runtime.hiter it`; `init` of `__libc_start_main` |
 | `FloatFormat` | a float that is neither 32 nor 64 bits wide: x87 and binary128 are both 128 bits | `long double wide` |
 
 - `r2types::source_type_like` prints a type whose spelling reaches a loss by its width: `r2sleigh_unproven_u8*`,

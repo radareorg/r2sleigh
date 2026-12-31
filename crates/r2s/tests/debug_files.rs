@@ -280,6 +280,32 @@ fn a_program_that_kept_one_symbol_gets_the_others() {
     answers_as_its_twin(&placed("kept_main", &files).join("q"), &[]);
 }
 
+/// The right build ID over a `.debug_info` cut to one byte, stored plainly.
+#[test]
+fn a_debug_file_with_cut_entries_is_refused_and_the_right_file_is_found() {
+    let directory = placed("cut", &[("q", PROGRAM), ("r/q.debug", LINKED)]);
+    let mut bytes = std::fs::read(fixture(LINKED)).expect("read");
+    let word = |bytes: &[u8], at: usize, size: usize| {
+        let held = bytes[at..at + size].iter().rev();
+        held.fold(0, |value, byte| value << 8 | usize::from(*byte))
+    };
+    let (table, names) = (word(&bytes, 0x28, 8), word(&bytes, 0x3e, 2));
+    let strings = word(&bytes, table + names * 64 + 0x18, 8);
+    let header = (0..word(&bytes, 0x3c, 2))
+        .map(|index| table + index * 64)
+        .find(|header| bytes[strings + word(&bytes, *header, 4)..].starts_with(b".debug_info\0"));
+    let size = header.expect("the section") + 0x20;
+    bytes[size..size + 8].copy_from_slice(&1_u64.to_le_bytes());
+    std::fs::write(directory.join("q.debug"), bytes).expect("written");
+    let (said, named) = outcome(&directory.join("q"), &roots(&directory.join("r")));
+    assert!(
+        said.contains("q.debug: it does not read: .debug_info: "),
+        "{said}"
+    );
+    assert!(said.contains("r/q.debug (build-id)"), "{said}");
+    assert_eq!(named, 1);
+}
+
 /// `strip -g` leaves every symbol. The program's own copy adds none, and the DWARF is found.
 #[test]
 fn a_copy_with_the_same_symbols_does_not_end_the_search() {

@@ -181,11 +181,32 @@ impl<'a> Interned<'a> {
         }
         let contested = &self.contested;
         (self.parts.aliases).retain(|alias| !contested.contains(alias.name()));
+        self.lose_nameless_pointees();
         SourceTypeGraph::from_parts(self.parts)
             .inspect_err(|error| {
                 r2il::refusal_evidence!("declared-types", "the interned graph refused: {error:?}");
             })
             .ok()
+    }
+
+    /// A record no C name defines and no typedef names is `void` to a pointer, which lacks its
+    /// pointee. Read once contested names are gone. O(nodes + aliases).
+    fn lose_nameless_pointees(&mut self) {
+        let aliases = self.parts.aliases.iter();
+        let named: BTreeSet<u32> = aliases.map(SourceTypeAlias::type_id).collect();
+        for id in 0..self.parts.types.len() {
+            let node = &self.parts.types[id];
+            let SourceTypeKind::Pointer { target_type_id, .. } = node.kind() else {
+                continue;
+            };
+            let target = self.parts.types[target_type_id as usize].kind();
+            if target == SourceTypeKind::Void
+                && self.records.contains(&target_type_id)
+                && !named.contains(&target_type_id)
+            {
+                self.lose(node.id(), node.loss().or(Some(SourceTypeLoss::Pointee)));
+            }
+        }
     }
 
     /// The class a value of `ty` travels in (`ParamClass::of`), read off its structure by `TypeId`:
@@ -388,8 +409,8 @@ impl<'a> Interned<'a> {
     }
 
     /// A pointer, placed before its target so a record reaching itself
-    /// through one closes on it. What it points at that has no place is
-    /// `void`: the pointer is still a pointer.
+    /// through one closes on it. What it points at that has no place or no
+    /// name is `void`, and the pointer says it lacks its pointee.
     fn pointer(&mut self, id: TypeId, target: TypeId) -> u32 {
         let bits = u64::from(self.model.pointer_bits);
         let const_target = self.graph.peel(target).1.contains(Qualifiers::CONST);
@@ -400,16 +421,16 @@ impl<'a> Interned<'a> {
         };
         let pointer = self.push(placeholder, bits, bits);
         self.nodes.insert(id, Some(pointer));
-        let target = match self.node(target) {
-            Some(target) => target,
-            None => self.leaf(SourceTypeKind::Void, 0, 0),
+        let (reached, unread) = match self.node(target) {
+            Some(reached) => (reached, false),
+            None => (self.leaf(SourceTypeKind::Void, 0, 0), true),
         };
         let kind = SourceTypeKind::Pointer {
-            target_type_id: target,
+            target_type_id: reached,
             const_target,
         };
         self.set(pointer, kind, bits, bits);
-        self.lose(pointer, loss);
+        self.lose(pointer, loss.or(unread.then_some(SourceTypeLoss::Pointee)));
         pointer
     }
 
@@ -749,7 +770,73 @@ mod tests {
             placed.types()[target_type_id as usize].kind(),
             SourceTypeKind::Void
         );
+        let loss = placed.types()[pointer.type_id() as usize].loss();
+        assert_eq!(loss, Some(SourceTypeLoss::Pointee));
         assert_eq!(int.carrier().kind(), SourceCarrierKind::LowBits);
+    }
+
+    /// Go's `runtime.hiter` is no C name. `void`, a tag, a typedef's name, and a record reaching
+    /// itself are all stated whole.
+    #[test]
+    fn a_pointer_lacks_only_a_pointee_with_no_name() {
+        let mut graph = TypeGraph::new();
+        let record = |name: Option<&str>, members| {
+            Type::Record(Record {
+                kind: RecordKind::Struct,
+                name: name.map(|name| AggregateName::Tag(name.to_owned())),
+                size_bytes: 8,
+                members,
+            })
+        };
+        let dotted = graph.add(record(Some("runtime.hiter"), vec![]));
+        let named = graph.add(record(Some("hiter"), vec![]));
+        let anonymous = graph.add(record(None, vec![]));
+        let mut over = |name: &str, target| {
+            graph.add(Type::Typedef {
+                name: name.to_owned(),
+                target,
+            })
+        };
+        let dotted_twice = over("runtime.hiter", dotted);
+        let aliased = over("iter_t", anonymous);
+        let refused = graph.add(Type::Refused(r2abi::Refusal("unread".into())));
+        let lacks = |graph: &TypeGraph, target| {
+            let mut graph = graph.clone();
+            let pointer = graph.add(Type::Pointer { target });
+            let mut interned = Interned::new(&graph, CDataModel::unstated(64));
+            let id = interned.node(pointer).expect("the pointer is placed");
+            interned.finish().expect("the graph states").types()[id as usize].loss()
+        };
+        for unread in [dotted, dotted_twice, anonymous, refused] {
+            assert_eq!(lacks(&graph, unread), Some(SourceTypeLoss::Pointee));
+        }
+        for held in [TypeId::VOID, named, aliased] {
+            assert_eq!(lacks(&graph, held), None);
+        }
+    }
+
+    /// `one::CT` and `two::CT` name two untagged records, so the name names neither (D487).
+    #[test]
+    fn a_contested_name_gives_a_pointee_no_name() {
+        let mut graph = TypeGraph::new();
+        let pointers = [4, 8].map(|size_bytes| {
+            let record = graph.add(Type::Record(Record {
+                kind: RecordKind::Struct,
+                name: None,
+                size_bytes,
+                members: vec![],
+            }));
+            let target = graph.add(Type::Typedef {
+                name: "CT".to_owned(),
+                target: record,
+            });
+            graph.add(Type::Pointer { target })
+        });
+        let mut interned = Interned::new(&graph, CDataModel::unstated(64));
+        let ids = pointers.map(|pointer| interned.node(pointer).expect("the pointer is placed"));
+        let placed = interned.finish().expect("the graph states");
+        let losses = ids.map(|id| placed.types()[id as usize].loss());
+        assert_eq!(losses, [Some(SourceTypeLoss::Pointee); 2]);
     }
 
     /// One declared node through the graph and the one converter.

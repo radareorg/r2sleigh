@@ -1216,7 +1216,7 @@ impl Image {
         // the image below.
         let sections_of_debug =
             debug::sections::DebugSections::read(&file, debug.as_ref(), decoded);
-        let declarations = debug::read(&sections_of_debug);
+        let (declarations, functions_refused) = debug::read(&sections_of_debug);
         let relocated = unwind::Relocated {
             placed: &placed,
             targets: &targets,
@@ -1229,7 +1229,8 @@ impl Image {
             &loader_writes,
         );
         let languages = language::read(&file, &symbols, &sections_of_debug);
-        let debug_refused = sections_of_debug.into_refused();
+        let mut debug_refused = sections_of_debug.into_refused();
+        debug_refused.extend(functions_refused);
 
         let mut entries = Vec::new();
         let mach_entry = macho_entry(&file, &data[..]);
@@ -1393,7 +1394,8 @@ impl Image {
         self.sections_refused.as_deref()
     }
 
-    /// The debug sections that did not read, each with why; no declaration comes from DWARF where one it uses did not.
+    /// The debug sections that did not read, each with why, and `.debug_info` where Go units declare
+    /// no function; no declaration comes from DWARF where a section it uses did not read.
     pub fn debug_refused(&self) -> &[(&'static str, String)] {
         &self.debug_refused
     }

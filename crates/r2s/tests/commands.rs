@@ -820,7 +820,7 @@ fn a_body_writing_both_result_registers_returns_what_its_callers_read() {
 }
 
 /// LSB 5.0 Core types `__libc_start_main`'s `main` (D227); `init`, `fini` and `rtld_fini` state no
-/// type, so each is `void*`, never an invented `void(*)()` or `unknown` (S30).
+/// type, so each is a marked byte pointer (D890), never an invented `void(*)()` or `unknown` (S30).
 #[test]
 fn an_import_stub_spells_a_function_its_declaration_gives_no_parameters() {
     let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -828,7 +828,7 @@ fn an_import_stub_spells_a_function_its_declaration_gives_no_parameters() {
     let run = on(binary, "pdd @ 0x01010640");
     assert!(
         run.out.contains(
-            "extern int32_t __libc_start_main(int32_t(*)(int32_t, char**, char**), int32_t, char**, void*, void*, void*, void*);"
+            "extern int32_t __libc_start_main(int32_t(*)(int32_t, char**, char**), int32_t, char**, r2sleigh_unproven_u8*, r2sleigh_unproven_u8*, r2sleigh_unproven_u8*, void*);"
         ),
         "{}",
         run.out

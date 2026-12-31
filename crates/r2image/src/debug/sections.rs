@@ -134,8 +134,18 @@ impl<'a> DebugSections<'a> {
         (self.refused.iter()).find(|(section, _)| *section != ALTERNATE)
     }
 
-    pub(crate) fn states_dwarf(&self) -> bool {
-        (self.dwarf.iter()).any(|(name, bytes)| *name == ".debug_info" && !bytes.is_empty())
+    /// Whether it holds DWARF, or why that does not read: every unit header is walked and the first
+    /// unit's root entry read. O(units), and one abbreviation table.
+    pub(crate) fn states_dwarf(&self) -> Result<bool, String> {
+        let dwarf = self.dwarf();
+        let mut units = dwarf.units();
+        let read = |error: gimli::Error| format!(".debug_info: {error}");
+        let Some(first) = units.next().map_err(read)? else {
+            return Ok(false);
+        };
+        dwarf.unit(first).map_err(read)?;
+        while units.next().map_err(read)?.is_some() {}
+        Ok(true)
     }
 
     pub(crate) fn into_decoded(self) -> Vec<Decoded> {

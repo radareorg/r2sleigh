@@ -11,15 +11,22 @@ use crate::debug::sections::DebugSections;
 
 type Slice<'a> = gimli::EndianSlice<'a, gimli::RunTimeEndian>;
 
+/// Mach-O and 32-bit PE (cdecl) decorate every name they define with one leading underscore.
+fn decorates(format: object::BinaryFormat, is_64: bool) -> bool {
+    match format {
+        object::BinaryFormat::MachO => true,
+        object::BinaryFormat::Pe => !is_64,
+        _ => false,
+    }
+}
+
 /// Every language the container states, by range, and the program's.
 pub(crate) fn read(
     file: &object::File<'_>,
     symbols: &[Symbol],
     debug: &DebugSections<'_>,
 ) -> Languages {
-    // Mach-O and 32-bit PE (cdecl) decorate every name they define with one leading underscore.
-    let decorated = file.format() == object::BinaryFormat::MachO
-        || file.format() == object::BinaryFormat::Pe && !file.is_64();
+    let decorated = decorates(file.format(), file.is_64());
     let units = compile_units(debug);
     let buildinfo = go_buildinfo(file);
     let go_version =
@@ -563,7 +570,7 @@ fn compile_units(sections: &DebugSections<'_>) -> Vec<(Range<u64>, SourceLanguag
 }
 
 /// What a compile unit's `DW_AT_language` says, where it is a language with a profile.
-fn unit_language(unit: &gimli::Unit<Slice<'_>>) -> Option<SourceLanguage> {
+pub(crate) fn unit_language(unit: &gimli::Unit<Slice<'_>>) -> Option<SourceLanguage> {
     let mut entries = unit.entries();
     let root = entries.next_dfs().ok()??;
     let gimli::AttributeValue::Language(language) = root.attr_value(gimli::DW_AT_language)? else {
@@ -643,6 +650,23 @@ fn disjoint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mach_o_and_32_bit_pe_decorate_names() {
+        use object::BinaryFormat::{Elf, MachO, Pe};
+        let decorating = [(MachO, true), (MachO, false), (Pe, false)];
+        assert!(
+            decorating
+                .iter()
+                .all(|(format, is_64)| decorates(*format, *is_64))
+        );
+        let plain = [(Pe, true), (Elf, true), (Elf, false)];
+        assert!(
+            !plain
+                .iter()
+                .any(|(format, is_64)| decorates(*format, *is_64))
+        );
+    }
 
     #[test]
     fn a_symbol_s_mangling_states_its_language() {

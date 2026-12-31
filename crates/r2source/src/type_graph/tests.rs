@@ -411,17 +411,28 @@ fn a_bit_field_is_some_bits_of_an_integer() {
 /// (D890).
 #[test]
 fn a_loss_stays_with_its_node_and_has_a_name() {
-    use SourceTypeLoss::{Atomic, FloatFormat, Volatile};
-    let losses = [None, Some(Volatile), Some(Atomic), Some(FloatFormat)];
+    use SourceTypeLoss::{Atomic, FloatFormat, Pointee, Volatile};
+    let losses = [
+        None,
+        Some(Volatile),
+        Some(Atomic),
+        Some(FloatFormat),
+        Some(Pointee),
+    ];
     let float = |id| ty(id, SourceTypeKind::Float, 128, 128);
     let types = (0..).zip(losses).map(|(id, loss)| float(id).without(loss));
-    let graph = SourceTypeGraph::new(types.collect::<Vec<_>>(), []).expect("four floats");
-    let closure = graph.closure([1, 2, 3]);
+    let graph = SourceTypeGraph::new(types.collect::<Vec<_>>(), []).expect("five floats");
+    let closure = graph.closure([1, 2, 3, 4]);
     let kept = closure.graph().types().iter();
     let names = kept.map(|node| node.loss().map(SourceTypeLoss::name));
     assert_eq!(
         names.collect::<Vec<_>>(),
-        [Some("volatile"), Some("atomic"), Some("float-format")]
+        [
+            Some("volatile"),
+            Some("atomic"),
+            Some("float-format"),
+            Some("pointee")
+        ]
     );
     assert_eq!(graph.types()[0].loss(), None);
 }

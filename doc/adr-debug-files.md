@@ -57,6 +57,10 @@ file whatever else is equal:
 - Another machine, class or byte order is refused first. So is a file that is
   not regular, or is larger than 1 GiB: a sparse file states any size for free.
 - A file prelinked or moved to other addresses is refused; nothing is slid.
+- `.debug_info` counts as DWARF when every unit header and the first unit's root
+  entry read: O(units) and one abbreviation table. Otherwise it is damaged.
+  Bytes after the last unit are a header that does not read. Damage below that
+  root entry, or inside a later unit, is not looked for.
 - A proved file with a damaged section is refused too, and so is one that adds
   nothing: no DWARF, and no symbol the program lacks (a copy of the program).
 - The first proved file with DWARF is used and ends the search. One that adds
@@ -120,6 +124,11 @@ old `.zdebug_` form.
   zlib stream ends, so r2image decodes both forms itself, with `flate2` and
   `ruzstd`. A stream must end at its stated size, with its
   checksum where it has one; zstd may be many frames, as mold writes it.
+- A Go unit declares no function: no parameter, result or local. Go lists
+  results among the parameters, for some functions in one of two entries only,
+  and gives a parameter in several registers no location, so a header would be
+  wrong or short. `i` states it once. The unit does declare its objects: a
+  global has one address and one type.
 - `.debug_line` is decoded though no fact comes from it: gimli reads no unit
   whose line program header is missing.
 - One section that does not read leaves the DWARF unread: a missing
