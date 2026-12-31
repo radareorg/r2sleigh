@@ -1755,6 +1755,47 @@ class SplitFunctionTest(unittest.TestCase):
         self.assertEqual(truth.ungradable[truths.NO_EXTENT], ["main", "must_alloc"])
 
 
+class FrameBytesTest(unittest.TestCase):
+    """The row of the byte array r2s spells the frame through states no local's type (ruling 2026-12-31, D923)."""
+
+    BYTES = "r2sleigh_unproven_u8 [24]"
+
+    def slots(self, *rows: tuple[str, str, str], ctype: str = "int32_t", count: int = 1) -> tuple[str, str]:
+        variables = [{"kind": "local", "name": name, "type": spelled, "origin": origin, "location": "stack:-0x18"}
+                     for name, spelled, origin in rows]
+        record = {"signature": "int32_t f(void)", "definition": "f", "variables": variables, "code": "int32_t f(void)\n{\n    return 0;\n}\n"}
+        answer = graded.read_answer(mock.Mock(record=record, code=record["code"]))
+        self.assertIsInstance(answer, graded.Said)
+        fn = function(params=[], param_offsets=[], locals=[truths.Local("n", c_types.parse_type(ctype), None, -24)] * count)
+        found = {f.cls: f.verdict for f in graded.facts(fn, answer, NoStructs(), [], [], True, {})}
+        return found["locals.slot_type"], found["locals.count"]
+
+    def test_the_frames_bytes_are_no_locals_type(self) -> None:
+        for spelled in (self.BYTES, "r2sleigh_unproven_u8[24]"):
+            for ctype in ("int32_t", "uint8_t", "char*"):
+                with self.subTest(spelled=spelled, ctype=ctype):
+                    self.assertEqual(self.slots(("frame", spelled, "frame-region"), ctype=ctype)[0], "missing")
+
+    def test_a_type_stated_for_a_variable_is_graded_as_ever(self) -> None:
+        for spelled, origin, verdict in (
+                ("uint64_t", "frame-region", "silently_wrong"), ("uint8_t [24]", "frame-region", "silently_wrong"),
+                ("r2sleigh_unproven_u8", "frame-region", "marked"), ("r2sleigh_unproven_u32 [6]", "frame-region", "silently_wrong"),
+                (self.BYTES, "declared", "silently_wrong"), (self.BYTES, None, "silently_wrong"),
+                ("int32_t", "declared", "correct"), ("int32_t", "frame-region", "correct")):
+            with self.subTest(spelled=spelled, origin=origin):
+                self.assertEqual(self.slots(("n", spelled, origin))[0], verdict)
+
+    def test_the_frames_bytes_hide_no_variable_of_the_same_slot(self) -> None:
+        frame = ("frame", self.BYTES, "frame-region")
+        for spelled, verdict in (("int32_t", "correct"), ("uint64_t", "silently_wrong")):
+            for rows in ((frame, ("n", spelled, "declared")), (("n", spelled, "declared"), frame)):
+                self.assertEqual(self.slots(*rows)[0], verdict)
+
+    def test_the_row_still_counts_as_a_declaration(self) -> None:
+        self.assertEqual(self.slots(("frame", self.BYTES, "frame-region"))[1], "correct")
+        self.assertEqual(self.slots(("frame", self.BYTES, "frame-region"), count=2)[1], "silently_wrong")
+
+
 class FunctionPointerResultTest(unittest.TestCase):
     """A header C's own way (``T (*f(..))(..)``) is graded as any other: a right result passes, a wrong one does not."""
 

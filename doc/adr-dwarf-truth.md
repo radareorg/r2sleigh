@@ -376,7 +376,7 @@ before.
 Measured 2026-12-31 on the saved answers of r2s 7298b9b2f, 192 stripped cells, 1,424,073 facts: 196,748 of 1,112,366
 missing members become `never_accessed`, and nothing else moves. 24 of them read by hand beside the disassembly are right.
 Of the 171,219 parameter members it proves, r2s's C states a member at none. The proof adds 63 s of CPU over the
-192 cells, at most 20 s in one CI shard of 15 minutes.
+192 cells, 20 to 30 s in the dearest CI shard, aarch64 O0, of 15 minutes.
 
 ### The form of a member
 
@@ -572,6 +572,13 @@ does not show there is silently wrong.
 Measured 2026-12-27 on all 192 cells, the same r2s answers under both graders: 15,885 wrong counts move from silent to
 marked, 1,713 stay correct, and the 75 still silent are the functions r2s declares no local in. The field, the proof line
 and the origins agree in all 33,473 rendered functions. No `locals.slot_type` fact moves.
+
+**The frame's bytes.** r2s spells a frame it cannot divide as one array, `r2sleigh_unproven_u8 frame[N]`, whose origin is
+`frame-region` and whose location is the frame's first byte. The row says where the bytes are, not what a variable is, so
+it states no type for the local that lies lowest (ruling 2026-12-31, ROADMAP D923): the slot's `locals.slot_type` is
+missing unless another row states it. Origin and spelling must both hold. Any other type, or this one on a row of another
+origin, is a statement about the variable and is graded as before, wrong ones silently wrong. The row still counts as a
+declaration in `locals.count`.
 
 ### A cycle written with goto
 

@@ -1073,6 +1073,13 @@ MUTANTS += [
     m("places-of-an-aggregate", R, 'p.kind != c_types.PTR and p.width not in (1, 2, 4, 8)', 'False', (DWARF_TRUTH,)),
     m("places-past-eight-floats", R, 'for p in params) > 8:', 'for p in params) > 80:', (DWARF_TRUTH,)),
     m("places-aggregate-result", R, 'ret is None or ret.kind == c_types.NAMED) or', 'ret is None) or', (DWARF_TRUTH,)),
+
+    # The frame's byte array states no local's type (ruling 2026-12-31): its origin and its spelling, both.
+    m("frame-bytes-of-any-origin", F, 'variable.get("origin") == "frame-region" and _FRAME', '_FRAME', (DWARF_TRUTH,)),
+    m("frame-bytes-of-any-type", F, 'variable.get("origin") == "frame-region" and _FRAME_BYTES.fullmatch(variable["type"]) is not None', 'variable.get("origin") == "frame-region"', (DWARF_TRUTH,)),
+    m("frame-bytes-of-any-width", F, 'r"r2sleigh_unproven_u8 ?', 'r"r2sleigh_unproven_u\\d+ ?', (DWARF_TRUTH,)),
+    m("frame-bytes-read-as-a-type", F, 'None if frame_bytes(v) else v["type"]', 'v["type"]', (DWARF_TRUTH,)),
+    m("frame-bytes-uncounted", F, 'if v.get("kind") == "local"],', 'if v.get("kind") == "local" and not frame_bytes(v)],', (DWARF_TRUTH,)),
 ]
 
 

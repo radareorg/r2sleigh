@@ -121,7 +121,8 @@ def doubts_of(record: dict) -> Doubts:
 class Said:
     proto: c_types.Prototype
     doubts: Doubts
-    locals: list[tuple[str, str, str]]
+    # Name, type and location; None as the type of the frame's byte array, which is no local's.
+    locals: list[tuple[str, str | None, str]]
     # Each address the body forms, and whether every statement forming it is a residual's.
     globals: dict[int, bool]
     code: str
@@ -140,6 +141,12 @@ class Said:
     @property
     def members(self) -> dict[str, list]:
         return self.records.members
+
+
+def frame_bytes(variable: dict) -> bool:
+    """Whether a declaration is the byte array r2s spells the whole frame through: it lies where the lowest local does
+    and states no local's type (doc/adr-dwarf-truth.md, "A local's origin")."""
+    return variable.get("origin") == "frame-region" and _FRAME_BYTES.fullmatch(variable["type"]) is not None
 
 
 def read_answer(answer: r2s_batch.Answer) -> Said | str:
@@ -165,7 +172,8 @@ def read_answer(answer: r2s_batch.Answer) -> Said | str:
             referenced[int(found.group(1), 16)] = False
     return Said(
         proto=proto, doubts=doubts_of(record),
-        locals=[(v["name"], v["type"], v["location"]) for v in variables if v.get("kind") == "local"],
+        locals=[(v["name"], None if frame_bytes(v) else v["type"], v["location"])
+                for v in variables if v.get("kind") == "local"],
         globals=referenced, code=code, body=body, shape=source.shape_of(code, record["definition"]),
         records=records(code),
     )
@@ -196,6 +204,9 @@ def said_of(answer: r2s_batch.Answer | None, listed: bool) -> tuple[str, Said | 
     if isinstance(read, str):
         return "unreadable", None, read
     return "rendered", read, None
+
+
+_FRAME_BYTES = re.compile(r"r2sleigh_unproven_u8 ?\[\d+\]")
 
 
 def slot_of(name: str, location: str) -> int | None:
@@ -691,7 +702,7 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
     by_slot: dict[int, list[str]] = {}
     for local_name, spelled, location in (said.locals if said else []):
         slot = slot_of(local_name, location)
-        if slot is not None:
+        if slot is not None and spelled is not None:
             by_slot.setdefault(slot, []).append(spelled)
     for local in fn.locals:
         if local.slot is None or not scalar(local.ctype):
