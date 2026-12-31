@@ -367,10 +367,6 @@ class FormsTest(BothTest):
                 self.assertIsNone(behind(True, f"{text}; mov 0x8(%rax),%eax; ret"))
         self.assertIsNone(behind(True, "mov %rsi,%rcx; rep stos %al,%es:(%rdi); xor %eax,%eax; ret", ("parameter", 1)))
 
-    def test_a_call_target_of_two_bytes_is_not_stated(self) -> None:
-        with self.assertRaises(decode.Unread):
-            decode.X86.effects("call", "*%dx")
-
     def test_a_register_added_to_itself_and_exchanged_holds_the_sum(self) -> None:
         self.assertIsNone(self.after("mov $0x2,%eax", "xadd %rax,%rax").numbers.get("rax"))
 
@@ -410,17 +406,34 @@ class FormsTest(BothTest):
         return machine
 
     def test_what_the_machine_refuses_or_unicorn_cannot_run_is_not_stated(self) -> None:
-        for x86, texts in ((True, ("syscall", "vmovdqa %xmm0,%xmm1", "vpaddd %ymm0,%ymm1,%ymm2", "vzeroupper", "sha256rnds2 %xmm0,%xmm1,%xmm2",
-                                   "gf2p8mulb %xmm0,%xmm1", "cmpps $0x10,%xmm0,%xmm1", "imul %rax,%rcx,%rdx", "bextr $0x5,%rax,%rcx",
-                                   "lock add (%rcx),%eax", "lock mov %eax,(%rcx)", "rep add %eax,(%rcx)", "rdtsc", "call *%dx",
-                                   "rep lods %ds:(%rsi),%al")),
-                           (False, ("mov x9, x0; mov x0, #0x1; svc #0x0; ldr w1, [x9, #8]", "ldp x1, x1, [x2]", "mrs x1, cntvct_el0",
-                                    "b.al 40", "usdot v0.4s, v1.16b, v2.16b", "fcvtzs d0, s1", "scvtf d0, s1",
-                                    "fcvtn v0.8b, v1.4h, v2.4h", "ldtp x3, x4, [x1]", "stlp x3, x4, [x1]", "stlur d0, [x1]",
-                                    "stlr w3, [x1, #-4]!", "ldr x1, [x1], #8", "stxr w3, w3, [x1]", "stxr w3, x4, [x3]"))):
+        for rules, texts in (
+                (decode.X86, ("syscall", "vmovdqa %xmm0,%xmm1", "vpaddd %ymm0,%ymm1,%ymm2", "vzeroupper", "sha256rnds2 %xmm0,%xmm1,%xmm2",
+                              "gf2p8mulb %xmm0,%xmm1", "cmpps $0x10,%xmm0,%xmm1", "imul %rax,%rcx,%rdx", "bextr $0x5,%rax,%rcx",
+                              "lock add (%rcx),%eax", "lock mov %eax,(%rcx)", "rep add %eax,(%rcx)", "rdtsc", "call *%dx",
+                              "rep lods %ds:(%rsi),%al")),
+                (decode.AARCH64, ("svc #0x0", "ldp x1, x1, [x2]", "mrs x1, cntvct_el0", "b.al 40", "usdot v0.4s, v1.16b, v2.16b",
+                                  "fcvtzs d0, s1", "scvtf d0, s1", "fcvtn v0.8b, v1.4h, v2.4h", "ldtp x3, x4, [x1]", "stlp x3, x4, [x1]",
+                                  "stlur d0, [x1]", "stlr w3, [x1, #-4]!", "ldr x1, [x1], #8", "stxr w3, w3, [x1]", "stxr w3, x4, [x3]"))):
             for text in texts:
-                with self.subTest(text, x86=x86):
-                    self.assertIsNone(behind(x86, f"{text}; ret"))
+                with self.subTest(text), self.assertRaises(decode.Unread):
+                    mnemonic, operands = (*text.split(None, 1), "")[:2]
+                    rules.flow(mnemonic, operands)
+                    rules.effects(mnemonic, operands)
+
+    def test_a_system_call_ends_the_proof(self) -> None:
+        self.assertIsNone(behind(False, "mov x9, x0; mov x0, #0x1; svc #0x0; mov w0, #0x0; ret"))
+        self.assertIsNone(behind(True, "mov %rdi,%r9; xor %edi,%edi; syscall; xor %eax,%eax; ret"))
+
+    def test_a_signature_changes_the_link_register(self) -> None:
+        for text in ("paciasp", "autiasp", "pacibsp", "autibsp"):
+            with self.subTest(text):
+                self.assertEqual(self.after("mov x30, x0", text, x86=False).regs["x30"], frozenset({(POINTER, None)}))
+
+    def test_an_addition_that_sets_the_flags_uses_an_address_the_code_forms(self) -> None:
+        for text in ("adds x2, x1, #0x8", "subs x2, x1, x3"):
+            with self.subTest(text):
+                self.assertTrue(self.after("adr x1, 100", text, x86=False).found.used)
+        self.assertFalse(self.after("adr x1, 100", "add x2, x1, #0x8", x86=False).found.used)
 
 
 class ClosedListTest(BothTest):
