@@ -60,7 +60,7 @@
   "GRADER (ruling 2026-12-31, D921): the gate reads member lines that declare a pointer to a function or an array, several dimensions, a union or a bit-field, and names a line it cannot read. No recorded fact can move: a stripped answer prints no such line. The two harnesses grade the saved answers of r2s 7298b9b2f over the 192 stripped cells alike, 1,424,073 facts, 0 moved. In the debug cells, which the baseline does not hold, 18,209 members move from missing to correct.",
   "GRADER (ruling 2026-12-31, D922): a missing struct member that the function's machine code provably never loads or stores is counted never_accessed, a count no gate reads. Over the 192 stripped cells the saved answers of r2s 7298b9b2f grade the same but for 194,119 missing members that take it: graded, correct, marked, silently_wrong and silent_facts are equal cell by cell. The recorded cells keep their missing count, which now reads as missing plus never_accessed. Only the fingerprint is recorded",
   "GRADER (ruling 2026-12-31, D923): the row of the byte array r2s spells the frame through (origin frame-region, type r2sleigh_unproven_u8[N]) states no type for the local that lies lowest. Over the 192 stripped cells the saved answers of r2s 7298b9b2f move 221 locals.slot_type facts out of silently wrong, 218 to missing and 3 to marked, and nothing else. 221 of them were recorded silent: each left its cell's silent list, so it blocks again if it returns, and its count moved with it",
-  "GRADER (ruling 2026-12-31, D924): on aarch64 no fact is expected of a global whose address the function's code only adds to. 1278 globals.referenced facts of 44 cells are no longer truth-owned: their graded counts fall, and the missing counts by 1236, as the saved answers of r2s 7298b9b2f grade. The graded counts are the truth's and exact; the recorded cells are another engine's, so a missing count is exact only where that engine names the same anchors, and no gate reads it. The other 42 are anchors r2s names: they stay correct, as claims. No correct, marked or silently_wrong count and no silent fact moves"
+  "GRADER (ruling 2026-12-31, D924): on aarch64 no fact is expected of a global whose address the function's code only adds to. 1327 globals.referenced facts of 44 cells are no longer truth-owned: their graded counts fall, and the missing counts by 1290, as the saved answers of r2s 7298b9b2f grade. The graded counts are the truth's and exact; the recorded cells are another engine's, so a missing count is exact only where that engine names the same anchors, and no gate reads it. The other 37 are anchors r2s names: they stay correct, as claims. No correct, marked or silently_wrong count and no silent fact moves"
  ],
  "cells": {
   "aarch64/O0/bzip2": {
@@ -32500,7 +32500,7 @@
      "correct": 3,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 3
+     "missing": 4
     },
     "control.loops": {
      "correct": 0,
@@ -32528,7 +32528,7 @@
     "locals.count": 0,
     "locals.slot_type": 40,
     "struct.member": 1741,
-    "globals.referenced": 6,
+    "globals.referenced": 7,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -33192,7 +33192,7 @@
      "correct": 27,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 11
+     "missing": 12
     },
     "control.loops": {
      "correct": 0,
@@ -33220,7 +33220,7 @@
     "locals.count": 0,
     "locals.slot_type": 43,
     "struct.member": 21711,
-    "globals.referenced": 33,
+    "globals.referenced": 34,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -35453,7 +35453,7 @@
      "correct": 16,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 8
+     "missing": 5
     },
     "control.loops": {
      "correct": 0,
@@ -35481,7 +35481,7 @@
     "locals.count": 0,
     "locals.slot_type": 35,
     "struct.member": 7564,
-    "globals.referenced": 24,
+    "globals.referenced": 21,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -36288,7 +36288,7 @@
      "correct": 145,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 85
+     "missing": 61
     },
     "control.loops": {
      "correct": 0,
@@ -36316,7 +36316,7 @@
     "locals.count": 0,
     "locals.slot_type": 310,
     "struct.member": 48807,
-    "globals.referenced": 220,
+    "globals.referenced": 198,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -40797,7 +40797,7 @@
      "correct": 14,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 7
+     "missing": 6
     },
     "control.loops": {
      "correct": 0,
@@ -40825,7 +40825,7 @@
     "locals.count": 0,
     "locals.slot_type": 5,
     "struct.member": 740,
-    "globals.referenced": 21,
+    "globals.referenced": 20,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -42016,7 +42016,7 @@
     "locals.count": 0,
     "locals.slot_type": 33,
     "struct.member": 25663,
-    "globals.referenced": 16,
+    "globals.referenced": 17,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -46641,7 +46641,7 @@
      "correct": 44,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 16
+     "missing": 17
     },
     "control.loops": {
      "correct": 0,
@@ -46669,7 +46669,7 @@
     "locals.count": 0,
     "locals.slot_type": 29,
     "struct.member": 18204,
-    "globals.referenced": 59,
+    "globals.referenced": 60,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -48401,7 +48401,7 @@
      "correct": 14,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 1
+     "missing": 0
     },
     "control.loops": {
      "correct": 0,
@@ -48429,7 +48429,7 @@
     "locals.count": 0,
     "locals.slot_type": 8,
     "struct.member": 145,
-    "globals.referenced": 13,
+    "globals.referenced": 12,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -48840,7 +48840,7 @@
      "correct": 19,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 6
+     "missing": 3
     },
     "control.loops": {
      "correct": 0,
@@ -48868,7 +48868,7 @@
     "locals.count": 0,
     "locals.slot_type": 21,
     "struct.member": 6710,
-    "globals.referenced": 25,
+    "globals.referenced": 22,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -49599,7 +49599,7 @@
      "correct": 249,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 118
+     "missing": 92
     },
     "control.loops": {
      "correct": 0,
@@ -49627,7 +49627,7 @@
     "locals.count": 0,
     "locals.slot_type": 262,
     "struct.member": 39362,
-    "globals.referenced": 355,
+    "globals.referenced": 330,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -54637,7 +54637,7 @@
      "correct": 21,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 3
+     "missing": 4
     },
     "control.loops": {
      "correct": 0,
@@ -54665,7 +54665,7 @@
     "locals.count": 0,
     "locals.slot_type": 31,
     "struct.member": 22454,
-    "globals.referenced": 20,
+    "globals.referenced": 22,
     "control.loops": 0,
     "control.switches": 0,
     "control.cases": 0
@@ -111315,9 +111315,9 @@
   },
   "locals.slot_type": {
    "correct": 950,
-   "marked": 832,
-   "silently_wrong": 3153,
-   "missing": 40500
+   "marked": 835,
+   "silently_wrong": 2932,
+   "missing": 40718
   },
   "struct.member": {
    "correct": 1200,
@@ -111329,7 +111329,7 @@
    "correct": 8352,
    "marked": 0,
    "silently_wrong": 6,
-   "missing": 2178
+   "missing": 888
   },
   "control.loops": {
    "correct": 17497,

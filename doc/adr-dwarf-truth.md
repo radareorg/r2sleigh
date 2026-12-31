@@ -114,14 +114,16 @@ guessed from the name. An object is an anchor of a function where all of this ho
 
 An anchor r2s names all the same is a claim and is graded as before, so no correct count falls. Every other global stays
 expected. One limit: an index by a register that starts exactly at the object's end is read as one into the next object,
-and a loop running backwards would look the same. 76 anchors have such an index; in all 76 the x86-64 build of the
+and a loop running backwards would look the same. 80 anchors have such an index; in all 80 the x86-64 build of the
 function names the next object and not the anchor.
 
-Measured 2026-12-31 on the saved answers of r2s 7298b9b2f, 192 cells a side: 1,278 globals are anchors, all in aarch64 O2
-and O3. 1,236 missing facts leave the stripped cells and 1,235 the debug ones; the other 42 and 43 are anchors r2s names,
-which stay correct. No other fact moves. 24 read by hand are anchors. The x86-64 build of the same function references a
-global of the anchor's name in 21 of the 1,278. In 11 it is another static of that name, by its size; in the other 10 the
-aarch64 code, read by hand, only adds to the address.
+A use is whatever `decode.py` does not state as harmless: a comparison in any form (`subs xzr`, 32-bit, `ccmp`), a branch
+on the address (`cbz`), arithmetic on it other than adding a stated amount, and any instruction of no row.
+
+Measured 2026-12-31 on the saved answers of r2s 7298b9b2f, 192 cells a side: 1,327 globals are anchors, all in aarch64
+O2 and O3. 1,290 missing facts leave the stripped cells and 1,290 the debug ones; the others are anchors r2s names, which stay
+correct. No other fact moves. In 58 of them the first version of
+the proof saw no anchor; every use in those reaches another object.
 
 Measured 2026-12-26 on the 12 full-tier builds on the build host: of 3,266 graded functions, 30 had no extent (26 in
 x86-64/O2/sqlite, 4 in x86-64/O2/zlib) and 0 have none now. In x86-64/O2/sqlite the truth grows from 598 globals to
