@@ -1164,7 +1164,7 @@ mod units {
         .concat();
         let bytes = elf(&info, &abbreviations());
         let file = object::File::parse(&*bytes).expect("the assembled ELF parses");
-        let declarations = read(&DebugSections::read(&file, None, Vec::new()));
+        let declarations = read(&DebugSections::read(&file, None, None));
         let taken = |entry| {
             let prototype = declarations.function_at(entry).expect("declared");
             prototype.parameters[0].ty

@@ -53,20 +53,22 @@ pub(crate) struct DebugSections<'a> {
 
 impl<'a> DebugSections<'a> {
     /// `companion`'s sections where there is one, else the program's own. O(decompressed bytes).
-    /// `decoded` is what [`Self::into_decoded`] kept of an earlier read of the same files.
+    /// `decoded` is what [`Self::into_decoded`] kept of an earlier read, the proof's.
     pub(crate) fn read(
         program: &object::File<'a>,
         companion: Option<&object::File<'a>>,
-        decoded: Vec<Decoded>,
+        decoded: Option<Vec<Decoded>>,
     ) -> Self {
         let from = companion.unwrap_or(program);
+        // Nothing reads the other sections without the entries, and the proof has judged them.
+        let entries = decoded.is_none() || from.section_by_name(".debug_info").is_some();
         let mut budget = Budget {
-            decoded,
+            decoded: decoded.unwrap_or_default(),
             ..Budget::default()
         };
         let mut refused = Vec::new();
         let mut dwarf = Vec::new();
-        for name in DWARF {
+        for name in DWARF.into_iter().filter(|_| entries) {
             match budget.section(from, name) {
                 Ok(bytes) => dwarf.extend(bytes.map(|bytes| (name, bytes))),
                 Err(why) => refused.push((name, why)),

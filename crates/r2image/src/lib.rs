@@ -619,11 +619,25 @@ pub struct Opening {
 /// A debug file's bytes, and its sections that were decompressed to judge it.
 type DebugBytes = (held::Held, Vec<debug::sections::Decoded>);
 
-/// The debug file taken. One with symbols alone may give way to another, so until the image is
-/// built nothing of it is held but the open file and the size it was judged by.
-enum DebugFile {
-    Dwarf(DebugBytes),
-    Symbols(std::fs::File, u64),
+/// The debug file taken, and its stamp from before the proof. One with symbols alone may give way
+/// to another, so its bytes are not held until the image is built.
+struct DebugFile {
+    file: std::fs::File,
+    before: companion::Stamp,
+    dwarf: Option<DebugBytes>,
+}
+
+impl DebugFile {
+    /// Its bytes for the image, or the refusal where it changed since the proof began.
+    fn bytes(self) -> Result<DebugBytes, CompanionRefusal> {
+        companion::unchanged(&self.file, self.before)?;
+        match self.dwarf {
+            Some(bytes) => Ok(bytes),
+            None => held::Held::map(&self.file)
+                .map(|held| (held, Vec::new()))
+                .map_err(|error| CompanionRefusal::Unread(error.to_string())),
+        }
+    }
 }
 
 impl Opening {
@@ -660,51 +674,42 @@ impl Opening {
     ) -> Result<Companion, CompanionRefusal> {
         let unread = |error: String| CompanionRefusal::Unread(error);
         let program = object::File::parse(&*self.data).map_err(|e| unread(e.to_string()))?;
-        let size = companion::readable(file)?;
-        let held = held::Held::map(file).map_err(|error| unread(error.to_string()))?;
-        let debug = object::File::parse(&*held).map_err(|e| unread(e.to_string()))?;
-        let proof = companion::prove(&program, name, &debug, || companion::crc_of(file, size))?;
-        let (dwarf, decoded) = companion::added(&program, &debug)?;
-        companion::unchanged(file, size)?;
+        let (before, (held, proof, dwarf, decoded)) = companion::judged(file, |before| {
+            let held = held::Held::map(file).map_err(|error| unread(error.to_string()))?;
+            let debug = object::File::parse(&*held).map_err(|e| unread(e.to_string()))?;
+            let crc = || companion::crc_of(file, before.size);
+            let proof = companion::prove(&program, name, &debug, crc)?;
+            let (dwarf, decoded) = companion::added(&program, &debug)?;
+            drop(debug);
+            Ok((held, proof, dwarf, decoded))
+        })?;
         if self.debug.is_some() && !dwarf {
             return Err(CompanionRefusal::Another);
         }
-        drop(debug);
-        self.debug = Some(if dwarf {
-            DebugFile::Dwarf((held, decoded))
-        } else {
-            let kept = file.try_clone().map_err(|e| unread(e.to_string()))?;
-            DebugFile::Symbols(kept, size)
+        self.debug = Some(DebugFile {
+            file: file.try_clone().map_err(|e| unread(e.to_string()))?,
+            before,
+            dwarf: dwarf.then_some((held, decoded)),
         });
         Ok(Companion { proof, dwarf })
     }
 
-    /// The program read, with what the debug file taken states as its own.
-    pub fn image(self) -> Result<Image, ImageError> {
-        let debug = match self.debug {
-            None => None,
-            Some(DebugFile::Dwarf(debug)) => Some(debug),
-            Some(DebugFile::Symbols(file, size)) => Some((again(&file, size)?, Vec::new())),
+    /// The program read, with what the debug file taken states as its own; without it, and with
+    /// the refusal, where that file changed since.
+    pub fn image(self) -> Result<(Image, Option<CompanionRefusal>), ImageError> {
+        let (debug, refused) = match self.debug.map(DebugFile::bytes) {
+            None => (None, None),
+            Some(Ok(bytes)) => (Some(bytes), None),
+            Some(Err(why)) => (None, Some(why)),
         };
-        Image::held(self.data, debug)
+        Ok((Image::held(self.data, debug)?, refused))
     }
-}
-
-/// A debug file judged before, mapped again; an error where it no longer has its `size`.
-fn again(file: &std::fs::File, size: u64) -> Result<held::Held, ImageError> {
-    let changed = |why: CompanionRefusal| std::io::Error::other(why.to_string());
-    (companion::unchanged(file, size).map_err(changed))
-        .and_then(|()| held::Held::map(file))
-        .map_err(|source| ImageError::Io {
-            path: "the program's debug file".to_owned(),
-            source,
-        })
 }
 
 impl Image {
     /// The binary at `path` alone: no debug file is looked for ([`Opening`]).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, ImageError> {
-        Opening::open(path)?.image()
+        Opening::open(path)?.image().map(|(image, _)| image)
     }
 
     /// The file at `path` as raw bytes of `arch`, mapped read-execute at address 0, as radare2's
@@ -1209,11 +1214,8 @@ impl Image {
 
         // Read while the parsed view is alive; the bytes it borrows move into
         // the image below.
-        let sections_of_debug = debug::sections::DebugSections::read(
-            &file,
-            debug.as_ref(),
-            decoded.unwrap_or_default(),
-        );
+        let sections_of_debug =
+            debug::sections::DebugSections::read(&file, debug.as_ref(), decoded);
         let declarations = debug::read(&sections_of_debug);
         let relocated = unwind::Relocated {
             placed: &placed,

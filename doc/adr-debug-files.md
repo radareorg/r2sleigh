@@ -62,8 +62,15 @@ file whatever else is equal:
 - The first proved file with DWARF is used and ends the search. One that adds
   symbols alone is used only where no file with DWARF follows; of several, the
   first is used. Until the search ends it is held as an open file, not mapped.
-- The size is compared before and after a file is judged, and one that changed
-  is refused. A file cut short while its map is read still ends the process.
+- The size, the modification time and the change time are taken before a file is
+  judged and compared after it, and again when the image is built. One that
+  changed is refused by name, the program opens without it, and the search does
+  not start again. A file renamed over or deleted counts as changed, as its
+  change time moves.
+- Not seen: a write after the last check, which only a private copy would close,
+  and one within the same step of the file system's clock (a few milliseconds)
+  as the change before it. A file cut short while its map is read still ends
+  the process.
 
 What the proof cannot see:
 
@@ -142,7 +149,9 @@ Three parts of the design are not built:
 One lookup a candidate path: 2 a name beside the program and in each root, 1 a
 root for the build ID. Proof is O(sections log sections) and the bytes both
 files hold, then O(file) for the CRC where the link names the file, read in
-chunks that hold no memory. The file is mapped, not copied. The sections of a
-file with DWARF are decompressed once, for the proof, and live until the image
-is built; those of a file without are released when it is judged, so one file's
-sections are in memory at a time.
+chunks that hold no memory. The file is mapped, not copied. Its sections are
+decompressed once, for the proof. Those of a file with DWARF live until the
+image is built; those of a file without are released when it is judged, so one
+file's sections are in memory at a time. For the image nothing reads the
+sections of a file without `.debug_info` but `.debug_frame`, which alone is
+decoded a second time.

@@ -55,6 +55,15 @@ pub(crate) struct Found {
     pub refused: Vec<(String, CompanionRefusal)>,
 }
 
+impl Found {
+    /// The file taken is refused after all.
+    pub(crate) fn drop_used(&mut self, why: CompanionRefusal) {
+        if let Some((path, _)) = self.used.take() {
+            self.refused.push((path.display().to_string(), why));
+        }
+    }
+}
+
 /// Offer `opening` each file that may be its debug file, until one with DWARF is taken. One file lookup a
 /// candidate: two for each root and name, and two for each name beside the program.
 pub(crate) fn attach(opening: &mut Opening, program: &Path, search: &Search) -> Found {
@@ -101,10 +110,8 @@ pub(crate) fn attach(opening: &mut Opening, program: &Path, search: &Search) -> 
         match opening.offer(&name, &file) {
             Ok(taken) => {
                 // One with symbols alone gives way to one with DWARF.
-                if let Some((earlier, _)) = found.used.replace((path, taken)) {
-                    let earlier = earlier.display().to_string();
-                    found.refused.push((earlier, CompanionRefusal::Another));
-                }
+                found.drop_used(CompanionRefusal::Another);
+                found.used = Some((path, taken));
                 if taken.dwarf {
                     break;
                 }

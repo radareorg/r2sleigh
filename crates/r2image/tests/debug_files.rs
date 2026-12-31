@@ -25,7 +25,7 @@ fn offered(program: &str, file: &str) -> (Result<CompanionProof, CompanionRefusa
     let file = File::open(fixture(file)).expect("the debug file");
     let answer = opening.offer("under another name", &file);
     let answer = answer.map(|taken| taken.proof);
-    (answer, opening.image().expect("an elf"))
+    (answer, opening.image().expect("an elf").0)
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn a_file_with_dwarf_replaces_one_with_symbols_alone() {
     assert_eq!(offer(&mut held, &symbols), Err(CompanionRefusal::Another));
     assert!(offer(&mut held, &fixture(DEBUG)).is_ok_and(|taken| taken.dwarf));
     assert_eq!(offer(&mut held, &symbols), Err(CompanionRefusal::Another));
-    let image = held.image().expect("an elf");
+    let (image, _) = held.image().expect("an elf");
     assert!(image.container().declarations.functions().count() > 0);
 }
 
@@ -246,27 +246,36 @@ fn a_compressed_debug_file_declares_what_the_plain_one_does() {
     }
 }
 
-/// A file with symbols alone is mapped again for the image, and only at the size it was judged by.
+/// The file taken is read for the image only as it was when its proof began, DWARF or not; one that
+/// changed is handed back as refused, and the program is read without it.
 #[test]
-fn a_file_with_symbols_alone_is_read_for_the_image() {
+fn a_file_that_changed_after_its_proof_is_dropped() {
     let named = |image: &Image| {
         let mut symbols = image.container().symbols.iter();
         symbols.any(|symbol| &*symbol.name == "free_pool")
     };
-    let path = written("alone", &with_section(read(DEBUG), ".debug_info", NAME, 0));
-    let offered = || {
-        let mut opening = opening(PROGRAM);
-        let file = File::open(&path).expect("opened");
-        assert!(opening.offer("q", &file).is_ok_and(|taken| !taken.dwarf));
-        opening
-    };
-    assert!(named(&offered().image().expect("an elf")));
-    let held = offered();
-    let file = File::options().write(true).open(&path).expect("opened");
-    file.set_len(100).expect("cut short");
-    let Err(why) = held.image() else {
-        panic!("a file cut short was read");
-    };
-    let why = why.to_string();
-    assert!(why.contains("its size changed while it was read"), "{why}");
+    let symbols = with_section(read(DEBUG), ".debug_info", NAME, 0);
+    for (name, bytes, dwarf) in [("whole", read(DEBUG), true), ("alone", symbols, false)] {
+        let path = written(name, &bytes);
+        let offered = || {
+            let mut opening = opening(PROGRAM);
+            let file = File::open(&path).expect("opened");
+            assert!(
+                opening
+                    .offer("q", &file)
+                    .is_ok_and(|taken| taken.dwarf == dwarf)
+            );
+            opening
+        };
+        let (image, refused) = offered().image().expect("an elf");
+        assert!(named(&image) && refused.is_none(), "{name}");
+        let held = offered();
+        let file = File::options().write(true).open(&path).expect("opened");
+        file.set_len(100).expect("cut short");
+        let (image, refused) = held.image().expect("an elf");
+        assert_eq!(refused, Some(CompanionRefusal::Changed), "{name}");
+        assert!(!named(&image), "{name}");
+        let declared = &image.container().declarations;
+        assert_eq!(declared.functions().count(), 0, "{name}");
+    }
 }

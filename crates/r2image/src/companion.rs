@@ -56,6 +56,8 @@ impl CompanionProof {
 pub enum CompanionRefusal {
     /// The file does not map or read as an ELF with a section table.
     Unread(String),
+    /// It is not as it was when its proof began.
+    Changed,
     /// Another machine, word size or byte order.
     Machine,
     /// Another build ID.
@@ -90,6 +92,7 @@ impl fmt::Display for CompanionRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let despite = match self {
             Self::Unread(why) => return write!(f, "it does not read: {why}"),
+            Self::Changed => return f.write_str("it changed while the program was opened"),
             Self::Machine => return f.write_str("it is for another machine"),
             Self::NameOnly => return f.write_str("only its name matches"),
             Self::Nothing => {
@@ -229,8 +232,34 @@ pub(crate) fn prove(
 /// The largest debug file read. Its CRC takes about 2 s; a sparse file states any size for free.
 const LARGEST: u64 = 1 << 30;
 
-/// The size of `file` where it is one to read at all, by its type and size alone.
-pub(crate) fn readable(file: &std::fs::File) -> Result<u64, CompanionRefusal> {
+/// What the file system states of a file; a write moves one of these, at the clock's step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub size: u64,
+    modified: Option<std::time::SystemTime>,
+    /// Seconds and nanoseconds; no program sets it, as `touch` sets the one above.
+    changed: Option<(i64, i64)>,
+}
+
+impl Stamp {
+    fn of(stated: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let changed = {
+            use std::os::unix::fs::MetadataExt as _;
+            Some((stated.ctime(), stated.ctime_nsec()))
+        };
+        #[cfg(not(unix))]
+        let changed = None;
+        Self {
+            size: stated.len(),
+            modified: stated.modified().ok(),
+            changed,
+        }
+    }
+}
+
+/// The stamp of `file` where it is one to read at all, by its type and size alone.
+pub(crate) fn readable(file: &std::fs::File) -> Result<Stamp, CompanionRefusal> {
     let unread = |why: String| Err(CompanionRefusal::Unread(why));
     match file.metadata() {
         Err(error) => unread(error.to_string()),
@@ -239,17 +268,26 @@ pub(crate) fn readable(file: &std::fs::File) -> Result<u64, CompanionRefusal> {
             "it is {} bytes, over the {LARGEST}-byte limit",
             stated.len()
         )),
-        Ok(stated) => Ok(stated.len()),
+        Ok(stated) => Ok(Stamp::of(&stated)),
     }
 }
 
-/// Refuses `file` where it no longer has the `size` it was judged by.
-pub(crate) fn unchanged(file: &std::fs::File, size: u64) -> Result<(), CompanionRefusal> {
-    if readable(file)? == size {
-        return Ok(());
-    }
-    let why = "its size changed while it was read".to_owned();
-    Err(CompanionRefusal::Unread(why))
+/// What `judge` finds of `file`, and the stamp from before it; refused where the file changed since.
+pub(crate) fn judged<T>(
+    file: &std::fs::File,
+    judge: impl FnOnce(Stamp) -> Result<T, CompanionRefusal>,
+) -> Result<(Stamp, T), CompanionRefusal> {
+    let before = readable(file)?;
+    let found = judge(before)?;
+    unchanged(file, before)?;
+    Ok((before, found))
+}
+
+/// Refuses `file` where it is no longer as it was `before`.
+pub(crate) fn unchanged(file: &std::fs::File, before: Stamp) -> Result<(), CompanionRefusal> {
+    (readable(file)? == before)
+        .then_some(())
+        .ok_or(CompanionRefusal::Changed)
 }
 
 /// The CRC-32 of the first `size` bytes, read in chunks so that it holds no memory.
@@ -273,7 +311,7 @@ pub(crate) fn added(
     program: &object::File<'_>,
     file: &object::File<'_>,
 ) -> Result<(bool, Vec<Decoded>), CompanionRefusal> {
-    let sections = DebugSections::read(program, Some(file), Vec::new());
+    let sections = DebugSections::read(program, Some(file), None);
     if let Some((section, why)) = sections.damaged()
         && file.section_by_name(section).is_some()
     {
@@ -436,32 +474,50 @@ mod tests {
         assert_eq!(debug_link(b"..x", 7).map(|link| link.crc), Ok(7));
     }
 
-    /// A file that grew or shrank is refused, and no more is hashed than was judged.
+    /// Size and each time are compared, and no more is hashed than was judged.
     #[test]
-    fn a_file_whose_size_changed_is_refused() {
-        use std::io::{Seek as _, Write as _};
-        let path = std::env::temp_dir().join(format!("r2image_{}_grown", std::process::id()));
-        let mut file = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)
-            .expect("created");
-        std::fs::remove_file(&path).expect("unlinked, and still open");
-        file.write_all(b"abc").expect("written");
-        assert_eq!(readable(&file), Ok(3));
-        assert_eq!(unchanged(&file, 3), Ok(()));
-        file.seek(std::io::SeekFrom::End(0)).expect("sought");
-        file.write_all(b"def").expect("written");
+    fn a_file_that_changed_is_refused() {
+        let path = std::env::temp_dir().join(format!("r2image_{}_changed", std::process::id()));
+        std::fs::write(&path, b"abcdef").expect("written");
+        let file = std::fs::File::open(&path).expect("opened");
+        let before = readable(&file).expect("a regular file");
+        assert_eq!(before.size, 6);
+        let modified = file.metadata().and_then(|stated| stated.modified());
+        assert_eq!(before.modified, modified.ok());
         assert_eq!(crc_of(&file, 3).ok(), Some(crc32fast::hash(b"abc")));
-        for size in [2, 7] {
-            let why = unchanged(&file, size).expect_err("another size");
-            assert_eq!(
-                why.to_string(),
-                "it does not read: its size changed while it was read"
-            );
+        assert_eq!(unchanged(&file, before), Ok(()));
+        let epoch = Some(std::time::SystemTime::UNIX_EPOCH);
+        for other in [
+            Stamp { size: 5, ..before },
+            Stamp {
+                modified: epoch,
+                ..before
+            },
+            Stamp {
+                changed: Some((0, 0)),
+                ..before
+            },
+        ] {
+            assert_eq!(unchanged(&file, other), Err(CompanionRefusal::Changed));
         }
+        assert_eq!(judged(&file, |_| Ok(7)), Ok((before, 7)));
+        // Written in place, and its modification time put back: the change time tells.
+        let put_back = judged(&file, |before| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::fs::write(&path, b"ABCDEF").expect("written");
+            let to = before.modified.expect("a time");
+            let writable = std::fs::File::options().write(true).open(&path);
+            writable.expect("opened").set_modified(to).expect("set");
+            assert_eq!(readable(&file).map(|now| now.modified), Ok(Some(to)));
+            Ok(())
+        });
+        assert_eq!(put_back, Err(CompanionRefusal::Changed));
+        let grown = judged(&file, |_| {
+            std::fs::write(&path, b"abcdefg").expect("written");
+            Ok(())
+        });
+        assert_eq!(grown, Err(CompanionRefusal::Changed));
+        std::fs::remove_file(&path).expect("removed");
     }
 
     /// Every definition renamed in place is an addition, an import or a source file is none.

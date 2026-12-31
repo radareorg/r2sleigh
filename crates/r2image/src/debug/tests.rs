@@ -22,9 +22,12 @@ const MS_ABI: &[u8] = include_bytes!("../../tests/data/dwarf_ms_abi.elf");
 /// `tests/fixtures/src/typedef_order.c` at clang `-O0 -g`, which states a function before its types.
 const ORDER: &[u8] = include_bytes!("../../../../tests/fixtures/typedef_order_clang_x64_O0g");
 
+/// `tests/data/dwarf_scopes.cc`; see its header.
+const SCOPES: &[u8] = include_bytes!("../../tests/data/dwarf_scopes.elf");
+
 fn declarations(bytes: &[u8]) -> Declarations {
     let file = object::File::parse(bytes).expect("the fixture parses");
-    read(&DebugSections::read(&file, None, Vec::new()))
+    read(&DebugSections::read(&file, None, None))
 }
 
 /// Where the symbol table puts a function, which is where its body begins.
@@ -394,6 +397,26 @@ fn a_record_reached_before_its_typedef_is_read_is_named_by_it() {
     assert_eq!(record.name, Some(name));
 }
 
+/// A function defined in a namespace, and records whose only names are typedefs in a struct and in
+/// a class: none is an entry of the unit itself.
+#[test]
+fn declarations_inside_a_namespace_a_struct_and_a_class_are_read() {
+    let found = declarations(SCOPES);
+    assert_eq!(spelled(&found, "twice"), "int twice(int count)");
+    let graph = found.graph();
+    for (function, typedef) in [("read_open", "Inner"), ("read_closed", "Hidden")] {
+        let (pointer, _) = graph.peel(only(&found, function).parameters[0].ty);
+        let Some(Type::Pointer { target }) = graph.get(pointer) else {
+            panic!("{function} takes a pointer");
+        };
+        let Some(Type::Record(record)) = graph.get(graph.peel(*target).0) else {
+            panic!("{function} takes a pointer to a record");
+        };
+        let name = AggregateName::Typedef(typedef.to_owned());
+        assert_eq!(record.name, Some(name), "{function}");
+    }
+}
+
 /// Two units each define a `static helper`. Keyed by name, the second
 /// replaced the first, and its frame was applied to the other body.
 #[test]
@@ -477,6 +500,51 @@ fn compressed_sections_declare_what_the_plain_ones_do() {
     }
 }
 
+/// The image takes the sections its proof decompressed: bytes changed in between are the ones
+/// read, so nothing is decompressed twice.
+#[test]
+fn a_section_decompressed_before_is_not_decompressed_again() {
+    for bytes in COMPRESSED {
+        let file = object::File::parse(bytes).expect("the fixture parses");
+        let mut decoded = DebugSections::read(&file, None, None).into_decoded();
+        assert!(decoded.iter().any(|(name, _)| *name == ".debug_info"));
+        for (_, bytes) in &mut decoded {
+            bytes.push(0x5a);
+        }
+        let again = DebugSections::read(&file, None, Some(decoded.clone()));
+        assert_eq!(again.into_decoded(), decoded);
+    }
+}
+
+/// Without `.debug_info` nothing reads the other sections: the proof still refuses a damaged one,
+/// and the image does not decompress it.
+#[test]
+fn sections_without_entries_are_read_for_the_proof_alone() {
+    use object::{Object as _, ObjectSection as _};
+    let refused = |bytes: &[u8], decoded| {
+        let file = object::File::parse(bytes).expect("the fixture parses");
+        let sections = DebugSections::read(&file, None, decoded).into_refused();
+        sections
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
+    };
+    let mut bytes = COMPRESSED[2].to_vec();
+    let file = object::File::parse(COMPRESSED[2]).expect("the fixture parses");
+    let strings = file.section_by_name(".debug_str").expect("strings");
+    let (at, _) = strings.file_range().expect("held");
+    // `ch_size`, after `ch_type` and `ch_reserved`.
+    bytes[at as usize + 12] = 0xff;
+    assert_eq!(refused(&bytes, None), [".debug_str"]);
+    assert_eq!(refused(&bytes, Some(Vec::new())), [".debug_str"]);
+    let name = bytes
+        .windows(12)
+        .position(|window| window == b".debug_info\0");
+    bytes[name.expect("the name") + 1] = b'_';
+    assert_eq!(refused(&bytes, None), [".debug_str"]);
+    assert!(refused(&bytes, Some(Vec::new())).is_empty());
+}
+
 /// A section stating 2^40 bytes, one whose stream is damaged, and one cut short: each is named,
 /// and no declaration is read beside it.
 #[test]
@@ -484,7 +552,7 @@ fn an_unreadable_section_is_named_and_nothing_is_declared() {
     use object::{Object as _, ObjectSection as _};
     let refused = |bytes: &[u8]| {
         let file = object::File::parse(bytes).expect("the fixture parses");
-        let sections = DebugSections::read(&file, None, Vec::new());
+        let sections = DebugSections::read(&file, None, None);
         assert_eq!(read(&sections), Declarations::default());
         sections.into_refused()
     };
@@ -525,7 +593,7 @@ fn a_file_a_dwz_file_completes_declares_nothing() {
     let link = b".gnu_debugaltlink\0";
     bytes[at..at + link.len()].copy_from_slice(link);
     let file = object::File::parse(&*bytes).expect("still parses");
-    let sections = DebugSections::read(&file, None, Vec::new());
+    let sections = DebugSections::read(&file, None, None);
     assert_eq!(read(&sections), Declarations::default());
     let refused = sections.into_refused();
     assert_eq!(refused.len(), 1);

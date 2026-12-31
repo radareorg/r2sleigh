@@ -60,7 +60,21 @@ impl Session {
     pub(crate) fn open(path: &str, search: Search) -> Result<Self, String> {
         let mut opening = r2image::Opening::open(path).map_err(|error| error.to_string())?;
         let debug = debugfile::attach(&mut opening, std::path::Path::new(path), &search);
-        let mut session = Self::of(path, opening.image().map_err(|error| error.to_string())?)?;
+        Self::opened(path, opening, search, debug)
+    }
+
+    /// `opening` read with the debug file the search took, or without it where it changed since.
+    fn opened(
+        path: &str,
+        opening: r2image::Opening,
+        search: Search,
+        mut debug: debugfile::Found,
+    ) -> Result<Self, String> {
+        let (image, changed) = opening.image().map_err(|error| error.to_string())?;
+        if let Some(why) = changed {
+            debug.drop_used(why);
+        }
+        let mut session = Self::of(path, image)?;
         (session.search, session.debug) = (search, debug);
         Ok(session)
     }
@@ -162,6 +176,11 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::Session;
+    use crate::debugfile::{Search, attach};
+    use crate::line::Reader;
+    use std::fs::File;
+    use std::io::{Seek as _, SeekFrom, Write as _};
+    use std::path::Path;
 
     /// A grep reads the plain grid on a terminal too: no cut, no rails, no colour (D565, D568).
     #[test]
@@ -177,6 +196,80 @@ mod tests {
         assert_eq!(session.width(), None);
         assert!(!session.railed() && session.paints().is_none());
         assert_eq!(session.gutter().width, 10);
+    }
+
+    /// What `i` says of the debug file and how many symbols `is` lists of it, where `change` is
+    /// made to the file between its proof and the image.
+    fn said(name: &str, debug: &str, change: impl FnOnce(&Path)) -> (String, usize) {
+        let fixtures = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/debug_files"
+        );
+        let own = format!("r2s_{}_{name}_{debug}", std::process::id());
+        let directory = std::env::temp_dir().join(own);
+        std::fs::create_dir_all(&directory).expect("made");
+        let (program, file) = (directory.join("q"), directory.join("q.debug"));
+        let from = Path::new(fixtures);
+        std::fs::copy(from.join("struct_pointers_x64"), &program).expect("copied");
+        std::fs::copy(from.join(debug), &file).expect("copied");
+        let search = Search {
+            roots: String::new(),
+            ..Search::default()
+        };
+        let mut opening = r2image::Opening::open(&program).expect("it maps");
+        let found = attach(&mut opening, &program, &search);
+        assert!(found.used.is_some(), "{found:?}");
+        // The file system's clock moves in steps of a few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        change(&file);
+        let path = program.to_str().expect("a name");
+        let mut session = Session::opened(path, opening, search, found).expect("it opens");
+        let mut out = String::new();
+        let script = "i~debug file,dbg_file; is~free_pool";
+        for statement in Reader::default().script(script).into_iter().flatten() {
+            let statement = statement.expect("a statement");
+            out.push_str(&crate::commands::run(&mut session, &statement).expect("it runs"));
+        }
+        std::fs::remove_dir_all(&directory).expect("removed");
+        let (symbols, said): (Vec<_>, Vec<_>) =
+            (out.lines()).partition(|line| line.ends_with(" free_pool"));
+        let shown = file.display().to_string();
+        (said.join("\n").replace(&shown, "FILE"), symbols.len())
+    }
+
+    /// A debug file with DWARF, and one with symbols alone: changed after its proof, it is named
+    /// with the reason, and the program opens without it.
+    #[test]
+    fn a_debug_file_that_changed_after_its_proof_is_refused_by_name() {
+        let write = |file: &Path, at: u64, bytes: &[u8]| {
+            let mut file = File::options().write(true).open(file).expect("opened");
+            file.seek(SeekFrom::Start(at)).expect("sought");
+            file.write_all(bytes).expect("written");
+        };
+        let refused = "debug file refused: FILE: it changed while the program was opened";
+        for debug in ["struct_pointers_x64.debug", "struct_pointers_x64_g"] {
+            let (kept, symbols) = said("kept", debug, |_| ());
+            assert!(kept.starts_with("dbg_file"), "{kept}");
+            assert_eq!(symbols, 1);
+            let over = said("over", debug, |file| {
+                let other = file.with_extension("new");
+                std::fs::copy(file, &other).expect("copied");
+                std::fs::rename(&other, file).expect("renamed");
+            });
+            assert_eq!(over, (refused.to_owned(), 0), "{debug} renamed over");
+            let gone = said("gone", debug, |file| {
+                std::fs::remove_file(file).expect("removed");
+            });
+            assert_eq!(gone, (refused.to_owned(), 0), "{debug} deleted");
+            let grown = said("grown", debug, |file| {
+                let end = std::fs::metadata(file).expect("there").len();
+                write(file, end, b"more");
+            });
+            assert_eq!(grown, (refused.to_owned(), 0), "{debug} grown");
+            // The size stays, and `touch -r` could put the modification time back.
+            let written = said("written", debug, |file| write(file, 0, b"\x7fELF"));
+            assert_eq!(written, (refused.to_owned(), 0), "{debug} changed in place");
+        }
     }
 }
 

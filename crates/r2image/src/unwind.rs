@@ -567,7 +567,7 @@ mod tests {
         let located = crate::roles::Located::of(&file);
         read(
             &file,
-            crate::debug::sections::DebugSections::read(&file, None, Vec::new()).frame(),
+            crate::debug::sections::DebugSections::read(&file, None, None).frame(),
             located.header(),
             None,
             &[],
