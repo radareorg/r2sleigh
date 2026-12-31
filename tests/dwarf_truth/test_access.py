@@ -433,6 +433,12 @@ class ClosedListTest(BothTest):
     def test_an_insert_keeps_the_rest_of_its_register(self) -> None:
         self.assertIsNone(behind(False, "bfi x0, x1, #0, #4; str x0, [x2]; ret", frame=access.Frame({0: 0}, returns=0)))
 
+    def test_an_exchange_gives_the_register_what_the_slot_held(self) -> None:
+        for text in ("mov %rdi,-0x8(%rsp); xchg %rsi,-0x8(%rsp); mov 0x8(%rsi),%eax; ret",
+                     "xor %esi,%esi; xchg %rsi,%rdi; mov 0x8(%rsi),%eax; ret"):
+            with self.subTest(text):
+                self.assertEqual(behind(True, text, frame=access.Frame({0: 0}, returns=0)), span((8, 4)))
+
     def test_a_displacement_of_64_bits_is_signed(self) -> None:
         text = "lea 0x10(%rdi),%rax; mov 0xfffffffffffffff8(%rax),%ecx; ret"
         self.assertEqual(behind(True, text, frame=access.Frame({0: 0}, returns=0)), span((8, 4)))
