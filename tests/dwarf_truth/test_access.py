@@ -222,6 +222,65 @@ class LocalTest(BothTest):
                    root=("local", -8), frame=self.frame(-8))
 
 
+class AnchorTest(unittest.TestCase):
+    """AArch64: an object whose address only leads to others is no reference (ruling 2026-12-31, D924)."""
+
+    # Three objects of 16 bytes side by side, and nothing known after them.
+    OBJECTS = [truths.Global(name, 0x5000 + 16 * index, 16) for index, name in enumerate(("anchor", "other", "last"))]
+    BASE = "adrp x1, 5000 <anchor>; add x1, x1, #0x0; "
+
+    def anchors(self, text: str) -> list[str]:
+        lines = listing(text)
+        found = access.analyse(access.Code(False, lines, entries=frozenset({0x2000})), (range(START, START + 4 * len(lines)),),
+                               access.Frame({0: 0}))
+        starts = [g.address for g in self.OBJECTS]
+        return [g.name for g in self.OBJECTS if found is not None and found.only_adds_to(
+            g.address, g.address + g.size, lambda at: truths.containing(self.OBJECTS, starts, at) is not None)]
+
+    def test_an_address_only_added_to_is_an_anchor(self) -> None:
+        for what, text in (("loaded beside", "ldr w0, [x1, #16]; ret"), ("added to, then loaded", "add x2, x1, #0x10; ldr w0, [x2]; ret"),
+                           ("added to, then passed on", "mov x9, x1; mov x1, #0x0; add x0, x9, #0x20; bl 2000 <g>; ret"),
+                           ("added to, then indexed", "add x2, x1, #0x10; ldr w0, [x2, x3, lsl #2]; ret"),
+                           ("two objects from one", "ldr w2, [x1, #16]; ldr w0, [x1, #32]; ret")):
+            with self.subTest(what):
+                self.assertEqual(self.anchors(self.BASE + text), ["anchor"])
+
+    def test_an_object_the_code_uses_is_no_anchor(self) -> None:
+        for what, text in (("loaded", "ldr w0, [x1]; ret"), ("loaded inside", "ldr w0, [x1, #12]; ret"),
+                           ("loaded, and its neighbour too", "ldr w2, [x1]; ldr w0, [x1, #16]; ret"),
+                           ("stored to", "str w0, [x1, #4]; ldr w0, [x1, #16]; ret"),
+                           ("passed on", "ldr w2, [x1, #16]; mov x0, x1; bl 2000 <g>; ret"),
+                           ("returned", "ldr w2, [x1, #16]; mov x0, x1; ret"),
+                           ("its address stored", "ldr w2, [x1, #16]; str x1, [x0]; ret"),
+                           ("compared", "ldr w2, [x1, #16]; cmp x0, x1; ret"),
+                           ("indexed", "ldr w2, [x1, #16]; ldr w0, [x1, x0, lsl #2]; ret"),
+                           ("a member of it passed on", "ldr w2, [x1, #16]; add x0, x1, #0x8; bl 2000 <g>; ret"),
+                           ("reached past every known object", "ldr w0, [x1, #64]; ret"),
+                           ("only formed", "mov w0, #0x0; ret"), ("added to, then dropped", "add x2, x1, #0x10; mov w0, #0x0; ret"),
+                           ("a jump the analysis cannot follow", "ldr w0, [x1, #16]; br x0")):
+            with self.subTest(what):
+                self.assertEqual(self.anchors(self.BASE + text), [])
+
+    def test_the_low_bits_of_an_address_are_no_move(self) -> None:
+        # `adrp` gives the page alone; the object at its start is not what `add` or a load's offset moves from.
+        self.assertEqual(self.anchors("adrp x1, 5000 <anchor>; add x1, x1, #0x10; ldr w0, [x1]; ret"), [])
+        self.assertEqual(self.anchors("adrp x1, 5000 <anchor>; ldr w0, [x1, #16]; ret"), [])
+        self.assertEqual(self.anchors("adrp x1, 5000 <anchor>; add x1, x1, #0x10; ldr w0, [x1, #16]; ret"), ["other"])
+
+    def test_no_fact_is_expected_of_an_anchor_and_one_named_is_graded_as_ever(self) -> None:
+        def graded_as(anchors: set[int], *named: int) -> list[tuple[str, str, bool]]:
+            fn = truths.Function(name="f", entry=0, size=4, unit="", decl_line=0, ret=None, ret_offset=None, params=[], param_offsets=[],
+                                 variadic=False, globals=self.OBJECTS[:2], anchors=anchors, addressed={".bss"})
+            answer = graded.Said(proto=c_types.parse_prototype("void f(void)"), doubts=graded.Doubts(), locals=[],
+                                 globals=dict.fromkeys(named, False), code="", body="", shape=None, records=graded.records(""))
+            return [(f.label.split()[-1], f.verdict, f.claimed) for f in graded.facts(
+                fn, answer, mock.Mock(index={}), self.OBJECTS, [g.address for g in self.OBJECTS], False, {".bss": range(0x5000, 0x5030)})
+                if f.cls == "globals.referenced"]
+        self.assertEqual(graded_as(set()), [("anchor", "missing", False), ("other", "missing", False)])
+        self.assertEqual(graded_as({0x5000}), [("other", "missing", False)])
+        self.assertEqual(graded_as({0x5000}, 0x5000, 0x5010), [("anchor", "correct", True), ("other", "correct", False)])
+
+
 class VerdictTest(unittest.TestCase):
     """``never_accessed`` replaces ``missing`` alone, in a stripped build alone."""
 

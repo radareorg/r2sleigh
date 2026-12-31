@@ -1080,6 +1080,18 @@ MUTANTS += [
     m("frame-bytes-of-any-width", F, 'r"r2sleigh_unproven_u8 ?', 'r"r2sleigh_unproven_u\\d+ ?', (DWARF_TRUTH,)),
     m("frame-bytes-read-as-a-type", F, 'None if frame_bytes(v) else v["type"]', 'v["type"]', (DWARF_TRUTH,)),
     m("frame-bytes-uncounted", F, 'if v.get("kind") == "local"],', 'if v.get("kind") == "local" and not frame_bytes(v)],', (DWARF_TRUTH,)),
+
+    # An AArch64 anchor (ruling 2026-12-31): each mutant drops a global the code uses, or expects one it does not.
+    m("anchor-though-used", A, "if not through or any(lo < end and start < hi for ranges in self.used.values() for lo, hi in ranges):", "if not through:", (DWARF_TRUTH,)),
+    m("anchor-though-only-formed", A, "if not through or any(", "if any(", (DWARF_TRUTH,)),
+    m("anchor-reaching-the-unknown", A, "all(held(lo) and held(hi - 1) for lo, hi in self.used[root])", "True", (DWARF_TRUTH,)),
+    m("anchor-reaching-nothing", A, "all(self.used.get(root) and all(", "all(all(", (DWARF_TRUTH,)),
+    m("anchor-is-a-page", A, "                elif root[0] == PAGE:\n                    root = (FORMED, self.at)\n                elif by:", "                elif by:", (DWARF_TRUTH,)),
+    m("anchor-compared-unused", A, "            if root[0] in (FORMED, PAGE):\n                self.use(root, offset)\n\n    def escape", "            pass\n\n    def escape", (DWARF_TRUTH,)),
+    m("anchor-passed-on-unused", A, "            elif root[0] in (FORMED, PAGE):\n                self.use(root, offset)\n            else:\n                self.found.escaped", "            elif root[0] in (FORMED, PAGE):\n                pass\n            else:\n                self.found.escaped", (DWARF_TRUTH,)),
+    m("anchor-still-expected", F, "if g.address in named or not anchor:", "if True:", (DWARF_TRUTH,)),
+    m("anchor-named-is-lost", F, "if g.address in named or not anchor:", "if not anchor:", (DWARF_TRUTH,)),
+    m("anchor-counts-as-truth", F, "label, claimed=anchor)", "label)", (DWARF_TRUTH,)),
 ]
 
 

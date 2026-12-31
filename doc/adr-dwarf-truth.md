@@ -72,7 +72,8 @@ Read from the debug build, per function placed at a FUNC symbol's start, from gc
 - **globals referenced**: every data object (an `OBJECT` symbol with a DWARF variable at its address) that an
   instruction of the function addresses, in every range of its code ("Globals" below): on x86-64 the disassembler's resolved `# addr` and absolute operands
   inside a data section, on aarch64 the `R_AARCH64_*` relocations `--emit-relocs` kept. gcc addresses static data
-  through a section anchor plus an offset the truth does not follow, so a reference r2s states that the truth
+  through a section anchor plus an offset: an object that is only such an anchor is no reference ("An anchor" below),
+  and the objects reached from it are not added to the truth, so a reference r2s states that the truth
   lacks is graded silently wrong only where the function forms no address in that object's section at all;
 - **control**: loop, switch and case counts. DWARF states no loop and no switch: lexical blocks bound scopes, not
   loops, and line rows cannot tell a `for` from a `goto`. So control is counted on tokens (`tests/dwarf_truth/source.py`)
@@ -100,6 +101,27 @@ silently wrong.
   an extent, which is empty, and is graded.
 - `Subprogram.size` stays `DW_AT_high_pc`'s one length. The equivalence gate reads it where no symbol states a size,
   for the immediates and the extent of the function under test, and both need one contiguous run from the entry.
+
+**An anchor.** On aarch64 gcc forms the address of one object and reaches its neighbours from it by an offset. The
+relocation names the first object, which the source function never mentions, so no fact is expected of it (ruling
+2026-12-31, ROADMAP D924). The use is proved from the code by the dataflow of "A member the function never accesses", not
+guessed from the name. An object is an anchor of a function where all of this holds:
+
+- the function forms an address inside the object and adds a stated amount to it;
+- no load, store, comparison, index, call, return or stored pointer uses an address inside the object;
+- every address reached from it is used, and lies in another object the DWARF states;
+- the function's code is followed whole.
+
+An anchor r2s names all the same is a claim and is graded as before, so no correct count falls. Every other global stays
+expected. One limit: an index by a register that starts exactly at the object's end is read as one into the next object,
+and a loop running backwards would look the same. 76 anchors have such an index; in all 76 the x86-64 build of the
+function names the next object and not the anchor.
+
+Measured 2026-12-31 on the saved answers of r2s 7298b9b2f, 192 cells a side: 1,278 globals are anchors, all in aarch64 O2
+and O3. 1,236 missing facts leave the stripped cells and 1,235 the debug ones; the other 42 and 43 are anchors r2s names,
+which stay correct. No other fact moves. 24 read by hand are anchors. The x86-64 build of the same function references a
+global of the anchor's name in 21 of the 1,278. In 11 it is another static of that name, by its size; in the other 10 the
+aarch64 code, read by hand, only adds to the address.
 
 Measured 2026-12-26 on the 12 full-tier builds on the build host: of 3,266 graded functions, 30 had no extent (26 in
 x86-64/O2/sqlite, 4 in x86-64/O2/zlib) and 0 have none now. In x86-64/O2/sqlite the truth grows from 598 globals to

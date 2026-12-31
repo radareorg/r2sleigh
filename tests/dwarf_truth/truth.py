@@ -68,6 +68,8 @@ class Function:
     variadic: bool
     locals: list[Local] = field(default_factory=list)
     globals: list[Global] = field(default_factory=list)
+    # Those of ``globals`` its code only reaches other objects from (AArch64): no source reference is behind them.
+    anchors: set[int] = field(default_factory=set)
     # Every loaded section an instruction of the function forms an address in.
     addressed: set[str] = field(default_factory=set)
     # Another function's body is inlined into it (``inlines``).
@@ -401,6 +403,9 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
         functions[sub.low_pc] = function
     for entry, function in functions.items():
         follow(dwarf, function, tuple(parts[entry]), code)
+        if not code.x86 and function.access is not None:
+            function.anchors = {g.address for g in function.globals if function.access.only_adds_to(
+                g.address, g.address + max(g.size, 1), lambda at: containing(objects, starts, at) is not None)}
     return Truth(dwarf, functions, {k: sorted(v) for k, v in sorted(ungradable.items())}, objects, loaded)
 
 

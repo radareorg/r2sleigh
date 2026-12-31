@@ -738,7 +738,9 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
                 doubted[g.address] = doubted.get(g.address, True) and residual
     for g in fn.globals:
         label = f"{name} references {g.name}"
-        yield Fact("globals.referenced", "correct" if g.address in named else "missing", label)
+        anchor = g.address in fn.anchors
+        if g.address in named or not anchor:  # none is expected of an anchor; one r2s names is graded as ever
+            yield Fact("globals.referenced", "correct" if g.address in named else "missing", label, claimed=anchor)
     for address in sorted(set(named) - expected):
         # Where the function forms an address in the object's section, the reference may be an anchor plus an
         # offset the truth does not follow (doc/adr-dwarf-truth.md, "Globals"): it is not graded.
