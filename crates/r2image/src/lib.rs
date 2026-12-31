@@ -603,6 +603,13 @@ pub struct Image {
     unbacked_entry: Option<Entry>,
 }
 
+/// How many programs this process has opened.
+static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_identity() -> u64 {
+    OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A binary mapped but not read, so its debug file can be offered first (doc/adr-debug-files.md).
 pub struct Opening {
     data: held::Held,
@@ -652,13 +659,6 @@ impl Opening {
     pub fn image(self) -> Result<Image, ImageError> {
         Image::held(self.data, self.debug.as_deref())
     }
-}
-
-/// How many programs this process has opened.
-static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn next_identity() -> u64 {
-    OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Image {
