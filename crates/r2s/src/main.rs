@@ -154,6 +154,15 @@ fn opened(cli: &Cli, search: debugfile::Search) -> session::Session {
     opened.unwrap_or_else(|message| refuse(&message))
 }
 
+/// The `-e` settings that say how the program opens, read before it does; then the others.
+fn opening_settings(cli: &Cli) -> (debugfile::Search, Vec<&String>) {
+    let mut search = debugfile::Search::default();
+    let others = (cli.config.iter())
+        .filter(|setting| !search.take(setting).unwrap_or_else(|why| refuse(&why)))
+        .collect();
+    (search, others)
+}
+
 /// Say why r2s does not start, and end it.
 fn refuse(message: &str) -> ! {
     eprintln!("r2s: {message}");
@@ -165,11 +174,7 @@ fn main() {
     let profile = allocator::profile();
     let cli = Cli::parse();
     interrupt::install();
-    // Two keys say how the program opens, so they are read before it does.
-    let mut search = debugfile::Search::default();
-    let settings: Vec<&String> = (cli.config.iter())
-        .filter(|setting| !search.take(setting).unwrap_or_else(|why| refuse(&why)))
-        .collect();
+    let (search, settings) = opening_settings(&cli);
     let mut session = opened(&cli, search);
     // Colour is for a person: a terminal, and nobody who asked for none
     // (https://no-color.org). Anything a program reads gets plain text.
