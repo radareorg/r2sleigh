@@ -268,7 +268,8 @@ mod tests {
         let mut stream = b"\x78\x01\x01\x03\x00\xfc\xffabc\x02\x4d\x01\x27".to_vec();
         assert_eq!(inflated(&stream, 3), Ok(b"abc".to_vec()));
         assert_eq!(inflated(&stream, 2), Err(misses(2)));
-        assert_eq!(inflated(&stream, 4), Err(misses(4)));
+        let short = "the stream does not end at its 4 stated bytes".to_owned();
+        assert_eq!(inflated(&stream, 4), Err(short));
         assert!(inflated(&stream[..13], 3).is_err());
         assert!(inflated(b"", 0).is_err());
         *stream.last_mut().expect("a checksum") ^= 1;
@@ -291,6 +292,16 @@ mod tests {
             assert_eq!(unpacked(&both, size), Err(misses(size)));
         }
         assert!(unpacked(&both[..both.len() - 1], 5).is_err());
+    }
+
+    /// `printf abc | zstd --check`.
+    #[test]
+    fn a_zstd_checksum_is_compared() {
+        let mut stream = b"\x28\xb5\x2f\xfd\x04\x58\x19\0\0abc\x99\x09\x77\xad".to_vec();
+        assert_eq!(unpacked(&stream, 3), Ok(b"abc".to_vec()));
+        *stream.last_mut().expect("a checksum") ^= 1;
+        let differs = "invalid zstd data: its checksum differs".to_owned();
+        assert_eq!(unpacked(&stream, 3), Err(differs));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use object::{Object as _, ObjectSection as _};
+use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
 
 use crate::debug::sections::{DebugSections, Decoded};
 
@@ -24,6 +24,13 @@ pub struct Wanted {
 pub struct DebugLink {
     pub name: String,
     pub crc: u32,
+}
+
+/// A debug file taken: what proved it, and whether it holds DWARF. Without, another may add more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Companion {
+    pub proof: CompanionProof,
+    pub dwarf: bool,
 }
 
 /// What proves that a debug file belongs to the program.
@@ -71,8 +78,10 @@ pub enum CompanionRefusal {
     },
     /// Nothing contradicts and nothing proves: only the name matches.
     NameOnly,
-    /// It holds neither DWARF nor a symbol, as a second stripped copy of the program.
-    Empty,
+    /// It holds no DWARF and no symbol the program lacks, as a second copy of the program.
+    Nothing,
+    /// It holds no DWARF, and another proved file is used.
+    Another,
     /// The program is a relocatable file, whose DWARF needs relocations applied.
     Relocatable,
 }
@@ -83,7 +92,10 @@ impl fmt::Display for CompanionRefusal {
             Self::Unread(why) => return write!(f, "it does not read: {why}"),
             Self::Machine => return f.write_str("it is for another machine"),
             Self::NameOnly => return f.write_str("only its name matches"),
-            Self::Empty => return f.write_str("it holds neither .debug_info nor .symtab"),
+            Self::Nothing => {
+                return f.write_str("it holds no DWARF and no symbol the program lacks");
+            }
+            Self::Another => return f.write_str("it holds no DWARF, and another file is used"),
             Self::Relocatable => {
                 return f.write_str("the debug file of a relocatable file is not read");
             }
@@ -217,8 +229,8 @@ pub(crate) fn prove(
 /// The largest debug file read. Its CRC takes about 2 s; a sparse file states any size for free.
 const LARGEST: u64 = 1 << 30;
 
-/// Whether `file` is one to read at all, by its type and size alone.
-pub(crate) fn readable(file: &std::fs::File) -> Result<(), CompanionRefusal> {
+/// The size of `file` where it is one to read at all, by its type and size alone.
+pub(crate) fn readable(file: &std::fs::File) -> Result<u64, CompanionRefusal> {
     let unread = |why: String| Err(CompanionRefusal::Unread(why));
     match file.metadata() {
         Err(error) => unread(error.to_string()),
@@ -227,14 +239,24 @@ pub(crate) fn readable(file: &std::fs::File) -> Result<(), CompanionRefusal> {
             "it is {} bytes, over the {LARGEST}-byte limit",
             stated.len()
         )),
-        Ok(_) => Ok(()),
+        Ok(stated) => Ok(stated.len()),
     }
 }
 
-/// The CRC-32 of the whole file, read in chunks so that it holds no memory.
-pub(crate) fn crc_of(mut file: &std::fs::File) -> std::io::Result<u32> {
+/// Refuses `file` where it no longer has the `size` it was judged by.
+pub(crate) fn unchanged(file: &std::fs::File, size: u64) -> Result<(), CompanionRefusal> {
+    if readable(file)? == size {
+        return Ok(());
+    }
+    let why = "its size changed while it was read".to_owned();
+    Err(CompanionRefusal::Unread(why))
+}
+
+/// The CRC-32 of the first `size` bytes, read in chunks so that it holds no memory.
+pub(crate) fn crc_of(mut file: &std::fs::File, size: u64) -> std::io::Result<u32> {
     use std::io::{Read as _, Seek as _};
     file.rewind()?;
+    let mut file = file.take(size);
     let mut crc = crc32fast::Hasher::new();
     let mut chunk = vec![0; 64 << 10];
     loop {
@@ -245,22 +267,38 @@ pub(crate) fn crc_of(mut file: &std::fs::File) -> std::io::Result<u32> {
     }
 }
 
-/// The sections of a proved debug file, or why it completes nothing: a section that does not
-/// read, or neither DWARF nor a symbol. DWZ-completed DWARF states nothing, and symbols still count.
-pub(crate) fn sections_of(
+/// What a proved debug file adds: whether it holds DWARF, and its sections. Refused where one does
+/// not read or it adds nothing. DWZ-completed DWARF states nothing, and symbols still count.
+pub(crate) fn added(
     program: &object::File<'_>,
     file: &object::File<'_>,
-) -> Result<Vec<Decoded>, CompanionRefusal> {
+) -> Result<(bool, Vec<Decoded>), CompanionRefusal> {
     let sections = DebugSections::read(program, Some(file), Vec::new());
     if let Some((section, why)) = sections.damaged()
         && file.section_by_name(section).is_some()
     {
         return Err(CompanionRefusal::Unread(format!("{section}: {why}")));
     }
-    if !sections.states_dwarf() && file.symbols().next().is_none() {
-        return Err(CompanionRefusal::Empty);
+    let dwarf = sections.states_dwarf();
+    if !dwarf && !adds_symbols(program, file) {
+        return Err(CompanionRefusal::Nothing);
     }
-    Ok(sections.into_decoded())
+    Ok((dwarf, sections.into_decoded()))
+}
+
+/// Whether `file`'s `.symtab` names an address as no table of `program` does; the name of a source
+/// file or of an import is no address. O(n log n).
+fn adds_symbols(program: &object::File<'_>, file: &object::File<'_>) -> bool {
+    fn row<'a>(symbol: object::Symbol<'a, '_>) -> Option<(u64, &'a [u8])> {
+        Some((symbol.address(), symbol.name_bytes().ok()?))
+    }
+    let tables = program.symbols().chain(program.dynamic_symbols());
+    let known: std::collections::BTreeSet<_> = tables.filter_map(row).collect();
+    let defined = |symbol: &object::Symbol<'_, '_>| {
+        !symbol.is_undefined() && symbol.kind() != object::SymbolKind::File
+    };
+    let mut stated = file.symbols().filter(defined).filter_map(row);
+    stated.any(|(address, name)| !name.is_empty() && !known.contains(&(address, name)))
 }
 
 /// An allocated section as both files must state it, and its bytes where the file holds them.
@@ -396,6 +434,57 @@ mod tests {
         let escape = debug_link(b"\x1b[31mX", 0).expect_err("an escape");
         assert_eq!(escape, "\"\\u{1b}[31mX\" holds a control character");
         assert_eq!(debug_link(b"..x", 7).map(|link| link.crc), Ok(7));
+    }
+
+    /// A file that grew or shrank is refused, and no more is hashed than was judged.
+    #[test]
+    fn a_file_whose_size_changed_is_refused() {
+        use std::io::{Seek as _, Write as _};
+        let path = std::env::temp_dir().join(format!("r2image_{}_grown", std::process::id()));
+        let mut file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .expect("created");
+        std::fs::remove_file(&path).expect("unlinked, and still open");
+        file.write_all(b"abc").expect("written");
+        assert_eq!(readable(&file), Ok(3));
+        assert_eq!(unchanged(&file, 3), Ok(()));
+        file.seek(std::io::SeekFrom::End(0)).expect("sought");
+        file.write_all(b"def").expect("written");
+        assert_eq!(crc_of(&file, 3).ok(), Some(crc32fast::hash(b"abc")));
+        for size in [2, 7] {
+            let why = unchanged(&file, size).expect_err("another size");
+            assert_eq!(
+                why.to_string(),
+                "it does not read: its size changed while it was read"
+            );
+        }
+    }
+
+    /// Every definition renamed in place is an addition, an import or a source file is none.
+    #[test]
+    fn only_a_defined_symbol_is_an_addition() {
+        let twin = include_bytes!("../../../tests/fixtures/struct_pointers_O0g");
+        let adds = |file: &[u8]| {
+            let program = object::File::parse(&twin[..]).expect("the program parses");
+            adds_symbols(
+                &program,
+                &object::File::parse(file).expect("the file parses"),
+            )
+        };
+        let renamed = |name: &[u8]| {
+            let mut bytes = twin.to_vec();
+            let at = bytes.windows(name.len()).rposition(|window| window == name);
+            bytes[at.expect("the name") + 1] = b'_';
+            bytes
+        };
+        assert!(!adds(twin));
+        assert!(!adds(&renamed(b"\0crtstuff.c\0")));
+        assert!(!adds(&renamed(b"\0__stack_chk_fail@")));
+        assert!(adds(&renamed(b"\0free_pool\0")));
     }
 
     #[test]

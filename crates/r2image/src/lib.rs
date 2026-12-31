@@ -88,7 +88,7 @@ fn architecture_name(architecture: object::Architecture) -> &'static str {
     }
 }
 
-pub use companion::{CompanionProof, CompanionRefusal, DebugLink, Wanted};
+pub use companion::{Companion, CompanionProof, CompanionRefusal, DebugLink, Wanted};
 pub use loader::minidebug::{BUDGET as MINIDEBUG_BUDGET, MiniDebugRefusal};
 pub use r2abi::statement::*;
 
@@ -644,22 +644,27 @@ impl Opening {
         companion::wanted(&object::File::parse(&*self.data).ok()?)
     }
 
-    /// Take `file`, found under `name`, as the program's debug file where it is proved to be.
+    /// Take `file`, found under `name`, as the program's debug file where it is proved to be and
+    /// adds something. One with DWARF replaces the one taken before; one without is then refused.
     pub fn offer(
         &mut self,
         name: &str,
         file: &std::fs::File,
-    ) -> Result<CompanionProof, CompanionRefusal> {
+    ) -> Result<Companion, CompanionRefusal> {
         let unread = |error: String| CompanionRefusal::Unread(error);
         let program = object::File::parse(&*self.data).map_err(|e| unread(e.to_string()))?;
-        companion::readable(file)?;
+        let size = companion::readable(file)?;
         let held = held::Held::map(file).map_err(|error| unread(error.to_string()))?;
         let debug = object::File::parse(&*held).map_err(|e| unread(e.to_string()))?;
-        let proof = companion::prove(&program, name, &debug, || companion::crc_of(file))?;
-        let decoded = companion::sections_of(&program, &debug)?;
+        let proof = companion::prove(&program, name, &debug, || companion::crc_of(file, size))?;
+        let (dwarf, decoded) = companion::added(&program, &debug)?;
+        companion::unchanged(file, size)?;
+        if self.debug.is_some() && !dwarf {
+            return Err(CompanionRefusal::Another);
+        }
         drop(debug);
         self.debug = Some((held, decoded));
-        Ok(proof)
+        Ok(Companion { proof, dwarf })
     }
 
     /// The program read, with what the debug file taken states as its own.

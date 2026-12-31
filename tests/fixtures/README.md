@@ -96,6 +96,7 @@ for c in zlib zlib-gnu zstd; do
   objcopy --compress-debug-sections=$c ../struct_pointers_O0g struct_pointers_x64_$c
 done
 strip -K main -o struct_pointers_x64_main ../struct_pointers_O0g
+strip -g -o struct_pointers_x64_g ../struct_pointers_O0g
 printf '%s\n' 'struct pair { int first; int second; };' \
   'int total(struct pair *p) { return p->first + p->second; }' > unit.c
 gcc -g -O0 -c unit.c -o relocatable.debug   # GCC 13.3.0; not kept

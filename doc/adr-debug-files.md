@@ -56,8 +56,11 @@ file whatever else is equal:
 - Another machine, class or byte order is refused first. So is a file that is
   not regular, or is larger than 1 GiB: a sparse file states any size for free.
 - A file prelinked or moved to other addresses is refused; nothing is slid.
-- A proved file with a damaged section, or with neither DWARF nor a symbol (a
-  second stripped copy), is refused too, and the search goes on.
+- A proved file with a damaged section is refused too, and so is one that adds
+  nothing: no DWARF, and no symbol the program lacks (a copy of the program).
+- The first proved file with DWARF is used and ends the search; one that adds
+  symbols alone is used only where no file with DWARF follows.
+- A file whose size changes while it is read is refused.
 
 What the proof cannot see:
 
@@ -77,8 +80,11 @@ What the proof cannot see:
 The debug file is not a second source. `r2image` reads its DWARF with the one
 reader. The rows of its `.symtab` join the program's, each section index said
 again in the program's numbering; one name at one address stays one symbol, so
-a table `strip -K` left in part is completed. A stripped program with its debug
-file gives the unstripped build's answer.
+a table `strip -K` left in part is completed. Where the two files name one
+address differently, neither table outranks the other: `is` lists both names,
+and the function takes a global before a local one and then the one that sorts
+first, as with two names in one table. A stripped program with its debug file
+gives the unstripped build's answer.
 
 ## Sections
 

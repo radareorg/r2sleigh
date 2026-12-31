@@ -24,6 +24,7 @@ fn offered(program: &str, file: &str) -> (Result<CompanionProof, CompanionRefusa
     let mut opening = opening(program);
     let file = File::open(fixture(file)).expect("the debug file");
     let answer = opening.offer("under another name", &file);
+    let answer = answer.map(|taken| taken.proof);
     (answer, opening.image().expect("an elf"))
 }
 
@@ -130,7 +131,9 @@ const SIZE: usize = 0x20;
 
 fn answered(name: &str, bytes: &[u8]) -> Result<CompanionProof, CompanionRefusal> {
     let file = File::open(written(name, bytes)).expect("the debug file");
-    opening(PROGRAM).offer("under another name", &file)
+    let taken = opening(PROGRAM).offer("under another name", &file)?;
+    assert_eq!(taken.dwarf, name != "no_dwarf");
+    Ok(taken.proof)
 }
 
 /// DWARF or symbols are enough, a proved file with neither or with a damaged section is refused.
@@ -143,7 +146,10 @@ fn a_proved_file_must_hold_something_that_reads() {
     assert_eq!(answered("no_symtab", &symbolless(debug())), proved);
     assert_eq!(answered("no_dwarf", &nameless(debug())), proved);
     let neither = nameless(symbolless(debug()));
-    assert_eq!(answered("neither", &neither), Err(CompanionRefusal::Empty));
+    assert_eq!(
+        answered("neither", &neither),
+        Err(CompanionRefusal::Nothing)
+    );
     let mut damaged = read("debug_files/struct_pointers_x64_zstd");
     let magic = [0x28, 0xb5, 0x2f, 0xfd];
     let at = damaged.windows(4).position(|window| window == magic);
@@ -161,7 +167,8 @@ fn a_file_over_the_limit_or_not_regular_is_not_read() {
     let file = File::options().write(true).open(&path).expect("opened");
     let offer = |path: &PathBuf| {
         let file = File::open(path).expect("opened");
-        opening(PROGRAM).offer("under another name", &file)
+        let taken = opening(PROGRAM).offer("under another name", &file)?;
+        Ok(taken.proof)
     };
     file.set_len(1 << 30).expect("sparse");
     assert_eq!(offer(&path), Ok(CompanionProof::BuildId));
@@ -178,7 +185,7 @@ fn a_file_over_the_limit_or_not_regular_is_not_read() {
 fn the_crc_is_of_the_whole_file() {
     let offer = |bytes: &[u8]| {
         let file = File::open(written("linked", bytes)).expect("opened");
-        opening(PROGRAM).offer(LINK, &file)
+        opening(PROGRAM).offer(LINK, &file).map(|taken| taken.proof)
     };
     assert_eq!(offer(&read(DEBUG)), Ok(CompanionProof::BuildId));
     let longer = [read(DEBUG), vec![0; 100_000]].concat();
@@ -203,4 +210,38 @@ fn what_a_program_must_state_to_be_searched_for() {
     assert!(program.is_some_and(|wanted| !wanted.relocatable && wanted.link.is_none()));
     let empty = with_section(read(TWIN), ".debug_info", SIZE, 0);
     assert!(wanted("empty_dwarf", &empty).is_some());
+}
+
+/// Symbols the program has add nothing; new ones are kept until a file with DWARF is offered.
+#[test]
+fn a_file_with_dwarf_replaces_one_with_symbols_alone() {
+    let symbols = written(
+        "symbols",
+        &with_section(read(DEBUG), ".debug_info", NAME, 0),
+    );
+    let offer = |opening: &mut Opening, path: &PathBuf| {
+        let file = File::open(path).expect("opened");
+        opening.offer("under another name", &file)
+    };
+    let mut held = opening(TWIN);
+    assert_eq!(offer(&mut held, &symbols), Err(CompanionRefusal::Nothing));
+    let mut held = opening(PROGRAM);
+    assert!(offer(&mut held, &symbols).is_ok_and(|taken| !taken.dwarf));
+    assert_eq!(offer(&mut held, &symbols), Err(CompanionRefusal::Another));
+    assert!(offer(&mut held, &fixture(DEBUG)).is_ok_and(|taken| taken.dwarf));
+    assert_eq!(offer(&mut held, &symbols), Err(CompanionRefusal::Another));
+    let image = held.image().expect("an elf");
+    assert!(image.container().declarations.functions().count() > 0);
+}
+
+/// Sections decompressed for the proof are the image's: each under its own name.
+#[test]
+fn a_compressed_debug_file_declares_what_the_plain_one_does() {
+    let plain = offered(PROGRAM, DEBUG).1;
+    for file in ["_zlib", "_zlib-gnu", "_zstd"] {
+        let (proof, image) = offered(PROGRAM, &format!("{PROGRAM}{file}"));
+        assert_eq!(proof, Ok(CompanionProof::BuildId), "{file}");
+        let declared = &image.container().declarations;
+        assert_eq!(declared, &plain.container().declarations, "{file}");
+    }
 }

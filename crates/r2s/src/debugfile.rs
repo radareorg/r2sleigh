@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use r2image::{CompanionProof, CompanionRefusal, DebugLink, Opening};
+use r2image::{Companion, CompanionRefusal, DebugLink, Opening};
 
 /// Where to look, as `bin.dbginfo` and `dir.debuglink` state it when the program opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,12 +50,12 @@ impl Search {
 pub(crate) struct Found {
     /// What `.gnu_debuglink` states.
     pub link: Option<DebugLink>,
-    pub used: Option<(PathBuf, CompanionProof)>,
+    pub used: Option<(PathBuf, Companion)>,
     /// Each file that was there and is not the program's, or the link itself, and why.
     pub refused: Vec<(String, CompanionRefusal)>,
 }
 
-/// Offer `opening` each file that may be its debug file, until one is proved. One file lookup a
+/// Offer `opening` each file that may be its debug file, until one with DWARF is taken. One file lookup a
 /// candidate: two for each root and name, and two for each name beside the program.
 pub(crate) fn attach(opening: &mut Opening, program: &Path, search: &Search) -> Found {
     let mut found = Found::default();
@@ -99,9 +99,15 @@ pub(crate) fn attach(opening: &mut Opening, program: &Path, search: &Search) -> 
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         match opening.offer(&name, &file) {
-            Ok(proof) => {
-                found.used = Some((path, proof));
-                break;
+            Ok(taken) => {
+                // One with symbols alone gives way to one with DWARF.
+                if let Some((earlier, _)) = found.used.replace((path, taken)) {
+                    let earlier = earlier.display().to_string();
+                    found.refused.push((earlier, CompanionRefusal::Another));
+                }
+                if taken.dwarf {
+                    break;
+                }
             }
             Err(why) => found.refused.push((path.display().to_string(), why)),
         }

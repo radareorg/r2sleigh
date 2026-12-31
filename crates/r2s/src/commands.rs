@@ -748,10 +748,10 @@ fn info(session: &Session) -> Result<String, String> {
         }
     }
     // The debug file and what proves it, then each one refused (D940).
-    if let Some((path, proof)) = &session.debug.used {
+    if let Some((path, taken)) = &session.debug.used {
         row(
             "dbg_file",
-            format!("{} ({})", path.display(), proof.spelled()),
+            format!("{} ({})", path.display(), taken.proof.spelled()),
         );
     }
     for (file, why) in &session.debug.refused {
@@ -784,7 +784,7 @@ fn info(session: &Session) -> Result<String, String> {
 fn debug_link(session: &Session) -> String {
     let debug = &session.debug;
     let used = (debug.used.iter())
-        .map(|(path, proof)| format!("used {} ({})", path.display(), proof.spelled()));
+        .map(|(path, taken)| format!("used {} ({})", path.display(), taken.proof.spelled()));
     let refused = (debug.refused.iter()).map(|(file, why)| format!("refused {file}: {why}"));
     let lines = (debug.link.iter())
         .map(|link| link.name.clone())

@@ -224,7 +224,7 @@ fn a_stripped_copy_is_refused_and_the_right_file_is_found() {
     let program = directory.join(PROGRAM);
     let (said, named) = outcome(&program, &roots(&directory.join("r")));
     assert!(
-        said.contains("holds neither .debug_info nor .symtab"),
+        said.contains("holds no DWARF and no symbol the program lacks"),
         "{said}"
     );
     assert!(
@@ -255,23 +255,80 @@ fn a_damaged_debug_file_is_refused_and_the_right_file_is_found() {
     assert_eq!(named, 1);
 }
 
-/// `strip -K main` leaves one symbol; the debug file's join it, each once. `main` keeps the row
-/// number it has in the program's own table, so `is` is compared without its first column.
+/// `is` without its first column: a symbol keeps the row number of the program's own table, which
+/// `strip` numbered anew.
+fn symbols(of: &Path, settings: &[String]) -> Vec<Vec<String>> {
+    let (_, out, _) = run(of, settings, "is");
+    let row = |line: &str| line.split_whitespace().skip(1).map(str::to_owned).collect();
+    let mut rows: Vec<Vec<String>> = out.lines().map(row).collect();
+    rows.sort();
+    rows
+}
+
+/// The program with its debug file answers as its unstripped build.
+fn answers_as_its_twin(program: &Path, settings: &[String]) {
+    let twin = fixture("../struct_pointers_O0g");
+    assert_eq!(symbols(program, settings), symbols(&twin, &[]));
+    let script = "aflj; pddj @ sym.depth";
+    assert_eq!(run(program, settings, script), run(&twin, &[], script));
+}
+
+/// `strip -K main` leaves one symbol; the debug file's join it, each once.
 #[test]
 fn a_program_that_kept_one_symbol_gets_the_others() {
     let files = [("q", "struct_pointers_x64_main"), ("q.debug", LINKED)];
-    let program = placed("kept_main", &files).join("q");
-    let twin = fixture("../struct_pointers_O0g");
-    let symbols = |of: &Path| {
-        let (_, out, _) = run(of, &[], "is");
-        let row = |line: &str| line.split_whitespace().skip(1).map(str::to_owned).collect();
-        let mut rows: Vec<Vec<String>> = out.lines().map(row).collect();
-        rows.sort();
-        rows
-    };
-    assert_eq!(symbols(&program), symbols(&twin));
-    let script = "aflj; pddj @ sym.depth";
-    assert_eq!(run(&program, &[], script), run(&twin, &[], script));
+    answers_as_its_twin(&placed("kept_main", &files).join("q"), &[]);
+}
+
+/// `strip -g` leaves every symbol. The program's own copy adds none, and the DWARF is found.
+#[test]
+fn a_copy_with_the_same_symbols_does_not_end_the_search() {
+    let copy = ".debug/struct_pointers_x64_g";
+    let program = "struct_pointers_x64_g";
+    let files = [
+        (program, program),
+        (copy, program),
+        ("r/struct_pointers_x64_g.debug", LINKED),
+    ];
+    let directory = placed("same_symbols", &files);
+    let settings = roots(&directory.join("r"));
+    let (said, _) = outcome(&directory.join(program), &settings);
+    assert!(said.contains("no symbol the program lacks"), "{said}");
+    assert!(
+        said.contains("r/struct_pointers_x64_g.debug (build-id)"),
+        "{said}"
+    );
+    answers_as_its_twin(&directory.join(program), &settings);
+}
+
+/// A file with new symbols and no DWARF is used only where none with DWARF follows.
+#[test]
+fn a_file_with_symbols_alone_gives_way_to_dwarf() {
+    let copy = ".debug/struct_pointers_x64";
+    let symbols = "struct_pointers_x64_g";
+    let files = [
+        (PROGRAM, PROGRAM),
+        (copy, symbols),
+        ("r/struct_pointers_x64.debug", LINKED),
+    ];
+    let directory = placed("symbols_alone", &files);
+    let program = directory.join(PROGRAM);
+    let (said, named) = outcome(&program, &roots(&directory.join("absent")));
+    assert!(
+        said.contains(".debug/struct_pointers_x64 (build-id)"),
+        "{said}"
+    );
+    assert_eq!(named, 1);
+    let (said, named) = outcome(&program, &roots(&directory.join("r")));
+    assert!(
+        said.contains("holds no DWARF, and another file is used"),
+        "{said}"
+    );
+    assert!(
+        said.contains("r/struct_pointers_x64.debug (build-id)"),
+        "{said}"
+    );
+    assert_eq!(named, 1);
 }
 
 /// Neither a size nor a kind of file is worth reading 3 GB or waiting for a writer.
