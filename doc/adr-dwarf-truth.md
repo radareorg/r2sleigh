@@ -399,8 +399,9 @@ mnemonic with each combination of operand kinds and widths, on AArch64 every val
 must assemble a form and unicorn 2.1.4 must run it; a form that one of the two refuses has no row. One instruction runs with
 random registers and memory, and again with one register or one stack slot changed. A register or byte that changes with a
 value must carry that value in the model, a value the model states must be the one the machine has, and every byte accessed
-must be stated. 11,496 forms were checked, 2,353 of x86-64 and 9,143 of AArch64, and none is wrong now. The check found, for
-one, that an 8-bit `mul` had been stated to write `rdx`.
+must be stated. 11,496 forms ran, 2,353 of x86-64 and 9,143 of AArch64. 11,199 were compared and none is wrong now; the other
+297 move the stack pointer by an amount the model does not take, so they always end the proof. The check found, for one, that
+an 8-bit `mul` had been stated to write `rdx`.
 
 So AVX, SHA and `syscall` have no row on x86-64, and `svc`, SVE, authenticated calls and returns, `hvc`, `dc zva` and most
 system registers have none on AArch64. Four SSE loads (`cvtdq2pd`, `cvtps2pd`, `roundsd`, `roundss`) read more in unicorn
