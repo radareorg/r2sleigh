@@ -9,6 +9,7 @@ use r2image::{CompanionProof, CompanionRefusal, Image, Opening, SourceLanguage};
 const PROGRAM: &str = "debug_files/struct_pointers_x64";
 const DEBUG: &str = "debug_files/struct_pointers_x64.debug";
 const TWIN: &str = "struct_pointers_O0g";
+const LINK: &str = "struct_pointers_x64.debug";
 
 fn fixture(name: &str) -> PathBuf {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures");
@@ -59,7 +60,7 @@ fn a_refused_file_changes_nothing() {
     assert_eq!(image.container().declarations.functions().count(), 0);
 }
 
-/// Its own `.symtab` stays the only table: the debug file's rows are not added to it.
+/// The debug file's rows join its own, and a row both tables hold is one symbol.
 #[test]
 fn a_program_with_a_symbol_table_keeps_it() {
     let (proof, image) = offered(TWIN, DEBUG);
@@ -72,7 +73,7 @@ fn a_program_with_a_symbol_table_keeps_it() {
 fn an_opening_says_which_debug_file_completes_it() {
     let wanted = opening(PROGRAM).wanted().expect("it holds no DWARF");
     let link = wanted.link.expect("a link").expect("a file name");
-    assert_eq!(link.name, "struct_pointers_x64.debug");
+    assert_eq!(link.name, LINK);
     assert_eq!(wanted.build_id.map(|id| id.len()), Some(40));
     assert_eq!(opening(TWIN).wanted(), None);
 }
@@ -91,4 +92,115 @@ fn an_image_lists_the_debug_sections_that_do_not_read() {
     assert_eq!(*section, ".debug_info");
     assert!(why.contains("zstd"), "{why}");
     assert_eq!(image.container().declarations.functions().count(), 0);
+}
+
+fn read(name: &str) -> Vec<u8> {
+    std::fs::read(fixture(name)).expect("read")
+}
+
+/// `bytes` as a file of this test's own.
+fn written(name: &str, bytes: &[u8]) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, bytes).expect("written");
+    path
+}
+
+/// `field`, at its offset in the ELF64 header of the section named `name`, set to `value`.
+fn with_section(mut bytes: Vec<u8>, name: &str, field: usize, value: u32) -> Vec<u8> {
+    let word = |at: usize, size: usize| {
+        let held = &bytes[at..at + size];
+        held.iter()
+            .rev()
+            .fold(0, |value, byte| value << 8 | usize::from(*byte))
+    };
+    let (table, names) = (word(0x28, 8), word(0x3e, 2));
+    let strings = word(table + names * 64 + 0x18, 8);
+    let spelled = [name.as_bytes(), b"\0"].concat();
+    let header = (0..word(0x3c, 2))
+        .map(|index| table + index * 64)
+        .find(|header| bytes[strings + word(*header, 4)..].starts_with(&spelled))
+        .expect("the section");
+    bytes[header + field..][..4].copy_from_slice(&value.to_le_bytes());
+    bytes
+}
+
+const NAME: usize = 0;
+const KIND: usize = 4;
+const SIZE: usize = 0x20;
+
+fn answered(name: &str, bytes: &[u8]) -> Result<CompanionProof, CompanionRefusal> {
+    let file = File::open(written(name, bytes)).expect("the debug file");
+    opening(PROGRAM).offer("under another name", &file)
+}
+
+/// DWARF or symbols are enough, a proved file with neither or with a damaged section is refused.
+#[test]
+fn a_proved_file_must_hold_something_that_reads() {
+    let debug = || read(DEBUG);
+    let proved = Ok(CompanionProof::BuildId);
+    let nameless = |bytes| with_section(bytes, ".debug_info", NAME, 0);
+    let symbolless = |bytes| with_section(bytes, ".symtab", KIND, 1);
+    assert_eq!(answered("no_symtab", &symbolless(debug())), proved);
+    assert_eq!(answered("no_dwarf", &nameless(debug())), proved);
+    let neither = nameless(symbolless(debug()));
+    assert_eq!(answered("neither", &neither), Err(CompanionRefusal::Empty));
+    let mut damaged = read("debug_files/struct_pointers_x64_zstd");
+    let magic = [0x28, 0xb5, 0x2f, 0xfd];
+    let at = damaged.windows(4).position(|window| window == magic);
+    damaged[at.expect("a zstd frame")] ^= 1;
+    let Err(CompanionRefusal::Unread(why)) = answered("damaged", &damaged) else {
+        panic!("a damaged section was taken");
+    };
+    assert!(why.starts_with(".debug_info: invalid zstd"), "{why}");
+}
+
+/// The type and the size are judged before a byte is read; the file is sparse.
+#[test]
+fn a_file_over_the_limit_or_not_regular_is_not_read() {
+    let path = written("at_the_limit", &read(DEBUG));
+    let file = File::options().write(true).open(&path).expect("opened");
+    let offer = |path: &PathBuf| {
+        let file = File::open(path).expect("opened");
+        opening(PROGRAM).offer("under another name", &file)
+    };
+    file.set_len(1 << 30).expect("sparse");
+    assert_eq!(offer(&path), Ok(CompanionProof::BuildId));
+    file.set_len((1 << 30) + 1).expect("sparse");
+    let why = "it is 1073741825 bytes, over the 1073741824-byte limit";
+    assert_eq!(offer(&path), Err(CompanionRefusal::Unread(why.to_owned())));
+    let directory = offer(&fixture("debug_files"));
+    let why = "it is no regular file".to_owned();
+    assert_eq!(directory, Err(CompanionRefusal::Unread(why)));
+}
+
+/// Under the linked name the CRC is compared with the whole file, whatever was read of it before.
+#[test]
+fn the_crc_is_of_the_whole_file() {
+    let offer = |bytes: &[u8]| {
+        let file = File::open(written("linked", bytes)).expect("opened");
+        opening(PROGRAM).offer(LINK, &file)
+    };
+    assert_eq!(offer(&read(DEBUG)), Ok(CompanionProof::BuildId));
+    let longer = [read(DEBUG), vec![0; 100_000]].concat();
+    assert!(matches!(
+        offer(&longer),
+        Err(CompanionRefusal::DebugLink { .. })
+    ));
+}
+
+/// A program is searched for whatever it states, an object file only where it states something.
+#[test]
+fn what_a_program_must_state_to_be_searched_for() {
+    let wanted = |name: &str, bytes: &[u8]| {
+        let opening = Opening::open(written(name, bytes)).expect("it maps");
+        opening.wanted()
+    };
+    let relocatable = opening("debug_files/relocatable.o").wanted();
+    assert!(relocatable.is_some_and(|wanted| wanted.relocatable && wanted.link.is_some()));
+    let unlinked = with_section(read(PROGRAM), ".gnu_debuglink", NAME, 0);
+    let silent = with_section(unlinked, ".note.gnu.build-id", KIND, 1);
+    let program = wanted("silent", &silent);
+    assert!(program.is_some_and(|wanted| !wanted.relocatable && wanted.link.is_none()));
+    let empty = with_section(read(TWIN), ".debug_info", SIZE, 0);
+    assert!(wanted("empty_dwarf", &empty).is_some());
 }
