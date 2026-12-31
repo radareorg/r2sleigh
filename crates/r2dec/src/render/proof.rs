@@ -478,6 +478,12 @@ fn floor_cause(cause: &r2source::SourceFloorCause) -> String {
         C::HandedOn(U::Unstated(at) | U::Floor(at) | U::Stated(at)) => {
             format!("a register past them reaches the call to {at:#x}")
         }
+        C::HandedAbove(U::Indirect) => {
+            "a register past them stands above an argument of an indirect call".into()
+        }
+        C::HandedAbove(U::Unstated(at) | U::Floor(at) | U::Stated(at)) => {
+            format!("a register past them stands above an argument of the call to {at:#x}")
+        }
         C::Unplaced(_) => "a declared parameter has no location".into(),
         C::AssignedByType => "the convention assigns registers by each argument's type".into(),
     }
@@ -1094,6 +1100,25 @@ fn count_body_statements(stmts: &[CStmt]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A floor says whether a register reaches a call or stands above one of its arguments.
+    #[test]
+    fn a_floor_cause_names_its_call() {
+        use r2source::{SourceFloorCause as C, SourceUnprovenCall as U};
+        let causes = [
+            C::HandedOn(U::Stated(0x40)),
+            C::HandedAbove(U::Stated(0x40)),
+            C::HandedAbove(U::Indirect),
+        ];
+        assert_eq!(
+            causes.each_ref().map(floor_cause),
+            [
+                "a register past them reaches the call to 0x40",
+                "a register past them stands above an argument of the call to 0x40",
+                "a register past them stands above an argument of an indirect call",
+            ]
+        );
+    }
 
     /// The lead clause counts the residuals and names what no applied declaration states.
     #[test]

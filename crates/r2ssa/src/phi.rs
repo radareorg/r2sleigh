@@ -572,9 +572,8 @@ impl LiveIn {
                 Some(families) => families.lane_lsb_byte(root, root.offset + byte as u64, 1),
                 None => byte as u64,
             })
-            .fold(0, |dead, byte| {
-                dead | 1u64.checked_shl(byte as u32).unwrap_or(0)
-            })
+            .map(|byte| 1u64.checked_shl(byte as u32).unwrap_or(0))
+            .sum()
     }
 }
 
@@ -717,6 +716,7 @@ enum LivenessBoundary {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use r2il::{MemoryOrdering, R2ILBlock, R2ILOp, SpaceId, Varnode};
 
     fn varnode(space: SpaceId, offset: u64, size: u32) -> Varnode {
@@ -800,6 +800,76 @@ mod tests {
                 })),
             ),
         ]
+    }
+
+    /// One arm writes two registers and the join reads bytes 8 to 15 of the wide one alone: its merge
+    /// stays, dead in every other byte, and the merge of the register nothing reads is dropped.
+    #[test]
+    fn a_kept_merge_is_dead_in_the_bytes_nothing_reads_and_a_dead_merge_is_dropped() {
+        const WIDE: u64 = 0x100;
+        const UNREAD: u64 = 0x200;
+        const JOIN: u64 = 0x1008;
+        let register = |offset, size| varnode(SpaceId::Register, offset, size);
+        let set = |dst: Varnode| R2ILOp::Copy {
+            src: varnode(SpaceId::Const, 1, dst.size),
+            dst,
+        };
+        let block = |addr, ops| R2ILBlock {
+            addr,
+            size: 4,
+            ops,
+            ..Default::default()
+        };
+        let past = R2ILOp::CBranch {
+            target: varnode(SpaceId::Ram, JOIN, 8),
+            cond: register(0x300, 1),
+        };
+        let both = || vec![set(register(WIDE, 64)), set(register(UNREAD, 8))];
+        let read = R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: varnode(SpaceId::Const, 0x9000, 8),
+            val: register(WIDE + 8, 8),
+            ordering: r2il::AccessOrdering::Plain,
+        };
+        let end = R2ILOp::Return {
+            target: varnode(SpaceId::Const, 0, 8),
+        };
+        let cfg = CFG::from_blocks(&[
+            block(0x1000, [both(), vec![past]].concat()),
+            block(0x1004, both()),
+            block(JOIN, vec![read, end]),
+        ])
+        .expect("a graph");
+        let families =
+            RegisterFamilyInfo::from_register_storages([("wide", WIDE, 64), ("unread", UNREAD, 8)]);
+        let naming = IdentityNaming {
+            reg_names: None,
+            families: Some(&families),
+        };
+        let control = &crate::control::UncheckedSsaWorkControl;
+        let definitions = collect_defs_from_cfg_with_names_storage_and_control(
+            &cfg,
+            None,
+            Some(&families),
+            control,
+        )
+        .expect("no limit");
+        let live_in = live_in_by_block(&cfg, &CallWrites::default(), &[], naming, &definitions);
+        let domtree = DomTree::compute(&cfg);
+        let phis =
+            PhiPlacement::compute_with_storage_and_control(&cfg, &domtree, &definitions, control)
+                .expect("no limit")
+                .retain_live(&cfg, &live_in, Some(&families));
+        let cell = |offset| {
+            (definitions.keys())
+                .position(|identity| identity.storage.offset == offset)
+                .expect("a defined register")
+        };
+        let kept = (phis.get_phis(&cfg, JOIN).iter())
+            .map(|phi| (phi.cell, phi.dead))
+            .collect::<Vec<_>>();
+        assert_eq!(kept, [(cell(WIDE), !0xff00)]);
+        assert_eq!(phis.pruned(&cfg, JOIN), [cell(UNREAD)]);
     }
 
     /// A register a loop reads on entry and writes only through a conditional

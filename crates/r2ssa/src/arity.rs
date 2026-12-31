@@ -21,7 +21,8 @@ pub const WITNESS: bool = cfg!(debug_assertions);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandedEntry {
     pub slot: usize,
-    pub entries: IdSet<SlotId>,
+    /// One set for every slot a single register read fills.
+    pub entries: std::sync::Arc<IdSet<SlotId>>,
 }
 
 /// The hand-on marks of one call, each slot a `CallUse` of it fills.
@@ -64,6 +65,9 @@ pub struct Column {
     pub written: IdSet<SlotId>,
     /// A body call's slots, each with the entry slots the value found there carries.
     pub feeds: Box<[IdSet<SlotId>]>,
+    /// A body call's slots, each with the entry slots whose bytes stand in its register above it:
+    /// the callee's row states no read there, so none is proven or ruled out (D971). Empty where none.
+    pub above: Box<[IdSet<SlotId>]>,
     /// A body call's found slots whose value may be read back from memory, so may carry any opaque
     /// slot's entry value (D694).
     pub loaded: IdSet<SlotId>,
@@ -642,7 +646,7 @@ struct Sections {
 
 /// Each slot's calls that may read it, sorted, and whether one is a walked body's (D694).
 struct Reached {
-    calls: Vec<Vec<SourceUnprovenCall>>,
+    calls: Vec<Vec<SourceFloorCause>>,
     to_a_body: Vec<bool>,
 }
 
@@ -733,8 +737,13 @@ fn reached_by_calls(
         };
         for (at, calls) in reached.iter_mut().enumerate() {
             if reaches(skeleton, column, at, may) {
-                calls.push(named);
+                calls.push(SourceFloorCause::HandedOn(named));
                 to_a_body[at] |= matches!(column.callee, Callee::Body(_));
+            }
+            let slot = SlotId::from_index(at);
+            let mut above = column.above.iter().enumerate();
+            if above.any(|(read, entries)| entries.contains(slot) && may.reads(read)) {
+                calls.push(SourceFloorCause::HandedAbove(named));
             }
         }
     }
@@ -815,7 +824,7 @@ fn settle_section(
         if matches!(used, SlotUse::Unread | SlotUse::Homed { .. })
             && let Some(first) = reached[at].first()
         {
-            *used = SlotUse::Unknown(SourceFloorCause::HandedOn(*first));
+            *used = SlotUse::Unknown(*first);
         }
     }
     // Every slot past the count names each call of unproven arity it may be handed (D37):
@@ -823,9 +832,9 @@ fn settle_section(
     if probed {
         for at in range.start + count..range.end {
             if let Some(first) = reached[at].first() {
-                uses[at] = SlotUse::Unknown(SourceFloorCause::HandedOn(*first));
+                uses[at] = SlotUse::Unknown(*first);
             }
-            causes.extend(reached[at].iter().copied().map(SourceFloorCause::HandedOn));
+            causes.extend(reached[at].iter().copied());
         }
     }
     // What the body, or a call it hands one to, may read of the section: each slot a use may
@@ -1545,11 +1554,7 @@ impl RawReads {
             let returned = crate::liveout::ReturnReach::over(func, graph, &[lane]);
             back.extend((returned.iter()).map(|value| (value, crate::bytes::ByteMask::All)));
         }
-        roots.extend(
-            handed_back_roots(graph, back, homes, kept)
-                .into_iter()
-                .map(|(value, _)| value),
-        );
+        listed.extend(handed_back_roots(graph, back, homes, kept));
         let roots = (roots
             .into_iter()
             .map(|root| (root, crate::bytes::ByteMask::All)))
@@ -1902,7 +1907,6 @@ pub(crate) struct Handing {
     /// Each unread slot's entry values, with the slots each overlaps.
     entries: crate::dense::IdMap<crate::ValueId, IdSet<SlotId>>,
     marks: crate::dense::IdMap<crate::ValueId, IdSet<SlotId>>,
-    homes: Homes,
 }
 
 /// Each `pending` value's mark carried forward to every output it feeds, to a fixpoint: a mark
@@ -1955,16 +1959,11 @@ impl Handing {
         }
         let mut marks = entries.clone();
         spread_marks(graph, &mut marks, pending, registers.len());
-        let homes = Homes::of_registers(machine_context);
-        Self {
-            entries,
-            marks,
-            homes,
-        }
+        Self { entries, marks }
     }
 
     /// Each `CallUse` in `reads` by the slots it fills, with the unread entry slots reaching a byte of
-    /// the slot: the mark, confirmed by a closure where the body wrote it. O(reads × R × (V + E)).
+    /// it: the mark, confirmed by a closure where the body wrote it. O(reads × R × (V + E)).
     pub(crate) fn at(
         &self,
         graph: &crate::graph::SsaGraph,
@@ -1989,30 +1988,34 @@ impl Handing {
                 _ = mark.contains(slot).then(|| fed.insert(slot));
                 HandedEntry {
                     slot: at,
-                    entries: fed,
+                    entries: std::sync::Arc::new(fed),
                 }
             };
             match graph.def_inst(*src) {
                 None => handed.extend(filled.map(own)),
-                Some(_) => handed.extend(filled.map(|(at, slot)| {
-                    let root = (*src, listed_bytes(*storage, slot, self.homes));
-                    let entries = self.reached_from(graph, registers.len(), root);
-                    HandedEntry { slot: at, entries }
-                })),
+                // Every byte the call is handed: one above the slot is the floor's (`Column::above`).
+                Some(_) => {
+                    let entries = self.reached_from(graph, registers.len(), *src);
+                    let entries = std::sync::Arc::new(entries);
+                    handed.extend(filled.map(|(at, _)| HandedEntry {
+                        slot: at,
+                        entries: std::sync::Arc::clone(&entries),
+                    }));
+                }
             }
         }
         handed.retain(|handed| !handed.entries.is_empty());
         handed.into_boxed_slice()
     }
 
-    /// The unread entry slots whose values one closure from `root`'s bytes reaches a byte of. O(V + E).
+    /// The unread entry slots whose values one closure from `root` reaches a byte of. O(V + E).
     fn reached_from(
         &self,
         graph: &crate::graph::SsaGraph,
         slots: usize,
-        root: (crate::ValueId, crate::bytes::ByteMask),
+        root: crate::ValueId,
     ) -> IdSet<SlotId> {
-        let root = (root.0, root.1, crate::edge_fold::ALL);
+        let root = (root, crate::bytes::ByteMask::All, crate::edge_fold::ALL);
         let closure = crate::bytes::closure_under(graph, [root]);
         let mut fed = IdSet::new(slots);
         let reached = (closure.bytes.iter()).filter(|(_, bytes)| !bytes.is_empty());
@@ -2479,6 +2482,7 @@ mod tests {
             feeds: (0..4)
                 .map(|at| set(&[at][..usize::from(untouched.contains(&at))]))
                 .collect(),
+            above: Box::default(),
             loaded: IdSet::new(4),
             stack: Box::new([StackHome {
                 offset: 0,
@@ -3311,6 +3315,7 @@ mod tests {
                         false => IdSet::new(3),
                     })
                     .collect(),
+                above: Box::default(),
                 loaded: IdSet::new(3),
                 stack: Box::default(),
                 formats: Box::default(),

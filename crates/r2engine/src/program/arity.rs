@@ -1141,6 +1141,7 @@ mod tests {
                 feeds: (0..3)
                     .map(|at| set(&[at][..usize::from(untouched.contains(&at))]))
                     .collect(),
+                above: Box::default(),
                 loaded: IdSet::new(3),
                 stack: Box::default(),
                 formats: Box::default(),
@@ -1291,7 +1292,7 @@ mod tests {
         let mut b = body(B, [read(), SlotUse::Unread, SlotUse::Unread], A, &[]);
         let handed = r2ssa::arity::HandedEntry {
             slot: 1,
-            entries: set(&[1]),
+            entries: std::sync::Arc::new(set(&[1])),
         };
         b.columns[0].handed = Some(Box::new([handed]));
         let both = solved(&[a, b]);

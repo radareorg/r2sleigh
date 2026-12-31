@@ -302,14 +302,14 @@ fn skeleton(name: &str) -> std::sync::Arc<r2ssa::arity::AritySkeleton> {
     (boundary.and_then(|boundary| boundary.skeleton.clone())).expect("a skeleton")
 }
 
-/// A1 follows the bytes the callee's slot holds: a row that lacks XMM0 is broken where MOVHPS keeps
-/// the caller's lower half, and holds where UNPCKLPD leaves the caller's double above the slot.
+/// Without XMM0 in its row a body is broken where MOVHPS keeps the caller's lower half, which the
+/// callee's slot holds, and where UNPCKLPD leaves the caller's double above that slot: a floor.
 #[test]
 fn a1_names_a_lost_slot_whose_bytes_the_callee_reads() {
     use r2ssa::arity::{CalleeArity, WITNESS, settle, uncontained};
     use r2ssa::body_boundary::SlotId;
     use r2ssa::dense::DenseId;
-    for (name, holds) in [("high", false), ("upper", true)] {
+    for (name, read) in [("high", true), ("upper", false)] {
         let body = skeleton(name);
         let float = (body.registers.iter())
             .position(|(class, _)| *class == r2source::convention::SlotClass::Float)
@@ -324,14 +324,19 @@ fn a1_names_a_lost_slot_whose_bytes_the_callee_reads() {
         }
         let states = |entry| (entry == BASE).then(|| stated.clone());
         let mut settled = settle(&body, &states);
-        assert_eq!(settled.may_read.contains(xmm0), !holds, "{name}");
+        assert!(settled.may_read.contains(xmm0), "{name}");
+        assert_eq!(settled.uses[float].proves(), read, "{name}");
+        let above = (settled.floor.iter().flat_map(|floor| floor.causes()))
+            .any(|cause| matches!(cause, r2source::SourceFloorCause::HandedAbove(_)));
+        assert_eq!(above, !read, "{name}");
+        let silent = uncontained(&body, &settled, &states);
+        assert!(silent.is_none_or(|found| found.is_empty()), "{name}");
         settled.may_read.remove(xmm0);
         let found = uncontained(&body, &settled, &states);
         assert_eq!(found.is_some(), WITNESS);
         if let Some(found) = found {
             let lost = [(r2ssa::CallSiteId(0), vec![float])];
-            let expected = if holds { &[][..] } else { &lost[..] };
-            assert_eq!(found.handed, expected, "{name}");
+            assert_eq!(found.handed, lost, "{name}");
         }
     }
 }

@@ -374,6 +374,10 @@ mod tests {
         check.merge(0, bytes(8, 8));
         assert!(!misnames(&check, 0, 8));
         assert!(misnames(&check, 8, 8));
+        // Past the merge the dropped one still stands; past its block nothing is misnamed.
+        check.leave_definition(0, None);
+        assert!(misnames(&check, 0, 8));
         check.leave_pruned(&[0]);
+        assert!(!misnames(&check, 0, 64));
     }
 }

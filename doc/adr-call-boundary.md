@@ -1748,4 +1748,4 @@ A whole write answers for every byte, a write of part for its own bytes and for 
 A read of a byte its version does not answer for is an error.
 Two tests hold this for every lane of a register of up to 8 bytes, in both byte orders, at a join and in a loop, and a dropped merge is found against a plain model of the bytes for every lane up to 4 bytes.
 The check keeps one entry for each definition and each dropped merge that is open on the dominator path, so it adds O(1) to each step of renaming and needs no pass of its own.
-It holds for every function such a build prepares, in tests, in the CI gates and by hand; a release build has none of it.
+It holds for every function such a build prepares, in tests, in the CI gates and by hand; in a release build it holds no cells and cannot fire.

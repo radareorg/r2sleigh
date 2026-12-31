@@ -365,6 +365,8 @@ pub enum SourceFloorCause {
     Unplaced(SourceUnplacedClass),
     /// The convention assigns registers by each argument's type, which no profile reads (D744).
     AssignedByType,
+    /// Entry bytes stand in a register this call reads a slot of, above that slot (D971).
+    HandedAbove(SourceUnprovenCall),
 }
 
 /// Why a call may read argument locations past the parameters its contract lists (D411).
@@ -399,11 +401,18 @@ pub struct SourceArityFloor {
 }
 
 impl SourceArityFloor {
-    /// The floor those causes make, or `None` where there are none and the arity is exact.
+    /// The floor those causes make, or `None` where there are none and the arity is exact. A call
+    /// that may be handed a slot is named for that alone, not for the bytes above one too.
     pub fn of(causes: impl IntoIterator<Item = SourceFloorCause>) -> Option<Self> {
         let causes: BTreeSet<_> = causes.into_iter().collect();
+        let named = |cause: &&SourceFloorCause| match cause {
+            SourceFloorCause::HandedAbove(call) => {
+                !causes.contains(&SourceFloorCause::HandedOn(*call))
+            }
+            _ => true,
+        };
         (!causes.is_empty()).then(|| Self {
-            causes: causes.into_iter().collect(),
+            causes: causes.iter().filter(named).copied().collect(),
             past: None,
         })
     }
@@ -3512,6 +3521,26 @@ mod tests {
         let top = register_storage(u64::MAX - 3, 8);
         assert!(!top.overlaps(rax));
         assert!(top.overlaps(register_storage(u64::MAX, 1)));
+    }
+
+    /// A floor names each call once: entry bytes above a slot are its cause only where no whole slot
+    /// may reach the same call. No cause makes no floor.
+    #[test]
+    fn a_floor_names_a_call_for_a_slot_before_the_bytes_above_one() {
+        use SourceFloorCause::{HandedAbove, HandedOn, Homed};
+        let (f, g) = (
+            SourceUnprovenCall::Stated(0x1000),
+            SourceUnprovenCall::Stated(0x2000),
+        );
+        let floor = SourceArityFloor::of([HandedAbove(g), HandedAbove(f), HandedOn(f), Homed]);
+        let causes = floor.expect("a floor").causes().to_vec();
+        assert_eq!(causes.len(), 3);
+        assert!(
+            [HandedOn(f), HandedAbove(g), Homed]
+                .iter()
+                .all(|cause| causes.contains(cause))
+        );
+        assert_eq!(SourceArityFloor::of([]), None);
     }
 
     /// A call reads past the parameters what one helper says: nothing where they bound it, the

@@ -3405,6 +3405,7 @@ fn arity_skeleton(
         let reached = column.reached_by((&kept, uses), !area_fed.is_empty());
         if let (Callee::Body(_), true, Some(walk)) = (callee, reached, walk) {
             feed_registers(&mut around, &mut column, walk);
+            feed_above(&around, &opaque, &mut column, walk.0, boundary.at);
             feed_stack(&around, &mut column, boundary.at, stack_pointer.as_mut());
         }
         columns.push(column);
@@ -3465,6 +3466,8 @@ struct Around<'a> {
     walks: crate::semantic::ReachingWalks,
     arrivals: Option<crate::dense::IdSet<crate::ValueId>>,
     dependents: Option<Dependents>,
+    /// Where a call reaches a walked body, the register this body names each slot's bytes under.
+    roots: Vec<CanonicalStorageId>,
     /// What a transfer spends of the stack, and each argument-area read a value may carry.
     area: (i64, &'a [crate::ValueId]),
 }
@@ -3494,6 +3497,11 @@ impl<'a> Around<'a> {
             walks: crate::semantic::ReachingWalks::default(),
             arrivals: calls_a_body.then(|| crate::semantic::arrival_merges(body.graph)),
             dependents: calls_a_body.then(|| dependents_of(body.graph, (registers, uses), area.1)),
+            roots: if calls_a_body {
+                roots_of(body.graph, registers)
+            } else {
+                Vec::new()
+            },
             area,
         }
     }
@@ -3508,6 +3516,27 @@ impl<'a> Around<'a> {
         use crate::dense::DenseId;
         crate::body_boundary::SlotId::from_index(self.registers.len() + self.area.1.len())
     }
+}
+
+/// The widest register a value of the body has over each slot: the root renaming gives the family
+/// (doc/adr-register-identity.md). O(values × R).
+fn roots_of(
+    graph: &SsaGraph,
+    registers: &[(SlotClass, CanonicalStorageId)],
+) -> Vec<CanonicalStorageId> {
+    let mut roots = registers.iter().map(|(_, slot)| *slot).collect::<Vec<_>>();
+    for storage in graph
+        .values
+        .iter()
+        .filter_map(|value| value.canonical_storage)
+    {
+        for root in &mut roots {
+            if storage.size > root.size && storage.overlaps(*root) {
+                *root = storage;
+            }
+        }
+    }
+    roots
 }
 
 /// The slots a caller-supplied value moved past merges overlaps: each stays reachable by any call.
@@ -3588,6 +3617,7 @@ fn column_at(
         found: IdSet::new(slots),
         written: IdSet::new(slots),
         feeds: Box::default(),
+        above: Box::default(),
         loaded: IdSet::new(slots),
         stack: Box::default(),
         formats: Box::default(),
@@ -3727,6 +3757,123 @@ fn feed_registers(
     column.feeds = feeds.into_boxed_slice();
     column.formats = formats.into_boxed_slice();
     column.constants = constants.into_boxed_slice();
+}
+
+/// The values standing in the registers the transfer at `at` takes, each with its register: a
+/// call's `CallUse`s, and what reaches a tail transfer, which mints none (D971).
+fn taken_registers(
+    around: &Around<'_>,
+    tail: bool,
+    at: crate::InstId,
+) -> Vec<(crate::ValueId, CanonicalStorageId)> {
+    let graph = around.body.graph;
+    if tail {
+        let mut roots = around.roots.clone();
+        roots.sort_unstable();
+        roots.dedup();
+        let reaching = |roots| definitions_reaching(graph, roots, at);
+        return roots.chunks(32).flat_map(reaching).collect();
+    }
+    let reads = graph.call_boundary_reads(at).into_iter();
+    let taken = reads.filter_map(|read| match graph.op(read) {
+        Some(crate::SSAOp::CallUse { src, storage }) => Some((*src, *storage)),
+        _ => None,
+    });
+    taken.collect()
+}
+
+/// Every definition of the at most 32 `roots`, a call's clobber included, that reaches `at` on some
+/// path, and each narrower one on the way: a merge nothing reads keeps no phi. One walk, O(R × ops).
+fn definitions_reaching(
+    graph: &SsaGraph,
+    roots: &[CanonicalStorageId],
+    at: crate::InstId,
+) -> Vec<(crate::ValueId, CanonicalStorageId)> {
+    let mut found = Vec::new();
+    let (Some(from), Some((_, ordinal))) =
+        (graph.inst(at).map(|inst| inst.block), graph.walk_start(at))
+    else {
+        return found;
+    };
+    // A bit for each root still looked for; a block is walked again only for roots new to it, and
+    // the jump's own block whole where a loop comes back to it.
+    let all = (roots.iter().enumerate()).fold(0u32, |all, (bit, _)| all | 1 << bit);
+    let mut entered = crate::dense::IdVec::filled(graph.blocks.len(), 0u32);
+    let insts = graph.op_insts(from).get(..ordinal).unwrap_or_default();
+    let mut pending = vec![(from, insts, all)];
+    while let Some((block, insts, mut open)) = pending.pop() {
+        let phis = graph.phi_insts(block).iter().rev();
+        let written = (insts.iter().rev().chain(phis))
+            .filter_map(|inst| graph.inst(*inst))
+            .filter_map(|inst| Some((inst.output?, graph.written_storage(inst)?)));
+        for (value, storage) in written {
+            let over = (roots.iter().enumerate())
+                .filter(|(bit, root)| open >> bit & 1 == 1 && storage.overlaps(**root));
+            let (mut met, mut whole) = (false, 0);
+            over.for_each(|(bit, root)| {
+                met = true;
+                whole |= u32::from(storage.size >= root.size) << bit;
+            });
+            if met {
+                found.push((value, storage));
+            }
+            open &= !whole;
+            if open == 0 {
+                break;
+            }
+        }
+        let before = graph.block(block).filter(|_| open != 0);
+        for predecessor in before.map_or(&[][..], |block| &block.predecessors) {
+            let new = open & !entered[*predecessor];
+            if new != 0 {
+                entered[*predecessor] |= new;
+                pending.push((*predecessor, graph.op_insts(*predecessor), new));
+            }
+        }
+    }
+    found
+}
+
+/// What stands in each register the transfer at `at` takes, outside every slot (D971); nothing for an
+/// untouched one (doc/adr-cold-closure.md, "Limit above the slot"). O(taken × R).
+fn feed_above(
+    around: &Around<'_>,
+    opaque: &crate::dense::IdSet<crate::body_boundary::SlotId>,
+    column: &mut crate::arity::Column,
+    context: &crate::SourceMachineContext,
+    at: crate::InstId,
+) {
+    use crate::dense::{DenseId, IdSet};
+    let Some(dependents) = &around.dependents else {
+        return;
+    };
+    let slots = around.registers.len();
+    let homes = crate::arity::Homes::of_registers(Some(context));
+    let mut above = Vec::new();
+    for (value, storage) in taken_registers(around, column.tail, at) {
+        let held = |(_, slot): &(SlotClass, CanonicalStorageId)| storage.overlaps(*slot);
+        let whole = crate::bytes::ByteMask::whole(storage.size);
+        let covered = around.registers.iter().filter(|slot| held(slot));
+        let rest = covered.fold(whole, |rest, (_, slot)| {
+            rest.without(crate::arity::listed_bytes(storage, *slot, homes))
+        });
+        let mut over = IdSet::new(around.memory().index() + 1);
+        let standing = dependents[value].within(|bytes| bytes.intersection(rest));
+        standing.for_each(|feed| _ = over.insert(feed));
+        if over.remove(around.memory()) {
+            over.union_with(opaque);
+        }
+        if over.is_empty() {
+            continue;
+        }
+        above.resize(slots, IdSet::new(slots));
+        for (slot, above) in around.registers.iter().zip(&mut above) {
+            if held(slot) {
+                above.union_with(&over);
+            }
+        }
+    }
+    column.above = above.into_boxed_slice();
 }
 
 /// The argument-area homes stored before the call at `at`, from the first, with what each stored
@@ -5420,6 +5567,14 @@ mod tests {
         function: &SSAFunction,
         context: &crate::SourceMachineContext,
     ) -> Option<RecoveredInterface> {
+        recover_under(function, context, &candidates())
+    }
+
+    fn recover_under(
+        function: &SSAFunction,
+        context: &crate::SourceMachineContext,
+        model: &ConventionModel,
+    ) -> Option<RecoveredInterface> {
         let provisional = function.prep_facts_for_test();
         let prefix = crate::semantic::StaticPrefix::collect(
             function,
@@ -5431,7 +5586,7 @@ mod tests {
         recover_interface_with_context(
             function,
             (&provisional, &prefix),
-            &candidates(),
+            model,
             context,
             Stated::default(),
         )
@@ -5455,9 +5610,436 @@ mod tests {
         block.push(R2ILOp::Return {
             target: Varnode::constant(0, 8),
         });
+        recovered_over(&[block])
+    }
+
+    fn recovered_over(blocks: &[R2ILBlock]) -> RecoveredInterface {
         let arch = arch();
-        let func = SSAFunction::from_blocks_with_arch(&[block], Some(&arch)).expect("ssa");
+        let func = SSAFunction::from_blocks_with_arch(blocks, Some(&arch)).expect("ssa");
         recover_interface(&func, &candidates()).expect("recovery")
+    }
+
+    /// Blocks of `ops`, each of four bytes, from 0x1000.
+    fn blocks_of(ops: &[Vec<R2ILOp>]) -> Vec<R2ILBlock> {
+        let blocks = ops.iter().enumerate().map(|(at, ops)| {
+            let mut block = R2ILBlock::new(0x1000 + 4 * at as u64, 4);
+            ops.iter().cloned().for_each(|op| block.push(op));
+            block
+        });
+        blocks.collect()
+    }
+
+    /// The graph of blocks of `ops`, its outputs, and what each value carries of x0 to x2: x2 is read
+    /// by the body, and the outputs at `area` are area reads.
+    fn dependents_in(
+        blocks: &[Vec<R2ILOp>],
+        area: &[usize],
+    ) -> (SsaGraph, Vec<crate::ValueId>, Dependents) {
+        let mut blocks = blocks_of(blocks);
+        let last = blocks.last_mut().expect("a block");
+        last.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let function = SSAFunction::from_blocks_with_arch(&blocks, Some(&arch())).expect("ssa");
+        let graph = SsaGraph::from_function(&function);
+        let outputs = (graph.insts.iter())
+            .filter_map(|inst| inst.output)
+            .collect::<Vec<_>>();
+        let registers = [0, 8, 16].map(|offset| (SlotClass::Integer, register(offset, 8)));
+        let read = SlotUse::Read {
+            bytes: crate::site_boundary::ByteMask::low(8),
+        };
+        let uses = [SlotUse::Unread, SlotUse::Unread, read];
+        let area = area.iter().map(|at| outputs[*at]).collect::<Vec<_>>();
+        let dependents = dependents_of(&graph, (&registers, &uses), &area);
+        (graph, outputs, dependents)
+    }
+
+    /// The bits of `bytes` in a value of `size` bytes.
+    fn bits_of(bytes: crate::bytes::ByteMask, size: u32) -> u64 {
+        match bytes.intersection(crate::bytes::ByteMask::whole(size)) {
+            crate::bytes::ByteMask::Bytes(bits) => bits,
+            crate::bytes::ByteMask::All => panic!("a value of {size} bytes"),
+        }
+    }
+
+    /// Each output of blocks of `ops`, with the feeds it carries and the bytes of it that hold them.
+    fn carried(blocks: &[Vec<R2ILOp>], area: &[usize]) -> Vec<Vec<(usize, u64)>> {
+        use crate::dense::DenseId;
+        let (graph, outputs, dependents) = dependents_in(blocks, area);
+        let held = |value: &crate::ValueId| {
+            let size = graph.var(*value).size;
+            (dependents[*value].0.iter())
+                .map(|(feed, bytes)| (feed.index(), bits_of(*bytes, size)))
+                .collect()
+        };
+        outputs.iter().map(held).collect()
+    }
+
+    fn copy(dst: Varnode, src: Varnode) -> R2ILOp {
+        R2ILOp::Copy { dst, src }
+    }
+
+    fn half(dst: Varnode, src: Varnode, offset: u32) -> R2ILOp {
+        R2ILOp::Subpiece { dst, src, offset }
+    }
+
+    fn joined(dst: Varnode, hi: Varnode, lo: Varnode) -> R2ILOp {
+        R2ILOp::Piece { dst, hi, lo }
+    }
+
+    fn load(dst: Varnode, addr: Varnode) -> R2ILOp {
+        R2ILOp::Load {
+            dst,
+            space: r2il::SpaceId::Ram,
+            addr,
+            ordering: r2il::AccessOrdering::Plain,
+        }
+    }
+
+    fn store(addr: Varnode, val: Varnode) -> R2ILOp {
+        R2ILOp::Store {
+            space: r2il::SpaceId::Ram,
+            addr,
+            val,
+            ordering: r2il::AccessOrdering::Plain,
+        }
+    }
+
+    /// Two halves put together hold each entry value in its own half, whichever half is followed
+    /// first; `x ^ x` holds none, nor does a copy of a slot the body reads.
+    #[test]
+    fn an_entry_value_is_carried_by_the_bytes_that_hold_it() {
+        let (reg, unique) = (Varnode::register, Varnode::unique);
+        let (low, high, both) = (unique(0x10, 4), unique(0x20, 4), unique(0x30, 8));
+        let mixed = vec![
+            half(low.clone(), reg(0, 8), 0),
+            half(high.clone(), reg(8, 8), 4),
+            joined(both.clone(), high.clone(), low.clone()),
+            R2ILOp::IntXor {
+                dst: unique(0x40, 8),
+                a: both.clone(),
+                b: both.clone(),
+            },
+            copy(unique(0x50, 8), reg(16, 8)),
+        ];
+        let expected = [
+            vec![(0, 0x0f)],
+            vec![(1, 0x0f)],
+            vec![(0, 0x0f), (1, 0xf0)],
+            vec![],
+            vec![],
+        ];
+        assert_eq!(carried(&[mixed], &[]), expected);
+        // The second half to arrive reaches the copy as the first did.
+        let swapped = vec![
+            half(low.clone(), reg(0, 8), 0),
+            half(high.clone(), reg(0, 8), 4),
+            joined(both.clone(), low, high),
+            copy(unique(0x40, 8), both),
+        ];
+        let whole = vec![(0, 0xff)];
+        assert_eq!(
+            carried(&[swapped], &[]),
+            [vec![(0, 0x0f)], vec![(0, 0x0f)], whole.clone(), whole]
+        );
+    }
+
+    /// A merge holds what each arm holds, in the arm's bytes.
+    #[test]
+    fn a_merge_carries_each_arm_in_its_own_bytes() {
+        let (reg, unique) = (Varnode::register, Varnode::unique);
+        let zero = || Varnode::constant(0, 4);
+        let past = R2ILOp::CBranch {
+            target: Varnode::constant(0x1008, 8),
+            cond: reg(16, 1),
+        };
+        let blocks = [
+            vec![
+                half(unique(0x10, 4), reg(0, 8), 0),
+                joined(reg(24, 8), zero(), unique(0x10, 4)),
+                past,
+            ],
+            vec![
+                half(unique(0x20, 4), reg(8, 8), 0),
+                joined(reg(24, 8), unique(0x20, 4), zero()),
+            ],
+            vec![copy(reg(32, 8), reg(24, 8))],
+        ];
+        let merged = vec![(0, 0x0f), (1, 0xf0)];
+        let found = carried(&blocks, &[]);
+        assert_eq!(found.last(), Some(&merged), "{found:x?}");
+    }
+
+    /// Past the three slots come the area reads in order, then what memory gives back.
+    #[test]
+    fn an_area_read_and_a_load_are_feeds_past_the_slots() {
+        let unique = Varnode::unique;
+        let at = |addr| Varnode::constant(addr, 8);
+        let loads = [0x10, 0x20, 0x30].map(|dst| load(unique(dst, 8), at(0x9000 + dst)));
+        let found = carried(&[loads.to_vec()], &[0, 1]);
+        let memory = (5, 0xff);
+        assert_eq!(
+            found,
+            [
+                vec![(3, 0xff), memory],
+                vec![(4, 0xff), memory],
+                vec![memory]
+            ]
+        );
+    }
+
+    /// A slot whose entry value goes to memory may come back in any load; an area read or a loaded
+    /// value stored there is no slot, and one the body reads anyway is already a parameter.
+    #[test]
+    fn a_slot_stored_to_memory_may_come_back_in_a_load() {
+        let at = |addr| Varnode::constant(addr, 8);
+        let (loaded, moved) = (Varnode::unique(0x10, 8), Varnode::unique(0x20, 8));
+        let ops = vec![
+            load(loaded.clone(), at(0x9000)),
+            copy(moved.clone(), Varnode::register(0, 8)),
+            store(at(0x9100), loaded),
+            store(at(0x9200), moved),
+            store(at(0x9300), Varnode::register(16, 8)),
+        ];
+        let (graph, _, dependents) = dependents_in(&[ops], &[0]);
+        let opaque = written_to_memory(&graph, Some(&dependents), 3);
+        assert_eq!(slots(&opaque), [0]);
+    }
+
+    /// `movzx edi, sil; mov dil, 5; sub rsp, 8; call g; add rsp, 8; ret`.
+    const LOW_BYTE_OVER: &[u8] = &[
+        0x40, 0x0f, 0xb6, 0xfe, 0x40, 0xb7, 0x05, 0x48, 0x83, 0xec, 0x08, 0xe8, 0xf0, 0x0f, 0x00,
+        0x00, 0x48, 0x83, 0xc4, 0x08, 0xc3,
+    ];
+    /// `mov edi, esi; mov di, 5; sub rsp, 8; call g; add rsp, 8; ret`.
+    const LOW_HALF_OVER: &[u8] = &[
+        0x89, 0xf7, 0x66, 0xbf, 0x05, 0x00, 0x48, 0x83, 0xec, 0x08, 0xe8, 0xf1, 0x0f, 0x00, 0x00,
+        0x48, 0x83, 0xc4, 0x08, 0xc3,
+    ];
+    /// `push rbx; movhps xmm0, [r10]; call g; pop rbx; ret`.
+    const KEPT_BELOW: &[u8] = &[
+        0x53, 0x41, 0x0f, 0x16, 0x02, 0xe8, 0xf6, 0x0f, 0x00, 0x00, 0x5b, 0xc3,
+    ];
+    /// `push rbx; movsd xmm3, [r10]; unpcklpd xmm3, xmm0; movaps xmm0, xmm3; call g; pop rbx; ret`.
+    const MOVED_ABOVE: &[u8] = &[
+        0x53, 0xf2, 0x41, 0x0f, 0x10, 0x1a, 0x66, 0x0f, 0x14, 0xd8, 0x0f, 0x28, 0xc3, 0xe8, 0xee,
+        0x0f, 0x00, 0x00, 0x5b, 0xc3,
+    ];
+    /// `push rbx; unpcklpd xmm1, xmm0; movapd xmm0, xmm1; call g; pop rbx; ret`.
+    const SWAPPED_HALVES: &[u8] = &[
+        0x53, 0x66, 0x0f, 0x14, 0xc8, 0x66, 0x0f, 0x28, 0xc1, 0xe8, 0xf2, 0x0f, 0x00, 0x00, 0x5b,
+        0xc3,
+    ];
+    /// `sub rsp, 24; mov rdi, rsi; mov rsi, [r10]; mov [rsp], rdx; mov [rsp + 8], rsi; call g;
+    /// add rsp, 24; ret`.
+    const EACH_SLOT: &[u8] = &[
+        0x48, 0x83, 0xec, 0x18, 0x48, 0x89, 0xf7, 0x49, 0x8b, 0x32, 0x48, 0x89, 0x14, 0x24, 0x48,
+        0x89, 0x74, 0x24, 0x08, 0xe8, 0xe8, 0x0f, 0x00, 0x00, 0x48, 0x83, 0xc4, 0x18, 0xc3,
+    ];
+
+    /// The skeleton of x86-64 `code` at 0x1000 that calls `g`, a walked body with no statement. The
+    /// slots are rdi, rsi, rdx, then the low halves of xmm0 and xmm1.
+    fn calling_a_walked_body(code: &[u8]) -> std::sync::Arc<crate::arity::AritySkeleton> {
+        const G: u64 = 0x2000;
+        let machine = r2sleigh_lift::embedded_machine("x86-64").expect("an x86-64 machine");
+        let (mut blocks, mut offset) = (Vec::new(), 0);
+        while offset < code.len() {
+            let mut window = code[offset..].to_vec();
+            window.resize(window.len().max(16), 0);
+            let at = 0x1000 + offset as u64;
+            let mut block = machine.disasm.lift(&window, at).expect("a lift");
+            (0..block.ops.len()).for_each(|op| block.stamp_instruction(op, at));
+            offset += block.size as usize;
+            blocks.push(block);
+        }
+        let storage = |name: &str| {
+            let found = machine.arch.get_register(name).expect("a register");
+            register(found.offset, found.size)
+        };
+        let model = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+            .arguments(SlotClass::Integer, ["RDI", "RSI", "RDX"].map(storage))
+            .arguments(SlotClass::Float, ["XMM0_Qa", "XMM1_Qa"].map(storage))
+            .result(SlotClass::Integer, storage("RAX"))
+            .preserved(["RSP", "RBX"].map(storage))
+            .killed(["RAX", "RDI", "RSI", "RDX", "R10", "XMM0", "XMM1"].map(storage))
+            .stack(0, 8);
+        let arch = crate::Arch::new(std::sync::Arc::clone(&machine.arch));
+        let roles =
+            SourceMachineRoles::new(Some(storage("RIP")), Some(storage("RSP"))).expect("roles");
+        // A body that ends in a jump to `g` leaves by a tail transfer there.
+        let tails = blocks.iter().flat_map(|block| {
+            block.ops.iter().filter_map(|op| match op {
+                R2ILOp::Branch { target } => Some(SourceCallSiteIdentity::new(
+                    block.addr,
+                    CanonicalStorageId::from_varnode(target),
+                )),
+                _ => None,
+            })
+        });
+        let mut context = crate::SourceMachineContext::from_blocks_with_interfaces_and_tail_calls(
+            &blocks,
+            Some(&arch),
+            None,
+            roles,
+            Some(model.clone().conventions()),
+            Vec::new(),
+            tails.collect(),
+        );
+        context.set_walked_callees(BTreeMap::from([(G, None)]));
+        let function =
+            SSAFunction::for_decompile_under(&blocks, Some(&arch), &context).expect("ssa");
+        let recovered =
+            recover_under(&function, &context, &model.build()).expect("contextual recovery");
+        recovered.boundary.skeleton.expect("a skeleton")
+    }
+
+    fn slots(set: &crate::dense::IdSet<crate::body_boundary::SlotId>) -> Vec<usize> {
+        set.iter().map(crate::dense::DenseId::index).collect()
+    }
+
+    /// `movsd xmm1, [rdi]; movlhps xmm1, xmm0; movaps xmm0, xmm1; jmp g`.
+    const TAIL_ABOVE: &[u8] = &[
+        0xf2, 0x0f, 0x10, 0x0f, 0x0f, 0x16, 0xc8, 0x0f, 0x28, 0xc1, 0xe9, 0xf1, 0x0f, 0x00, 0x00,
+    ];
+    /// `movsd xmm0, [rdi]; jmp g`.
+    const TAIL_LOADED: &[u8] = &[0xf2, 0x0f, 0x10, 0x07, 0xe9, 0xf7, 0x0f, 0x00, 0x00];
+
+    /// The statement of a callee that reads `slot` of `slots` and nothing else.
+    fn reading_one(slots: usize, slot: usize) -> crate::arity::CalleeArity {
+        let slot = crate::dense::DenseId::from_index(slot);
+        let mut callee = crate::arity::CalleeArity::nothing(slots);
+        callee.reads.insert(slot);
+        callee.homes.insert(slot);
+        callee.may_read.as_mut().expect("a list").insert(slot);
+        callee
+    }
+
+    /// The slots `settled` proves read, and whether its floor names bytes above a slot.
+    fn read_and_above(settled: &crate::arity::Settled) -> (Vec<usize>, bool) {
+        let read = (0..settled.uses.len()).filter(|at| settled.uses[*at].proves());
+        let mut causes = settled.floor.iter().flat_map(|floor| floor.causes());
+        let above = |cause| matches!(cause, &r2source::SourceFloorCause::HandedAbove(_));
+        (read.collect(), causes.any(above))
+    }
+
+    /// `push rbx; mov rbx, rdi; call g; test rax, rax; je 1f; call g; 1: mov rdi, rbx`, then
+    /// `call g; pop rbx; ret`.
+    const DESTROYED: &[u8] = &[
+        0x53, 0x48, 0x89, 0xfb, 0xe8, 0xf7, 0x0f, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x05, 0xe8,
+        0xed, 0x0f, 0x00, 0x00, 0x48, 0x89, 0xdf, 0xe8, 0xe5, 0x0f, 0x00, 0x00, 0x5b, 0xc3,
+    ];
+    /// The same, then `pop rbx; jmp g`.
+    const DESTROYED_TAIL: &[u8] = &[
+        0x53, 0x48, 0x89, 0xfb, 0xe8, 0xf7, 0x0f, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x05, 0xe8,
+        0xed, 0x0f, 0x00, 0x00, 0x48, 0x89, 0xdf, 0x5b, 0xe9, 0xe4, 0x0f, 0x00, 0x00,
+    ];
+
+    /// What two calls left of a register meets at a merge and holds no entry value: neither a call
+    /// nor a tail transfer after it hands one on above a slot.
+    #[test]
+    fn a_register_a_call_destroyed_hands_nothing_on_above_its_slot() {
+        for (name, code, tail) in [("call", DESTROYED, false), ("tail", DESTROYED_TAIL, true)] {
+            let skeleton = calling_a_walked_body(code);
+            let [_, _, column] = &*skeleton.columns else {
+                panic!("{name}: three calls: {:?}", skeleton.columns);
+            };
+            assert_eq!(column.tail, tail, "{name}");
+            assert_eq!(slots(&column.feeds[0]), [0], "{name}");
+            assert!(column.above.is_empty(), "{name}: {:?}", column.above);
+        }
+    }
+
+    /// A tail transfer mints no `CallUse`, and still states what stands above a slot as a call does.
+    #[test]
+    fn a_tail_transfer_hands_on_what_stands_above_its_slot() {
+        for (name, code, over) in [
+            ("above", TAIL_ABOVE, vec![3]),
+            ("loaded", TAIL_LOADED, vec![]),
+        ] {
+            let skeleton = calling_a_walked_body(code);
+            let column = &skeleton.columns[0];
+            assert!(column.tail, "{name}");
+            assert_eq!(slots(&column.feeds[3]), [0usize; 0], "{name}");
+            assert_eq!(column.above.get(3).map_or(vec![], slots), over, "{name}");
+            let callee = reading_one(skeleton.uses.len(), 3);
+            let settled = crate::arity::settle(&skeleton, &|_| Some(callee.clone()));
+            let (read, above) = read_and_above(&settled);
+            assert!(!read.contains(&3), "{name}: {read:?}");
+            assert_eq!(above, !over.is_empty(), "{name}");
+        }
+    }
+
+    /// `g` reads one slot. An entry value in the bytes of that slot is read; one in the register
+    /// above it makes the list a floor. A1 refuses the list without either, and else asks for none.
+    #[test]
+    fn an_entry_value_in_or_above_the_slot_a_callee_reads() {
+        use crate::body_boundary::SlotId;
+        use crate::dense::DenseId;
+        for (name, code, slot, fed, over) in [
+            ("low byte over", LOW_BYTE_OVER, 0, vec![], vec![]),
+            ("low half over", LOW_HALF_OVER, 0, vec![1], vec![]),
+            ("kept below", KEPT_BELOW, 3, vec![3], vec![]),
+            ("moved above", MOVED_ABOVE, 3, vec![], vec![3]),
+        ] {
+            let skeleton = calling_a_walked_body(code);
+            let column = &skeleton.columns[0];
+            assert_eq!(slots(&column.feeds[slot]), fed, "{name}");
+            assert_eq!(column.above.get(slot).map_or(vec![], slots), over, "{name}");
+
+            let callee = reading_one(skeleton.uses.len(), slot);
+            let statement = |_| Some(callee.clone());
+            let settled = crate::arity::settle(&skeleton, &statement);
+            assert_eq!(
+                read_and_above(&settled),
+                (fed.clone(), !over.is_empty()),
+                "{name}"
+            );
+            let found = |settled: &crate::arity::Settled| {
+                let found = crate::arity::uncontained(&skeleton, settled, &statement)?;
+                let handed = found.handed.into_iter().map(|(_, slots)| slots);
+                Some(handed.collect::<Vec<_>>())
+            };
+            let witnessed = |lost: Vec<Vec<usize>>| crate::arity::WITNESS.then_some(lost);
+            assert_eq!(found(&settled), witnessed(vec![]), "{name}");
+            for lost in fed.into_iter().chain(over) {
+                let mut settled = settled.clone();
+                settled.may_read.remove(SlotId::from_index(lost));
+                assert_eq!(found(&settled), witnessed(vec![vec![lost]]), "{name}");
+            }
+        }
+    }
+
+    /// The low half of xmm0 is xmm1's entry value. It is lost on the way to the call, also before
+    /// D970: this test fails until that is mended.
+    #[test]
+    #[should_panic(expected = "xmm1's entry value stands in the slot of xmm0")]
+    fn an_entry_value_beside_a_written_half_is_lost() {
+        let skeleton = calling_a_walked_body(SWAPPED_HALVES);
+        let fed = slots(&skeleton.columns[0].feeds[3]);
+        assert_eq!(fed, [4], "xmm1's entry value stands in the slot of xmm0");
+    }
+
+    /// The call finds rsi's entry in rdi, a loaded value in rsi and in the second stack slot, and
+    /// rdx's entry in rdx and in the first stack slot. An untouched xmm entry is no `CallUse`.
+    #[test]
+    fn a_walked_call_states_what_each_slot_carries() {
+        let skeleton = calling_a_walked_body(EACH_SLOT);
+        let [column] = &*skeleton.columns else {
+            panic!("one call: {:?}", skeleton.columns);
+        };
+        let feeds = column.feeds.iter().map(slots).collect::<Vec<_>>();
+        assert_eq!(feeds, [vec![1], vec![], vec![2], vec![3], vec![4]]);
+        assert_eq!(slots(&column.loaded), [1]);
+        let homes = (column.stack.iter())
+            .map(|home| (home.offset, slots(&home.feeds), home.loaded))
+            .collect::<Vec<_>>();
+        let uses = &skeleton.uses;
+        assert_eq!(homes, [(0, vec![2], false), (8, vec![], true)], "{uses:?}");
+        let handed = (column.handed.iter().flatten())
+            .map(|entry| (entry.slot, slots(&entry.entries)))
+            .collect::<Vec<_>>();
+        assert_eq!(handed, [(2, vec![2]), (0, vec![1])]);
     }
 
     /// `x0 = x1 + 1; ret`: x1 is read whether the closed world decides nothing, a read or a cited
@@ -5889,6 +6471,91 @@ mod tests {
 
         assert_eq!(recovered.parameters().len(), 1);
         assert_eq!(recovered.parameters()[0].slot(), register(0, 8));
+    }
+
+    /// The slots a body's settled row proves read, and those A1 names once `lost` is taken from it.
+    fn a1_without(body: &RecoveredInterface, lost: usize) -> (Vec<usize>, Option<Vec<usize>>) {
+        use crate::dense::DenseId;
+        let skeleton = body.boundary.skeleton.as_ref().expect("a skeleton");
+        let mut settled = crate::arity::settle(skeleton, &|_| None);
+        let read = (settled.uses.iter().enumerate())
+            .filter(|(_, used)| used.proves())
+            .map(|(at, _)| at)
+            .collect();
+        let whole = crate::arity::uncontained(skeleton, &settled, &|_| None);
+        assert!(whole.is_none_or(|found| found.registers.is_empty()));
+        settled
+            .may_read
+            .remove(crate::body_boundary::SlotId::from_index(lost));
+        let found = crate::arity::uncontained(skeleton, &settled, &|_| None);
+        (read, found.map(|found| found.registers))
+    }
+
+    /// A1 reads the bytes recovery does where a return hands them back: a low byte written over is
+    /// no read of x1; one kept is.
+    #[test]
+    fn a1_reads_the_bytes_a_return_hands_back() {
+        let reg = Varnode::register;
+        let witnessed = |slots: Vec<usize>| crate::arity::WITNESS.then_some(slots);
+        let widened = R2ILOp::IntZExt {
+            dst: reg(0, 8),
+            src: reg(8, 1),
+        };
+        let shifted = R2ILOp::IntRight {
+            dst: reg(0, 8),
+            a: reg(8, 8),
+            b: Varnode::constant(32, 8),
+        };
+        let past = R2ILOp::CBranch {
+            target: Varnode::constant(0x1008, 8),
+            cond: reg(16, 1),
+        };
+        let zero = copy(reg(0, 8), Varnode::constant(0, 8));
+        // `ext x0, x1:x2, #5`, as in `ext v3.16b, v3.16b, v1.16b, #13; ld1 {v3.s}[0], [x9]`.
+        let extracted = vec![
+            R2ILOp::IntRight {
+                dst: Varnode::unique(0x100, 8),
+                a: reg(8, 8),
+                b: Varnode::constant(40, 8),
+            },
+            R2ILOp::IntLeft {
+                dst: Varnode::unique(0x110, 8),
+                a: reg(16, 8),
+                b: Varnode::constant(24, 8),
+            },
+            R2ILOp::IntOr {
+                dst: reg(0, 8),
+                a: Varnode::unique(0x100, 8),
+                b: Varnode::unique(0x110, 8),
+            },
+        ];
+        // Each body leaves x1 in low bytes of x0; the first write covers them all, the second not.
+        let shapes = [
+            ("widened", vec![vec![widened.clone()]], reg(0, 1), reg(1, 1)),
+            ("shifted", vec![vec![shifted]], reg(0, 4), reg(0, 2)),
+            ("extracted", vec![extracted], reg(0, 4), reg(4, 4)),
+            (
+                "merged",
+                vec![vec![widened, past], vec![zero], vec![]],
+                reg(0, 1),
+                reg(1, 1),
+            ),
+        ];
+        for (name, blocks, over, beside) in shapes {
+            for (written, reads) in [(over, false), (beside, true)] {
+                let mut blocks = blocks_of(&blocks);
+                let last = blocks.last_mut().expect("a block");
+                let size = written.size;
+                last.push(copy(written, Varnode::constant(5, size)));
+                last.push(R2ILOp::Return {
+                    target: Varnode::constant(0, 8),
+                });
+                let (read, lost) = a1_without(&recovered_over(&blocks), 1);
+                assert_eq!(read.contains(&1), reads, "{name}: {read:?}");
+                let expected = reads.then_some(1).into_iter().collect();
+                assert_eq!(lost, witnessed(expected), "{name}, read {reads}");
+            }
+        }
     }
 
     /// `arch()` binding w0 as the low half of x0 and each x register as itself.

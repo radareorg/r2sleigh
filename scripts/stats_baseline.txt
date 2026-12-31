@@ -570,9 +570,9 @@ pumasim pdd @ 0x004baf30 | walked.reused | 35
 pumasim session: pdd of 50 functions | analysed.computed | 50
 pumasim session: pdd of 50 functions | analysed.recomputed | 0
 pumasim session: pdd of 50 functions | analysed.reused | 50
-pumasim session: pdd of 50 functions | arity.computed | 548
+pumasim session: pdd of 50 functions | arity.computed | 549
 pumasim session: pdd of 50 functions | arity.recomputed | 0
-pumasim session: pdd of 50 functions | arity.reused | 7092
+pumasim session: pdd of 50 functions | arity.reused | 7087
 pumasim session: pdd of 50 functions | arity_contained | 1440
 pumasim session: pdd of 50 functions | arity_unchecked | 1
 pumasim session: pdd of 50 functions | arity_uncontained | 0
@@ -583,7 +583,7 @@ pumasim session: pdd of 50 functions | call_boundaries.recomputed | 0
 pumasim session: pdd of 50 functions | call_boundaries.reused | 16656
 pumasim session: pdd of 50 functions | callee_reads.computed | 1623
 pumasim session: pdd of 50 functions | callee_reads.recomputed | 0
-pumasim session: pdd of 50 functions | callee_reads.reused | 8199
+pumasim session: pdd of 50 functions | callee_reads.reused | 8201
 pumasim session: pdd of 50 functions | defects | 0
 pumasim session: pdd of 50 functions | direct_sites.computed | 6707
 pumasim session: pdd of 50 functions | direct_sites.recomputed | 0

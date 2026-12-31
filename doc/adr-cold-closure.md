@@ -928,10 +928,10 @@ arity. It has two halves: what the body's own operations read, and what its call
   slot where the value of a read of it is.
 - **The hand-on witness** (`Column::handed`, `r2ssa::arity::Handing`). For every other call, each
   slot a `CallUse` fills, with the entry slots no own operation reads whose value reaches a byte of
-  the slot: a forward mark from those entry values, confirmed by one byte closure per marked value the
-  body wrote and slot it fills. Since D971 the closure starts from the slot's own bytes
-  (`listed_bytes`, every byte where the register file does not place them): `unpcklpd xmm3, xmm0`
-  leaves the entry's double in the upper half of a 16-byte `CallUse`, which no callee's slot holds. A tail transfer and an untouched entry mint no `CallUse`; there the check reads recovery's
+  it: a forward mark from those entry values, confirmed by one byte closure per marked value the
+  body wrote. The closure takes every byte of the `CallUse`: `unpcklpd xmm1, xmm0` hands the
+  entry's double on in the upper half of a 16-byte register, above the callee's slot, and there the
+  list is a floor (`HandedAbove`, "D971 as built"). A tail transfer and an untouched entry mint no `CallUse`; there the check reads recovery's
   column facts (`may`, `found`, `feeds`, `kept`, `opaque`, `loaded`).
 - **What is not a read**, each a fact some other owner states:
   1. a `CallUse` of a call whose callee's statement decides what it reads, alone: it is read at
@@ -2422,4 +2422,21 @@ Where a register was rebuilt in parts, a load of its low bytes and zeros above t
   An operation the relation reads whole passes every byte, so an entry value is dropped only where each of its bytes was written.
 - **Cost.** One worklist over the def-use edges.
   Each of the `R + A` feeds rises at most 65 times at a value, so `O(65 (R + A)(V + E))`; before it was `O((R + A)(V + E))`.
+- **Above the slot.** A callee's row states the slots it reads and nothing about the rest of their registers.
+  An entry value in the bytes of such a register that no slot of the convention covers (`Column::above`) is therefore neither read nor ruled out, and the caller's list is a floor with the cause `HandedAbove`.
+  The value is the whole register's, since the slot's own may be older than the last write above it: at a call its `CallUse`'s, and at a tail transfer, which mints none, every definition of the register that reaches it, a call's clobber included.
+  `sc_both(double x, double *p)` (external) hands `x` on in the upper half of XMM0 to a callee that reads both halves: its list says "at least".
+  At a call, A1 refuses the list where neither the slot nor that floor is there.
+- **Limit above the slot.** There is no floor where the caller writes only the slot's 8 bytes, since the upper half is then no value, nor where the callee reads the upper half alone, since its row lists no slot. Both are older than D971.
+  At a tail transfer two more shapes get none (D973), on the base as well. It mints no `CallUse`, so its registers are rebuilt by a walk from the widest value the body has of each.
+  That walk starts again at each tail transfer, O(T × (blocks + ops)) for T of them, which a call's `CallUse` does not need.
+  A body that writes XMM0 in halves and never whole (`movlhps xmm0, xmm1; movsd xmm1, [rdi]; jmp g`) has no wider value than the slot, and the upper half is not asked for.
+  A body whose callee disagrees with its declaration at the jump may print `void` although it hands on untouched registers.
+  A register that still holds its own entry value adds nothing above its slot: all its bytes belong to that slot's one parameter, which the slot's feed states where the callee reads the slot.
+- **The witness by the same bytes.** A1 (D730) follows a result lane by the bytes `handed_back_roots` leaves, as recovery does.
+  Before, it took each root whole and failed a right function that writes over the entry's bytes before it returns or calls (`movzx edx, cl; mov dl, 5`), also on the code before D971.
+- **Limit.** A value stored to the frame and read back counts as read whole, in recovery and in A1 alike, so a parameter too many may stay.
+- **What A1 does not see.** A1 compares the settled list with its own witness of the entry slots read; it does not compare the printed header.
+  A header `void` beside a refused call, and an entry value that recovery and the witness both lose (the lower half of D2 after `ld1 {v2.s}[1]`), pass it.
+  A tail transfer mints no `CallUse`, so there A1 reads recovery's own columns and is no second witness.
 - **Left.** A register that one branch writes and a later, correlated branch reads is still a parameter: the walk joins paths and does not relate their conditions (`sqlite3AddColumn` (external) at O2, R9 and the flag in R11).

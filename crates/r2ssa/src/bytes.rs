@@ -279,7 +279,7 @@ impl Rule {
             (Self::Copy, 0) | (Self::Concat { .. }, 1) => read,
             (Self::Extend { sign, from }, 0) => {
                 let kept = read.intersection(ByteMask::whole(from));
-                match sign && from > 0 && has(from - 1) {
+                match sign && from.checked_sub(1).is_some_and(has) {
                     true => kept.union(above(from)),
                     false => kept,
                 }
@@ -307,7 +307,7 @@ impl Rule {
                 0,
             ) => {
                 let kept = read.shifted_down(bytes);
-                match sign && of > 0 && has(of - 1) {
+                match sign && of.checked_sub(1).is_some_and(has) {
                     true => kept.union(above(of.saturating_sub(bytes))),
                     false => kept,
                 }
