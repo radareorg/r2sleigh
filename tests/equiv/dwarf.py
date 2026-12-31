@@ -250,6 +250,8 @@ class Member:
     bit_offset: int | None = None
     # DW_AT_byte_size of a member, a bit-field's storage unit in DWARF 2 and 3.
     byte_size: int | None = None
+    # DW_AT_bit_offset, from the storage unit's most significant bit: DWARF 2 and 3, and gcc's form for a union's arm.
+    unit_bit: int | None = None
 
 
 @dataclass
@@ -608,6 +610,7 @@ class Dwarf:
                     bit_size=child.number("DW_AT_bit_size"),
                     bit_offset=child.number("DW_AT_data_bit_offset"),
                     byte_size=child.number("DW_AT_byte_size"),
+                    unit_bit=child.number("DW_AT_bit_offset"),
                 )
             )
         return out

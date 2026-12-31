@@ -24,6 +24,7 @@ import archives  # noqa: E402
 import facts as graded  # noqa: E402
 import grade  # noqa: E402
 import source  # noqa: E402
+import test_c_types  # noqa: E402
 import truth as truths  # noqa: E402
 from target import AARCH64, X86_64  # noqa: E402
 from truth import c_types  # noqa: E402
@@ -1101,6 +1102,38 @@ class MemberLineTest(unittest.TestCase):
         array = self.B + "struct A {\n    int32_t n;\n    struct B b[2];\n};\n"
         self.assertEqual(self.members("A", array), {"n": "correct", "b": "missing"})
         self.assertEqual(self.members("A", array.replace("a : 3", "a : 2"))["b"], "silently_wrong")
+
+    def test_a_bit_field_reads_the_same_in_every_form_dwarf_states_its_first_bit(self) -> None:
+        # `struct { uint32_t a : 3, b : 5; union { uint32_t lo : 4; int32_t k; } w; }`, no compiler asked: clang and gcc's
+        # structs state DW_AT_data_bit_offset, gcc's union arms and DWARF 2 state DW_AT_bit_offset, and an arm may state none.
+        code = "union W {\n    uint32_t lo : 4;\n    int32_t k;\n};\nstruct X {\n    uint32_t a : 3;\n    uint32_t b : 5;\n    union W w;\n};\n"
+        new, old, none = "DW_AT_data_bit_offset", "DW_AT_bit_offset", None
+        for arm, field in ((new, new), (old, new), (none, new), (old, old), (none, old), (new, none)):
+            graph = test_c_types.Graph()
+
+            def bits(name: str, first: int, width: int, form: str | None):
+                member = graph.child("DW_TAG_member", name=name, type=graph.write(c_types.parse_type("uint32_t")))
+                states = {"DW_AT_bit_size": width}
+                states |= {new: first} if form == new else {old: 32 - first - width, "DW_AT_byte_size": 4} if form == old else {}
+                return dataclasses.replace(member, attrs=member.attrs | {key: str(value) for key, value in states.items()},
+                                           forms=member.forms | dict.fromkeys(states, "data1"))
+            whole = graph.child("DW_TAG_member", name="k", type=graph.write(c_types.parse_type("int32_t")))
+            union = graph.die("DW_TAG_union_type", (bits("lo", 0, 4, arm), whole), name="W", size=4)
+            held = graph.child("DW_TAG_member", name="w", type=union)
+            held.attrs["DW_AT_data_member_location"], held.forms["DW_AT_data_member_location"] = "4", "data1"
+            struct = graph.die("DW_TAG_structure_type", (bits("a", 0, 3, field), bits("b", 3, 5, field), held), name="X", size=8)
+            pointer = graph.die("DW_TAG_pointer_type", size=8, type=struct)
+
+            def members(text: str) -> dict[str, str]:
+                return {fact.label.removeprefix("f p->"): fact.verdict for fact in graded.member_facts(
+                    graph.dwarf(), "f", "p", pointer, c_types.parse_type("struct X*"), defines(text))}
+            with self.subTest(arm=arm, field=field):
+                if field is none:  # a struct's bit-field of no stated bit: nothing to compare
+                    self.assertNotIn("silently_wrong", members(code.replace("a : 3", "a : 4")).values())
+                    continue
+                self.assertEqual(members(code), {"w": "correct"})
+                self.assertEqual(members(code.replace("lo : 4", "lo : 5")), {"w": "silently_wrong"})
+                self.assertEqual(members(code.replace("a : 3", "a : 4"))["bits 0 to 4"], "silently_wrong")
 
     def test_a_type_dwarf_cannot_spell_is_never_right_by_its_size(self) -> None:
         code = ("struct P {\n    float (*cb)(int32_t);\n    int32_t (*b)(void);\n    void (*f)(int32_t);\n    int64_t l;\n};\n")

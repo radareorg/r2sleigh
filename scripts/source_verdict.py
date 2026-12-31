@@ -384,6 +384,17 @@ def bit_field_bytes(dwarf, member, base: int) -> tuple[int, int] | None:
     return (base + member.offset, base + member.offset + unit) if unit else None
 
 
+def first_bit(dwarf, member, arm: bool) -> int | None:
+    """A bit-field's first bit in its struct or union, in either form DWARF states it (little endian); None where it
+    states neither, but a union's arm starts at the union."""
+    if member.bit_offset is not None:
+        return member.bit_offset
+    if member.unit_bit is None:
+        return 0 if arm else None
+    unit = member.byte_size or dwarf.type(member.type_offset).size
+    return (member.offset + unit) * 8 - member.unit_bit - member.bit_size if unit else None
+
+
 def _subrange_count(bound) -> int | None:
     """Elements one ``DW_TAG_subrange_type`` states: its count, else its upper bound + 1; None where it states no
     constant bound, or a lower bound other than C's 0 or a stride, so the extent is not C's."""
@@ -481,13 +492,13 @@ def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int =
 
 def bit_fields_of(dwarf, struct: int, base: int = 0, arm: int | None = None) -> list[tuple[int, int, int, str]] | None:
     """``(first bit, width, type DIE, name)`` of each bit-field of a defined struct, a nested struct's at its bits in the
-    outer one; None where DWARF states no first bit (DWARF 2's storage units). A struct ``members_of`` lays out."""
+    outer one; None where DWARF states no first bit. A struct ``members_of`` lays out."""
     out: list[tuple[int, int, int, str]] = []
     for member in dwarf.members(struct) if arm is None else [dwarf.members(struct)[arm]]:
         if member.bit_size is not None:
-            if member.bit_offset is None:
+            if (first := first_bit(dwarf, member, arm is not None)) is None:
                 return None
-            out.append((base * 8 + member.bit_offset, member.bit_size, member.type_offset, member.name))
+            out.append((base * 8 + first, member.bit_size, member.type_offset, member.name))
             continue
         inner = dwarf.strip(member.type_offset)
         die = dwarf.index.get(inner) if inner is not None else None

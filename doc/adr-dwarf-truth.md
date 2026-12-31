@@ -356,7 +356,14 @@ before the line are graded, so a wrong one there is still caught. A definition w
 and a second, different definition of one name are named the same way. A record r2s only declares is r2s's own gap and is
 missing with no bucket. Reports count the bucket; the baseline records none.
 
-Not caught, as before: a union of the source printed as an integer of its size is correct.
+**A bit-field's first bit** is stated in one of three forms, and `source_verdict.first_bit` reads all of them:
+`DW_AT_data_bit_offset`; `DW_AT_bit_offset`, counted from the storage unit's most significant bit, which DWARF 2 and 3 use
+and gcc 13 still uses for a union's arm under DWARF 5; and nothing, which in a union is bit 0. In a struct a field that
+states neither has no known bit and is compared with nothing.
+
+Not caught, as before: a union of the source printed as any one type of its size (an integer, `double`, `char *`,
+`int32_t[2]`) is correct; so is `int32_t m[6]` for `int m[2][3]`. New with these lines: `void (*v)()` for the source's
+`void (*v)(void)` is correct, as a C prototype with no parameters states none.
 
 On the saved answers of 192 cells, no stripped fact moves. In the debug builds, answers of the engine before slice 1 of
 the declared types gain correct members, all of them missing before, and answers of slice 1 gain more (ROADMAP D921

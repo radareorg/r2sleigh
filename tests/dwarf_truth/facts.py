@@ -343,7 +343,8 @@ def arm_fact(dwarf, label: str, union: int, arm: int, record: str, said: Said) -
     member = dwarf.members(union)[arm]
     if member.bit_size is not None:
         found = [*wrong_bit_fields(dwarf, label, union, [], record, said, arm)]
-        whole = [bit[:2] for bit in said.records.bits[record]] == [(member.bit_offset, member.bit_size)]
+        whole = [bit[:2] for bit in said.records.bits[record]] == [
+            (source_verdict.first_bit(dwarf, member, True), member.bit_size)]
         return worst_of([*found, Fact("struct.member", "correct" if whole else "silently_wrong", label, "union_arm")], label)
     size = source_verdict.stated_size(dwarf, member.type_offset)
     laid = truths.record_members(dwarf, union, arm)
