@@ -46,6 +46,15 @@ def replaced(data, changes):
     return bytes(out)
 
 
+def without(data, section):
+    """`data` with the section's name taken away."""
+    out = bytearray(data)
+    for at, name, _, _ in headers(data):
+        if name == section:
+            struct.pack_into("<I", out, at, 0)
+    return bytes(out)
+
+
 def chdr(kind, size, body):
     return struct.pack("<IIQQ", kind, 0, size, 1) + body
 
@@ -94,6 +103,9 @@ def cases(debug):
     # The ratio allows it, the ceiling does not: 33 MB that states 960 MB.
     yield "text_960m", replaced(debug, {".debug_str": text(925 * MIB)})
     yield "text_at_the_ceiling", replaced(debug, {".debug_str": text(245 * MIB)})
+    # Two proved files with symbols and no `.debug_info`: the search goes past both.
+    alone = without(replaced(debug, {".debug_str": text(245 * MIB)}), ".debug_info")
+    yield "two_texts_at_the_ceiling", alone, alone
     # A window descriptor of 128 MiB with as much behind it.
     yield "zstd_wide_window", replaced(debug, {".debug_str": zstd_run(4 * MIB - 65536, 4 * MIB - 65536, 0x88)})
     # As many entries as 1 MiB may state; bytes after the last abbreviation are never read.
@@ -126,9 +138,10 @@ def main():
     out = pathlib.Path(sys.argv[1])
     (out / ".debug").mkdir(parents=True)
     count = 0
-    for name, debug in cases(DEBUG.read_bytes()):
+    for name, *files in cases(DEBUG.read_bytes()):
         shutil.copy(PROGRAM, out / name)
-        (out / ".debug" / f"{name}.debug").write_bytes(debug)
+        for file, debug in zip((f"{name}.debug", name), files):
+            (out / ".debug" / file).write_bytes(debug)
         count += 1
     print(f"{count} cases in {out}")
 

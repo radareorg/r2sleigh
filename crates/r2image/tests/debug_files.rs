@@ -245,3 +245,25 @@ fn a_compressed_debug_file_declares_what_the_plain_one_does() {
         assert_eq!(declared, &plain.container().declarations, "{file}");
     }
 }
+
+/// A file with symbols alone is mapped again for the image, and only at the size it was judged by.
+#[test]
+fn a_file_with_symbols_alone_is_read_for_the_image() {
+    let named = |image: &Image| {
+        let mut symbols = image.container().symbols.iter();
+        symbols.any(|symbol| &*symbol.name == "free_pool")
+    };
+    let path = written("alone", &with_section(read(DEBUG), ".debug_info", NAME, 0));
+    let offered = || {
+        let mut opening = opening(PROGRAM);
+        let file = File::open(&path).expect("opened");
+        assert!(opening.offer("q", &file).is_ok_and(|taken| !taken.dwarf));
+        opening
+    };
+    assert!(named(&offered().image().expect("an elf")));
+    let held = offered();
+    let file = File::options().write(true).open(&path).expect("opened");
+    file.set_len(100).expect("cut short");
+    let why = held.image().err().expect("another size").to_string();
+    assert!(why.contains("its size changed while it was read"), "{why}");
+}

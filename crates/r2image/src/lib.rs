@@ -616,8 +616,15 @@ pub struct Opening {
     debug: Option<DebugFile>,
 }
 
-/// A proved debug file, and its sections that were decompressed to judge it.
-type DebugFile = (held::Held, Vec<debug::sections::Decoded>);
+/// A debug file's bytes, and its sections that were decompressed to judge it.
+type DebugBytes = (held::Held, Vec<debug::sections::Decoded>);
+
+/// The debug file taken. One with symbols alone may give way to another, so until the image is
+/// built nothing of it is held but the open file and the size it was judged by.
+enum DebugFile {
+    Dwarf(DebugBytes),
+    Symbols(std::fs::File, u64),
+}
 
 impl Opening {
     /// The binary at `path`, its bytes mapped from the file rather than copied into the heap.
@@ -663,14 +670,35 @@ impl Opening {
             return Err(CompanionRefusal::Another);
         }
         drop(debug);
-        self.debug = Some((held, decoded));
+        self.debug = Some(if dwarf {
+            DebugFile::Dwarf((held, decoded))
+        } else {
+            let kept = file.try_clone().map_err(|e| unread(e.to_string()))?;
+            DebugFile::Symbols(kept, size)
+        });
         Ok(Companion { proof, dwarf })
     }
 
     /// The program read, with what the debug file taken states as its own.
     pub fn image(self) -> Result<Image, ImageError> {
-        Image::held(self.data, self.debug)
+        let debug = match self.debug {
+            None => None,
+            Some(DebugFile::Dwarf(debug)) => Some(debug),
+            Some(DebugFile::Symbols(file, size)) => Some((again(&file, size)?, Vec::new())),
+        };
+        Image::held(self.data, debug)
     }
+}
+
+/// A debug file judged before, mapped again; an error where it no longer has its `size`.
+fn again(file: &std::fs::File, size: u64) -> Result<held::Held, ImageError> {
+    let changed = |why: CompanionRefusal| std::io::Error::other(why.to_string());
+    (companion::unchanged(file, size).map_err(changed))
+        .and_then(|()| held::Held::map(file))
+        .map_err(|source| ImageError::Io {
+            path: "the program's debug file".to_owned(),
+            source,
+        })
 }
 
 impl Image {
@@ -753,7 +781,7 @@ impl Image {
     }
 
     /// `debug` is the program's proved debug file ([`Opening::offer`]).
-    fn held(data: held::Held, debug: Option<DebugFile>) -> Result<Self, ImageError> {
+    fn held(data: held::Held, debug: Option<DebugBytes>) -> Result<Self, ImageError> {
         let (data, file_base) = match select_fat_slice(&data)? {
             Some(range) => (data.narrowed(range.clone()), range.start as u64),
             None => (data, 0),
