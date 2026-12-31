@@ -1,0 +1,260 @@
+# A stripped program with its separate debug file, and compressed debug sections (D940, D941).
+
+NAME=a stripped x86-64 program reads its debug file
+FILE=tests/fixtures/debug_files/struct_pointers_x64
+CMDS=afl; pdd @ sym.depth
+EXPECT=<<EOF
+0x00001000    3     27 sym._init
+0x00001040    1     10 sym.imp.__cxa_finalize
+0x00001050    1     10 sym.imp.__stack_chk_fail
+0x00001060    1     37 sym._start
+0x00001090    4     34 sym.deregister_tm_clones
+0x000010c0    4     51 sym.register_tm_clones
+0x00001100    5     54 sym.__do_global_dtors_aux
+0x00001140    1      9 sym.frame_dummy
+0x00001149    4     55 sym.free_pool
+0x00001180    1     25 sym.held
+0x00001199    4     72 sym.depth
+0x000011e1    3    177 sym.main
+0x00001294    1     13 sym._fini
+struct lock_s;
+struct Node {
+    uint64_t weight;
+    struct Node* tail;
+    int32_t count;
+};
+struct pool {
+    struct lock_s* have;
+    int32_t size;
+    struct pool* next;
+};
+
+int32_t depth(struct Node* leaves, struct pool* p, int32_t index)
+{
+    r2sleigh_unproven_u32 tmp_11ba_8_1;
+    r2sleigh_unproven_u64 tmp_11c9_8_1;
+    r2sleigh_unproven_u64 rax_6;
+    r2sleigh_unproven_u64 rax_8;
+
+    /* r2dec proof: no applied declaration states the types of 4 locals, and the source local count is unknown; 38 source obligations: 28 rendered, 10 elided, 0 refused; 8 statements rendered; 1 callee prototype supplied by the source; 1 structure laid out from a parameter's accesses */
+    {
+        if ((uint8_t)((int32_t)0U < (int32_t)index)) {
+            tmp_11c9_8_1 = r2sleigh_load_u64((void*)&leaves->tail);
+            rax_6 = (uint64_t)(uint32_t)depth((struct Node*)tmp_11c9_8_1, p, (int32_t)((uint64_t)(uint32_t)index - (uint64_t)1U));
+            rax_8 = (uint64_t)(uint32_t)((uint32_t)rax_6 + (uint32_t)1U);
+            return (int32_t)rax_8;
+        } else {
+            tmp_11ba_8_1 = r2sleigh_load_u32((void*)&leaves->count);
+            rax_8 = (uint64_t)(uint32_t)tmp_11ba_8_1;
+            return (int32_t)rax_8;
+        }
+    }
+}
+
+EOF
+RUN
+
+NAME=a stripped aarch64 program reads its debug file by build ID
+FILE=tests/fixtures/debug_files/held_types_aarch64
+ARGS=-e dir.debuglink=../../tests/fixtures/debug_files/root
+CMDS=i~dbg_file; idl; afl
+EXPECT=<<EOF
+dbg_file ../../tests/fixtures/debug_files/root/.build-id/24/3e3859d2227a2552f372bcfb637ff59941faf8.debug (build-id)
+held_types_aarch64.debug
+used ../../tests/fixtures/debug_files/root/.build-id/24/3e3859d2227a2552f372bcfb637ff59941faf8.debug (build-id)
+0x00000668    1     24 sym._init
+0x000006a0    1     16 sym.imp.__libc_start_main
+0x000006b0    1     16 sym.imp.__cxa_finalize
+0x000006c0    1     16 sym.imp.__stack_chk_fail
+0x000006d0    1     16 sym.imp.__gmon_start__
+0x000006e0    1     16 sym.imp.abort
+0x00000700    5    460 sym.main
+0x00000900    1     48 sym._start
+0x00000934    3     20 sym.call_weak_fn
+0x00000950    4     48 sym.deregister_tm_clones
+0x00000980    4     60 sym.register_tm_clones
+0x000009c0    5     80 sym.__do_global_dtors_aux
+0x00000a10    1      8 sym.frame_dummy
+0x00000a20    1     16 sym.call_plain
+0x00000a30    5     36 sym.even
+0x00000a54    1     16 sym.flagged
+0x00000a64    1     20 sym.both
+0x00000a80    1     12 sym.over
+0x00000a90    3     24 sym.on
+0x00000ab0    1     20 sym.set_on
+0x00000ac4    1      8 sym.poll
+0x00000ad0    1      8 sym.status_of
+0x00000ae0    1      8 sym.last_of
+0x00000af0    1     12 sym.indirect
+0x00000b00    1      8 sym.widen
+0x00000b10    1     12 sym.seq_of
+0x00000b20    1     12 sym.tick
+0x00000b30    1     12 sym.is_armed
+0x00000b40    1     20 sym.call_slot
+0x00000b54    1     16 sym.watch
+0x00000b64    1     20 sym._fini
+EOF
+RUN
+
+NAME=the same program without its debug file
+FILE=tests/fixtures/debug_files/held_types_aarch64
+ARGS=-e bin.dbginfo=false
+CMDS=i~dbg_file; idl; afl
+EXPECT=<<EOF
+held_types_aarch64.debug
+0x00000668    1     24 fcn.00000668
+0x000006a0    1     16 sym.imp.__libc_start_main
+0x000006b0    1     16 sym.imp.__cxa_finalize
+0x000006c0    1     16 sym.imp.__stack_chk_fail
+0x000006d0    1     16 sym.imp.__gmon_start__
+0x000006e0    1     16 sym.imp.abort
+0x00000700    5    460 fcn.00000700
+0x00000900    1     48 entry0
+0x00000934    3     20 fcn.00000934
+0x00000950    4     48 fcn.00000950
+0x00000980    4     60 fcn.00000980
+0x000009c0    5     80 entry.fini0
+0x00000a10    1      8 entry.init0
+0x00000a20    1     16 fcn.00000a20
+0x00000a30    5     36 fcn.00000a30
+0x00000a54    1     16 fcn.00000a54
+0x00000a64    1     20 fcn.00000a64
+0x00000a80    1     12 fcn.00000a80
+0x00000a90    3     24 fcn.00000a90
+0x00000ab0    1     20 fcn.00000ab0
+0x00000ac4    1      8 sym.poll
+0x00000ad0    1      8 fcn.00000ad0
+0x00000ae0    1      8 fcn.00000ae0
+0x00000af0    1     12 fcn.00000af0
+0x00000b00    1      8 fcn.00000b00
+0x00000b10    1     12 fcn.00000b10
+0x00000b20    1     12 fcn.00000b20
+0x00000b30    1     12 fcn.00000b30
+0x00000b40    1     20 fcn.00000b40
+0x00000b54    1     16 fcn.00000b54
+0x00000b64    1     20 fcn.00000b64
+EOF
+RUN
+
+NAME=zlib sections declare what plain ones do
+FILE=tests/fixtures/debug_files/struct_pointers_x64_zlib
+CMDS=pdd @ sym.depth
+EXPECT=<<EOF
+struct lock_s;
+struct Node {
+    uint64_t weight;
+    struct Node* tail;
+    int32_t count;
+};
+struct pool {
+    struct lock_s* have;
+    int32_t size;
+    struct pool* next;
+};
+
+int32_t depth(struct Node* leaves, struct pool* p, int32_t index)
+{
+    r2sleigh_unproven_u32 tmp_11ba_8_1;
+    r2sleigh_unproven_u64 tmp_11c9_8_1;
+    r2sleigh_unproven_u64 rax_6;
+    r2sleigh_unproven_u64 rax_8;
+
+    /* r2dec proof: no applied declaration states the types of 4 locals, and the source local count is unknown; 38 source obligations: 28 rendered, 10 elided, 0 refused; 8 statements rendered; 1 callee prototype supplied by the source; 1 structure laid out from a parameter's accesses */
+    {
+        if ((uint8_t)((int32_t)0U < (int32_t)index)) {
+            tmp_11c9_8_1 = r2sleigh_load_u64((void*)&leaves->tail);
+            rax_6 = (uint64_t)(uint32_t)depth((struct Node*)tmp_11c9_8_1, p, (int32_t)((uint64_t)(uint32_t)index - (uint64_t)1U));
+            rax_8 = (uint64_t)(uint32_t)((uint32_t)rax_6 + (uint32_t)1U);
+            return (int32_t)rax_8;
+        } else {
+            tmp_11ba_8_1 = r2sleigh_load_u32((void*)&leaves->count);
+            rax_8 = (uint64_t)(uint32_t)tmp_11ba_8_1;
+            return (int32_t)rax_8;
+        }
+    }
+}
+
+EOF
+RUN
+
+NAME=.zdebug sections declare what plain ones do
+FILE=tests/fixtures/debug_files/struct_pointers_x64_zlib-gnu
+CMDS=pdd @ sym.depth
+EXPECT=<<EOF
+struct lock_s;
+struct Node {
+    uint64_t weight;
+    struct Node* tail;
+    int32_t count;
+};
+struct pool {
+    struct lock_s* have;
+    int32_t size;
+    struct pool* next;
+};
+
+int32_t depth(struct Node* leaves, struct pool* p, int32_t index)
+{
+    r2sleigh_unproven_u32 tmp_11ba_8_1;
+    r2sleigh_unproven_u64 tmp_11c9_8_1;
+    r2sleigh_unproven_u64 rax_6;
+    r2sleigh_unproven_u64 rax_8;
+
+    /* r2dec proof: no applied declaration states the types of 4 locals, and the source local count is unknown; 38 source obligations: 28 rendered, 10 elided, 0 refused; 8 statements rendered; 1 callee prototype supplied by the source; 1 structure laid out from a parameter's accesses */
+    {
+        if ((uint8_t)((int32_t)0U < (int32_t)index)) {
+            tmp_11c9_8_1 = r2sleigh_load_u64((void*)&leaves->tail);
+            rax_6 = (uint64_t)(uint32_t)depth((struct Node*)tmp_11c9_8_1, p, (int32_t)((uint64_t)(uint32_t)index - (uint64_t)1U));
+            rax_8 = (uint64_t)(uint32_t)((uint32_t)rax_6 + (uint32_t)1U);
+            return (int32_t)rax_8;
+        } else {
+            tmp_11ba_8_1 = r2sleigh_load_u32((void*)&leaves->count);
+            rax_8 = (uint64_t)(uint32_t)tmp_11ba_8_1;
+            return (int32_t)rax_8;
+        }
+    }
+}
+
+EOF
+RUN
+
+NAME=zstd sections declare what plain ones do
+FILE=tests/fixtures/debug_files/struct_pointers_x64_zstd
+CMDS=pdd @ sym.depth
+EXPECT=<<EOF
+struct lock_s;
+struct Node {
+    uint64_t weight;
+    struct Node* tail;
+    int32_t count;
+};
+struct pool {
+    struct lock_s* have;
+    int32_t size;
+    struct pool* next;
+};
+
+int32_t depth(struct Node* leaves, struct pool* p, int32_t index)
+{
+    r2sleigh_unproven_u32 tmp_11ba_8_1;
+    r2sleigh_unproven_u64 tmp_11c9_8_1;
+    r2sleigh_unproven_u64 rax_6;
+    r2sleigh_unproven_u64 rax_8;
+
+    /* r2dec proof: no applied declaration states the types of 4 locals, and the source local count is unknown; 38 source obligations: 28 rendered, 10 elided, 0 refused; 8 statements rendered; 1 callee prototype supplied by the source; 1 structure laid out from a parameter's accesses */
+    {
+        if ((uint8_t)((int32_t)0U < (int32_t)index)) {
+            tmp_11c9_8_1 = r2sleigh_load_u64((void*)&leaves->tail);
+            rax_6 = (uint64_t)(uint32_t)depth((struct Node*)tmp_11c9_8_1, p, (int32_t)((uint64_t)(uint32_t)index - (uint64_t)1U));
+            rax_8 = (uint64_t)(uint32_t)((uint32_t)rax_6 + (uint32_t)1U);
+            return (int32_t)rax_8;
+        } else {
+            tmp_11ba_8_1 = r2sleigh_load_u32((void*)&leaves->count);
+            rax_8 = (uint64_t)(uint32_t)tmp_11ba_8_1;
+            return (int32_t)rax_8;
+        }
+    }
+}
+
+EOF
+RUN

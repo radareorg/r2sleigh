@@ -23,7 +23,8 @@ const MS_ABI: &[u8] = include_bytes!("../../tests/data/dwarf_ms_abi.elf");
 const ORDER: &[u8] = include_bytes!("../../../../tests/fixtures/typedef_order_clang_x64_O0g");
 
 fn declarations(bytes: &[u8]) -> Declarations {
-    read(&object::File::parse(bytes).expect("the fixture parses"))
+    let file = object::File::parse(bytes).expect("the fixture parses");
+    read(&DebugSections::read(&file, None))
 }
 
 /// Where the symbol table puts a function, which is where its body begins.
@@ -457,4 +458,76 @@ fn an_ms_abi_function_states_its_convention() {
     let found = declarations(MS_ABI);
     assert_eq!(only(&found, "diff").convention, StatedConvention::LlvmWin64);
     assert_eq!(only(&found, "twice").convention, StatedConvention::Normal);
+}
+
+/// The three compressed spellings of `struct_pointers_O0g`, and the build itself.
+const PLAIN: &[u8] = include_bytes!("../../../../tests/fixtures/struct_pointers_O0g");
+const COMPRESSED: [&[u8]; 3] = [
+    include_bytes!("../../../../tests/fixtures/debug_files/struct_pointers_x64_zlib"),
+    include_bytes!("../../../../tests/fixtures/debug_files/struct_pointers_x64_zlib-gnu"),
+    include_bytes!("../../../../tests/fixtures/debug_files/struct_pointers_x64_zstd"),
+];
+
+#[test]
+fn compressed_sections_declare_what_the_plain_ones_do() {
+    let plain = declarations(PLAIN);
+    assert!(plain.functions().count() > 3);
+    for bytes in COMPRESSED {
+        assert_eq!(declarations(bytes), plain);
+    }
+}
+
+/// A section stating 2^40 bytes, one whose stream is damaged, and one cut short: each is named,
+/// and no declaration is read beside it.
+#[test]
+fn an_unreadable_section_is_named_and_nothing_is_declared() {
+    use object::{Object as _, ObjectSection as _};
+    let refused = |bytes: &[u8]| {
+        let file = object::File::parse(bytes).expect("the fixture parses");
+        let sections = DebugSections::read(&file, None);
+        assert_eq!(read(&sections), Declarations::default());
+        sections.into_refused()
+    };
+    for bytes in COMPRESSED {
+        let file = object::File::parse(bytes).expect("the fixture parses");
+        let section = file.section_by_name(".debug_str").expect("strings");
+        let (at, size) = section.file_range().expect("held");
+        let (at, size) = (at as usize, size as usize);
+        let legacy = section.name() == Ok(".zdebug_str");
+        // `ch_size` is a little-endian word at 8, the legacy header's a big-endian one at 4.
+        let mut huge = bytes.to_vec();
+        huge[at + if legacy { 8 } else { 12 }] = 0xff;
+        let stated = refused(&huge);
+        assert_eq!(stated.len(), 1);
+        assert_eq!(stated[0].0, ".debug_str");
+        assert!(
+            stated[0].1.contains("over the 4194304-byte budget"),
+            "{}",
+            stated[0].1
+        );
+        let mut damaged = bytes.to_vec();
+        damaged[at + size / 2..at + size].fill(0xff);
+        assert_eq!(refused(&damaged).len(), 1);
+        let mut less = bytes.to_vec();
+        less[at + if legacy { 11 } else { 8 }] ^= 1;
+        assert_eq!(refused(&less).len(), 1, "one byte more or less than stated");
+    }
+}
+
+/// Entries a DWZ file completes are not read: an unresolved origin would lose a return type.
+#[test]
+fn a_file_a_dwz_file_completes_declares_nothing() {
+    let mut bytes = PLAIN.to_vec();
+    let name = b".note.ABI-tag\0";
+    let at = bytes.windows(name.len()).position(|window| window == name);
+    let at = at.expect("the section name");
+    // `.gnu_debugaltlink` in place of two adjacent names in `.shstrtab`.
+    let link = b".gnu_debugaltlink\0";
+    bytes[at..at + link.len()].copy_from_slice(link);
+    let file = object::File::parse(&*bytes).expect("still parses");
+    let sections = DebugSections::read(&file, None);
+    assert_eq!(read(&sections), Declarations::default());
+    let refused = sections.into_refused();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].0, ".gnu_debugaltlink");
 }

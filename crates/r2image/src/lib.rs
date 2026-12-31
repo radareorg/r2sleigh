@@ -8,6 +8,7 @@
 #![cfg_attr(dylint_lib = "r2sleigh_lints", deny(entity_keyed_map))]
 
 use object::read::{Object, ObjectSection, ObjectSegment, ObjectSymbol};
+mod companion;
 mod debug;
 mod held;
 mod language;
@@ -87,6 +88,7 @@ fn architecture_name(architecture: object::Architecture) -> &'static str {
     }
 }
 
+pub use companion::{CompanionProof, CompanionRefusal, DebugLink, Wanted};
 pub use loader::minidebug::{BUDGET as MINIDEBUG_BUDGET, MiniDebugRefusal};
 pub use r2abi::statement::*;
 
@@ -592,6 +594,8 @@ pub struct Image {
     identity: u64,
     /// Why `.gnu_debugdata` is refused, where the container holds one that does not read.
     minidebug: Option<MiniDebugRefusal>,
+    /// The debug sections that did not read, the program's or its debug file's.
+    debug_refused: Vec<debug::sections::SectionRefusal>,
     /// Why the section header table was not read, where `object` refused it: the image then states
     /// its segments and dynamic table alone (D577).
     sections_refused: Option<String>,
@@ -599,14 +603,13 @@ pub struct Image {
     unbacked_entry: Option<Entry>,
 }
 
-/// How many programs this process has opened.
-static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn next_identity() -> u64 {
-    OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+/// A binary mapped but not read, so its debug file can be offered first (doc/adr-debug-files.md).
+pub struct Opening {
+    data: held::Held,
+    debug: Option<held::Held>,
 }
 
-impl Image {
+impl Opening {
     /// The binary at `path`, its bytes mapped from the file rather than copied into the heap.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, ImageError> {
         let path = path.as_ref();
@@ -619,7 +622,49 @@ impl Image {
             return Err(ImageError::Directory { path });
         }
         let file = std::fs::File::open(path).map_err(io)?;
-        Self::held(held::Held::map(&file).map_err(io)?)
+        Ok(Self::of(held::Held::map(&file).map_err(io)?))
+    }
+
+    const fn of(data: held::Held) -> Self {
+        Self { data, debug: None }
+    }
+
+    /// What the program states about a separate debug file; `None` where it takes none.
+    pub fn wanted(&self) -> Option<Wanted> {
+        companion::wanted(&object::File::parse(&*self.data).ok()?)
+    }
+
+    /// Take `file`, found under `name`, as the program's debug file where it is proved to be.
+    pub fn offer(
+        &mut self,
+        name: &str,
+        file: &std::fs::File,
+    ) -> Result<CompanionProof, CompanionRefusal> {
+        let unread = |error: String| CompanionRefusal::Unread(error);
+        let program = object::File::parse(&*self.data).map_err(|e| unread(e.to_string()))?;
+        let held = held::Held::map(file).map_err(|error| unread(error.to_string()))?;
+        let proof = companion::prove(&program, name, &held)?;
+        self.debug = Some(held);
+        Ok(proof)
+    }
+
+    /// The program read, with what the debug file taken states as its own.
+    pub fn image(self) -> Result<Image, ImageError> {
+        Image::held(self.data, self.debug.as_deref())
+    }
+}
+
+/// How many programs this process has opened.
+static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_identity() -> u64 {
+    OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Image {
+    /// The binary at `path` alone: no debug file is looked for ([`Opening`]).
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, ImageError> {
+        Opening::open(path)?.image()
     }
 
     /// The file at `path` as raw bytes of `arch`, mapped read-execute at address 0, as radare2's
@@ -685,16 +730,18 @@ impl Image {
             written: Vec::new(),
             identity: next_identity(),
             minidebug: None,
+            debug_refused: Vec::new(),
             sections_refused: None,
             unbacked_entry: None,
         })
     }
 
     pub fn parse(data: Vec<u8>) -> Result<Self, ImageError> {
-        Self::held(held::Held::Owned(data))
+        Self::held(held::Held::Owned(data), None)
     }
 
-    fn held(data: held::Held) -> Result<Self, ImageError> {
+    /// `debug` is the program's proved debug file ([`Opening::offer`]).
+    fn held(data: held::Held, debug: Option<&[u8]>) -> Result<Self, ImageError> {
         let (data, file_base) = match select_fat_slice(&data)? {
             Some(range) => (data.narrowed(range.clone()), range.start as u64),
             None => (data, 0),
@@ -977,6 +1024,13 @@ impl Image {
                 version: dynamic.then(|| versions.of_symbol(symbol.index)).flatten(),
             })
         };
+        // The debug file's `.symtab` is the program's own, which `strip` moved there; its section
+        // indices are that file's, so each is said again in the program's.
+        let debug = debug.and_then(|bytes| object::File::parse(bytes).ok());
+        let debug_symbols = (debug.as_ref()).filter(|_| file.symbols().next().is_none());
+        let sections_there = (debug_symbols)
+            .map(|debug| companion::section_indices(&file, debug))
+            .unwrap_or_default();
         // An ELF whose section headers list no `.dynsym` states it through the dynamic table (D542).
         let unsectioned = loader::unsectioned_dynamic_symbols(&file);
         let mut symbols: Vec<Symbol> = file
@@ -985,6 +1039,14 @@ impl Image {
             .chain(file.dynamic_symbols().map(|symbol| (symbol, true)))
             .filter(|(symbol, _)| !macho_indirect(&file, symbol.index()))
             .filter_map(|(symbol, dynamic)| read_symbol(TableSymbol::of(&symbol, os_abi)?, dynamic))
+            .chain(
+                (debug_symbols.iter().flat_map(|debug| debug.symbols())).filter_map(|symbol| {
+                    let mut read = read_symbol(TableSymbol::of(&symbol, os_abi)?, false)?;
+                    read.section =
+                        (read.section).and_then(|index| sections_there.get(&index).copied());
+                    Some(read)
+                }),
+            )
             .chain(
                 unsectioned
                     .iter()
@@ -1107,18 +1169,21 @@ impl Image {
 
         // Read while the parsed view is alive; the bytes it borrows move into
         // the image below.
-        let declarations = debug::read(&file);
+        let sections_of_debug = debug::sections::DebugSections::read(&file, debug.as_ref());
+        let declarations = debug::read(&sections_of_debug);
         let relocated = unwind::Relocated {
             placed: &placed,
             targets: &targets,
         };
         let unwind = unwind::read(
             &file,
+            sections_of_debug.frame(),
             located.header(),
             relocatable.then_some(&relocated),
             &loader_writes,
         );
-        let languages = language::read(&file, &symbols);
+        let languages = language::read(&file, &symbols, &sections_of_debug);
+        let debug_refused = sections_of_debug.into_refused();
 
         let mut entries = Vec::new();
         let mach_entry = macho_entry(&file, &data[..]);
@@ -1248,6 +1313,7 @@ impl Image {
             written: Vec::new(),
             identity: next_identity(),
             minidebug: minidebug_refusal,
+            debug_refused,
             sections_refused,
             unbacked_entry,
         })
@@ -1279,6 +1345,11 @@ impl Image {
     /// Why the section header table states nothing, where the reader refused it (D577).
     pub fn sections_refused(&self) -> Option<&str> {
         self.sections_refused.as_deref()
+    }
+
+    /// The debug sections that did not read, each with why; no declaration comes from DWARF where one it uses did not.
+    pub fn debug_refused(&self) -> &[(&'static str, String)] {
+        &self.debug_refused
     }
 
     /// Why the `.gnu_debugdata` section states no symbols, where it is present and refused whole.
@@ -1982,6 +2053,7 @@ mod tests {
             written: Vec::new(),
             identity: next_identity(),
             minidebug: None,
+            debug_refused: Vec::new(),
             sections_refused: None,
             unbacked_entry: None,
         }

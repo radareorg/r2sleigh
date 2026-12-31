@@ -307,7 +307,7 @@ mod tests {
     /// at 0x11a9 first.
     fn fixture() -> Session {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rv_O0g");
-        Session::open(path).expect("the fixture opens")
+        Session::open(path, crate::debugfile::Search::default()).expect("the fixture opens")
     }
 
     fn screen(driver: &Driver) -> String {
@@ -401,7 +401,8 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/coverage/pinned/hashes_gcc_x64_O2"
         );
-        let mut session = Session::open(path).expect("the fixture opens");
+        let mut session =
+            Session::open(path, crate::debugfile::Search::default()).expect("the fixture opens");
         let mut visual = Visual {
             session: &mut session,
         };
@@ -568,7 +569,8 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/coverage/pinned/hashes_gcc_x64_O2"
         );
-        let mut session = Session::open(path).expect("the fixture opens");
+        let mut session =
+            Session::open(path, crate::debugfile::Search::default()).expect("the fixture opens");
         session.addr = 0x401050;
         let mut host = Visual {
             session: &mut session,

@@ -139,6 +139,7 @@ EXPECT=<<EOF
 Usage: i[...]  the i commands
 | i    what the binary is
 | ij   what the binary is, as JSON
+| idl  show debuglink file
 | il   libraries the program needs
 | ie   entry points
 | iee  entry points and initialisers

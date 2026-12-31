@@ -107,7 +107,8 @@ mod tests {
     #[test]
     fn sigint_between_statements_ends_the_line_and_the_session_goes_on() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rv_O0g");
-        let mut session = Session::open(path).expect("the fixture opens");
+        let mut session =
+            Session::open(path, crate::debugfile::Search::default()).expect("the fixture opens");
         install();
         running(&mut session, |session| {
             assert_eq!(statement(session, |_| 1), Some(1));

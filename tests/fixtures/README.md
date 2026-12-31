@@ -13,6 +13,7 @@ answer.
 | `rv_O0g` | `tests/gold/review.c` | the review fixture: x86-64 PIE, GCC 13.3.0 `-O0 -g`; `classify`'s jump table is read through a spilled index nothing bounds |
 | `rv_O0g_stripped` | `rv_O0g` after `strip --strip-all` | the same program with no debug information: every declared fact has to come from the DWARF, and none may appear without it |
 | `minidebug_gcc_x64_O2` | `src/two_units_a.c`, `src/two_units_b.c` | GCC 13.3.0 `-O2`, x86-64 PIE, then GDB 15.2's MiniDebugInfo recipe (below): stripped, its function symbols in an xz `.gnu_debugdata` (872 bytes, LZMA2, CRC64) whose `.symtab` states both `static helper`s (0x11c0, 4 bytes; 0x11e0, 62) and `main` (0x1060, 101) |
+| `debug_files/` | `struct_pointers_O0g`, `held_types_gcc_aarch64_O2g` | each stripped with its `--only-keep-debug` file and a `.gnu_debuglink` (below): the x86-64 file beside its program, the aarch64 one in the build-ID tree `root/`; and `struct_pointers_O0g` with its debug sections compressed as zlib, `.zdebug` and zstd |
 | `two_units_O0g` | `src/two_units_a.c`, `src/two_units_b.c` | GCC 13.3.0 `-O0 -g`: two units each defining a `static helper` of its own, so a declaration found by name would be the other unit's |
 | `syscalls_static_O2` | `src/syscalls.c` | GCC 13.3.0 `-O2 -nostdlib -static`, stripped: system calls whose number is a constant, the same constant on two paths, folded in the body, and a parameter; and `0f 05` as an immediate |
 | `struct_pointers_O0g` | `src/struct_pointers.c` | GCC 13.3.0 `-O0 -g`, x86-64 PIE: parameters declared through typedefs of structs, a struct holding a pointer to `struct lock_s`, which no unit lays out, and a function calling itself with them |
@@ -82,4 +83,16 @@ strip --strip-all -R .comment minidebug_gcc_x64_O2
 xz mini_debuginfo
 objcopy --add-section .gnu_debugdata=mini_debuginfo.xz minidebug_gcc_x64_O2
 xz -dc mini_debuginfo.xz > inner && readelf -sW inner   # the hand truth the r2image test reads
+```
+
+`debug_files/`, with GNU binutils 2.42 (`OC=aarch64-linux-gnu-` for the aarch64 one):
+
+```bash
+${OC}objcopy --only-keep-debug ../struct_pointers_O0g struct_pointers_x64.debug
+${OC}strip --strip-all -o struct_pointers_x64 ../struct_pointers_O0g
+${OC}objcopy --add-gnu-debuglink=struct_pointers_x64.debug struct_pointers_x64
+readelf -n struct_pointers_x64   # the build ID in struct_pointers_x64.build-id
+for c in zlib zlib-gnu zstd; do
+  objcopy --compress-debug-sections=$c ../struct_pointers_O0g struct_pointers_x64_$c
+done
 ```

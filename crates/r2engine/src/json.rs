@@ -740,6 +740,9 @@ pub struct InfoBinJson {
     pub arch: String,
     pub baddr: u64,
     pub bits: u32,
+    /// The separate debug file read with the program.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dbg_file: Option<String>,
     pub endian: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intrp: Option<String>,

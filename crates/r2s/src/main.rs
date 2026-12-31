@@ -4,6 +4,7 @@
 mod commands;
 mod complete;
 mod config;
+mod debugfile;
 mod flow;
 mod function;
 mod grep;
@@ -143,17 +144,20 @@ fn report_stats(stats: r2engine::query::AnalysisStats) {
 }
 
 /// The session over `cli.file`: a raw blob where `-a` and `-b` name its machine. Exits on a refusal.
-fn opened(cli: &Cli) -> session::Session {
+fn opened(cli: &Cli, search: debugfile::Search) -> session::Session {
     let opened = match (&cli.arch, cli.bits) {
         (Some(arch), Some(bits)) => {
             raw_arch(arch, bits).and_then(|arch| session::Session::open_raw(&cli.file, arch))
         }
-        _ => session::Session::open(&cli.file),
+        _ => session::Session::open(&cli.file, search),
     };
-    opened.unwrap_or_else(|message| {
-        eprintln!("r2s: {message}");
-        std::process::exit(1)
-    })
+    opened.unwrap_or_else(|message| refuse(&message))
+}
+
+/// Say why r2s does not start, and end it.
+fn refuse(message: &str) -> ! {
+    eprintln!("r2s: {message}");
+    std::process::exit(1)
 }
 
 fn main() {
@@ -161,7 +165,12 @@ fn main() {
     let profile = allocator::profile();
     let cli = Cli::parse();
     interrupt::install();
-    let mut session = opened(&cli);
+    // Two keys say how the program opens, so they are read before it does.
+    let mut search = debugfile::Search::default();
+    let settings: Vec<&String> = (cli.config.iter())
+        .filter(|setting| !search.take(setting).unwrap_or_else(|why| refuse(&why)))
+        .collect();
+    let mut session = opened(&cli, search);
     // Colour is for a person: a terminal, and nobody who asked for none
     // (https://no-color.org). Anything a program reads gets plain text.
     let terminal = std::io::stdout().is_terminal();
@@ -171,10 +180,9 @@ fn main() {
     session.columns = terminal.then(r2s_tui::theme::columns).flatten();
     // `pdd`'s rails are for a person, as colour is: census and certification read a pipe's bytes.
     session.rails = terminal;
-    for setting in &cli.config {
+    for setting in settings {
         if let Err(message) = config::run(&mut session, setting) {
-            eprintln!("r2s: {message}");
-            std::process::exit(1);
+            refuse(&message);
         }
     }
 

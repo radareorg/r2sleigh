@@ -214,6 +214,13 @@ pub(crate) const VERBS: &[Verb] = &[
         Some(|session, _| info_json(session))
     ),
     verb!(
+        ["idl"],
+        None,
+        Public,
+        "show debuglink file",
+        Some(|session, _| Ok(debug_link(session)))
+    ),
+    verb!(
         ["il"],
         None,
         Public,
@@ -702,6 +709,7 @@ fn stated_info(session: &Session) -> r2engine::InfoJson {
             arch: arch.name.clone(),
             baddr: image.base_address(),
             bits: arch.bits,
+            dbg_file: (session.debug.used.as_ref()).map(|(path, _)| path.display().to_string()),
             endian: match arch.endian {
                 r2image::Endian::Little => "little",
                 r2image::Endian::Big => "big",
@@ -739,7 +747,21 @@ fn info(session: &Session) -> Result<String, String> {
             row(key, value);
         }
     }
+    // The debug file and what proves it, then each one refused (D940).
+    if let Some((path, proof)) = &session.debug.used {
+        row(
+            "dbg_file",
+            format!("{} ({})", path.display(), proof.spelled()),
+        );
+    }
+    for (file, why) in &session.debug.refused {
+        out.push_str(&format!("debug file refused: {file}: {why}\n"));
+    }
     let image = session.image();
+    // A section that does not read, so the DWARF states no type (D941).
+    for (section, why) in image.debug_refused() {
+        out.push_str(&format!("debug section refused: {section}: {why}\n"));
+    }
     // A `.gnu_debugdata` section refused whole: no symbol of it is listed (D572).
     if let Some(refused) = image.minidebug_refusal() {
         out.push_str(&format!("minidebug refused: {refused}\n"));
@@ -755,6 +777,20 @@ fn info(session: &Session) -> Result<String, String> {
         (None, None) => out.push_str("entry    none"),
     }
     Ok(out)
+}
+
+/// `idl`: the file `.gnu_debuglink` names, as radare2 prints it; then the debug file read and what
+/// proves it, and each file refused.
+fn debug_link(session: &Session) -> String {
+    let debug = &session.debug;
+    let used = (debug.used.iter())
+        .map(|(path, proof)| format!("used {} ({})", path.display(), proof.spelled()));
+    let refused = (debug.refused.iter()).map(|(file, why)| format!("refused {file}: {why}"));
+    let lines = (debug.link.iter())
+        .map(|link| link.name.clone())
+        .chain(used)
+        .chain(refused);
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// `ij`: `i`'s facts under radare2's keys.
@@ -1896,7 +1932,8 @@ mod tests {
     #[test]
     fn a_stopped_survey_is_refused() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rv_O0g");
-        let mut session = Session::open(path).expect("the fixture opens");
+        let mut session =
+            Session::open(path, crate::debugfile::Search::default()).expect("the fixture opens");
         let stop = r2engine::EngineCancellationToken::default();
         stop.cancel();
         session.program.stop_on(stop);

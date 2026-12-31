@@ -651,6 +651,11 @@ jobs:
         run: |
           python3 scripts/hostile_sweep.py --r2s target/ci/r2s --command pdd \
             --seconds 120 --mb 3072 "$RUNNER_TEMP/testbins/fuzzed" "$RUNNER_TEMP/testbins/pe"
+      - name: Hostile separate debug files, 30 s and 512 MB each
+        run: |
+          python3 scripts/hostile_debug_files.py "$RUNNER_TEMP/debug-files"
+          python3 scripts/hostile_sweep.py --r2s target/ci/r2s --command "i; afl; pdd" \
+            --seconds 30 --mb 512 "$RUNNER_TEMP/debug-files"
 
   # ── The radare2 plugin (ROADMAP D754) ──────────────────────────────
   #

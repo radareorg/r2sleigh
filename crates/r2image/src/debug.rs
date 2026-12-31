@@ -27,34 +27,19 @@ use r2abi::{
     StatedConvention, Type, TypeGraph, TypeId, Width,
 };
 
+pub(crate) mod sections;
+use sections::DebugSections;
+
 type Slice<'a> = gimli::EndianSlice<'a, gimli::RunTimeEndian>;
 type Entry<'a> = gimli::DebuggingInformationEntry<Slice<'a>>;
 type Value<'a> = AttributeValue<Slice<'a>>;
 
-/// Read every declaration the debug information states.
-///
-/// A binary with no debug information answers with nothing, which is the same
-/// answer as one whose debug information the walk could not read: neither
-/// states a declaration, and the engine renders machine types as it did
-/// before.
-pub(crate) fn read(file: &object::File<'_>) -> Declarations {
-    use object::{Object as _, ObjectSection as _};
-    let endian = match file.endianness() {
-        object::Endianness::Little => gimli::RunTimeEndian::Little,
-        object::Endianness::Big => gimli::RunTimeEndian::Big,
-    };
-    let load = |id: gimli::SectionId| -> Result<Slice<'_>, ()> {
-        let data = file
-            .section_by_name(id.name())
-            .and_then(|section| section.data().ok())
-            .unwrap_or(&[]);
-        Ok(gimli::EndianSlice::new(data, endian))
-    };
-    let Ok(dwarf) = gimli::Dwarf::load(load) else {
-        return Declarations::default();
-    };
+/// Read every declaration the debug information states; nothing where there is none or a section
+/// of it does not read, which [`DebugSections`] names.
+pub(crate) fn read(sections: &DebugSections<'_>) -> Declarations {
+    let dwarf = sections.dwarf();
     let units = Units::load(&dwarf);
-    Reader::new(&units, endian).read()
+    Reader::new(&units, sections.endian()).read()
 }
 
 /// One entry, by the unit it is in and its offset there.
@@ -1012,7 +997,7 @@ mod tests;
 /// ELF assembled here; the third names its second member `_next` (D491).
 #[cfg(test)]
 mod units {
-    use super::read;
+    use super::{DebugSections, read};
 
     /// One DIE item: an abbreviation code with its attribute bytes, a reference, or a label.
     enum Item {
@@ -1180,7 +1165,7 @@ mod units {
         .concat();
         let bytes = elf(&info, &abbreviations());
         let file = object::File::parse(&*bytes).expect("the assembled ELF parses");
-        let declarations = read(&file);
+        let declarations = read(&DebugSections::read(&file, None));
         let taken = |entry| {
             let prototype = declarations.function_at(entry).expect("declared");
             prototype.parameters[0].ty

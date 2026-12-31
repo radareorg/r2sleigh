@@ -154,6 +154,7 @@ impl Tables<'_> {
 /// Read every frame `.eh_frame` and `.debug_frame` describe.
 pub(crate) fn read(
     file: &object::File<'_>,
+    debug_frame: Option<&[u8]>,
     header: Option<Header<'_>>,
     relocated: Option<&Relocated<'_>>,
     writes: &[LoaderWrite],
@@ -222,7 +223,9 @@ pub(crate) fn read(
     {
         reading.frames.entry_unread();
     }
-    if let Some((address, data)) = section(".debug_frame") {
+    if let Some(data) = debug_frame {
+        // A debug file's section is not in the program; neither copy is mapped, so its address is 0.
+        let address = section(".debug_frame").map_or(0, |(address, _)| address);
         let mut debug_frame = gimli::DebugFrame::new(data, endian);
         debug_frame.set_address_size(address_size);
         let at = targets.map(|targets| Placed {
@@ -562,7 +565,13 @@ mod tests {
     fn frames_of(bytes: &[u8]) -> UnwindFrames {
         let file = object::File::parse(bytes).expect("an object");
         let located = crate::roles::Located::of(&file);
-        read(&file, located.header(), None, &[])
+        read(
+            &file,
+            crate::debug::sections::DebugSections::read(&file, None).frame(),
+            located.header(),
+            None,
+            &[],
+        )
     }
 
     /// The DWARF fixture is a clang x86-64 ELF; its `.eh_frame` describes every

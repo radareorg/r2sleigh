@@ -7,6 +7,10 @@ description = "Program image: binary format parsing and virtual address mapping"
 
 [dependencies]
 rustc-hash.workspace = true
+# `.gnu_debuglink` states a CRC-32 of the whole file; `flate2` already builds this crate.
+crc32fast = "1.5"
+# `object` ignores how a zlib stream ends, so a cut or corrupt one would read as whole.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 gimli = { version = "0.34.0", default-features = false, features = ["read", "std"] }
 memmap2 = "0.9.5"
 object.workspace = true

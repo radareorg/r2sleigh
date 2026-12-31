@@ -6,6 +6,7 @@
 //! cannot read (`asm.bytes=maybe` reads as false, `scr.color=7` as 3), the
 //! shell refuses it and keeps the value it had.
 
+use crate::debugfile;
 use crate::session::Session;
 
 /// One configuration key.
@@ -112,6 +113,18 @@ pub(crate) const KEYS: &[Key] = &[
         },
     },
     Key {
+        name: debugfile::ENABLED,
+        summary: "load debug information at startup if available",
+        get: |session| session.search.enabled.to_string(),
+        set: |_, _| Err(at_opening(debugfile::ENABLED)),
+    },
+    Key {
+        name: debugfile::ROOTS,
+        summary: "directories searched for debuglink files, separated by ':'",
+        get: |session| session.search.roots.clone(),
+        set: |_, _| Err(at_opening(debugfile::ROOTS)),
+    },
+    Key {
         name: "scr.color",
         summary: "enable colors (0: none, 1: ansi, 2: 256 colors, 3: truecolor)",
         get: |session| session.color.to_string(),
@@ -144,6 +157,11 @@ pub(crate) const KEYS: &[Key] = &[
     },
 ];
 
+/// Why a key read as the program opens is not set later.
+fn at_opening(name: &str) -> String {
+    format!("{name} is read when the program opens: r2s -e {name}=<value> <file>")
+}
+
 /// The key spelled `name`.
 pub(crate) fn find(name: &str) -> Option<&'static Key> {
     KEYS.iter().find(|key| key.name == name)
@@ -171,7 +189,7 @@ pub(crate) fn run(session: &mut Session, argument: &str) -> Result<String, Strin
 }
 
 /// A boolean as radare2 spells one.
-fn boolean(name: &str, value: &str) -> Result<bool, String> {
+pub(crate) fn boolean(name: &str, value: &str) -> Result<bool, String> {
     match value {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),

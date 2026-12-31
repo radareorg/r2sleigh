@@ -1,21 +1,26 @@
 //! Each function's source language as the container states it (doc/adr-language-profile.md, LP0):
 //! compile units, then a mangling only toward a language the container states apart from names.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
 use object::{Object as _, ObjectSection as _};
 use r2abi::statement::{Binding, Languages, SourceLanguage, Symbol, SymbolKind};
 
+use crate::debug::sections::DebugSections;
+
 type Slice<'a> = gimli::EndianSlice<'a, gimli::RunTimeEndian>;
 
 /// Every language the container states, by range, and the program's.
-pub(crate) fn read(file: &object::File<'_>, symbols: &[Symbol]) -> Languages {
+pub(crate) fn read(
+    file: &object::File<'_>,
+    symbols: &[Symbol],
+    debug: &DebugSections<'_>,
+) -> Languages {
     // Mach-O and 32-bit PE (cdecl) decorate every name they define with one leading underscore.
     let decorated = file.format() == object::BinaryFormat::MachO
         || file.format() == object::BinaryFormat::Pe && !file.is_64();
-    let units = compile_units(file);
+    let units = compile_units(debug);
     let buildinfo = go_buildinfo(file);
     let go_version =
         buildinfo.and_then(|info| buildinfo_version(info, &|at, len| read_at(file, at, len)));
@@ -542,22 +547,8 @@ fn mangling(name: &str) -> Option<SourceLanguage> {
 }
 
 /// Each compile unit's ranges and the language it states.
-fn compile_units(file: &object::File<'_>) -> Vec<(Range<u64>, SourceLanguage)> {
-    let endian = match file.endianness() {
-        object::Endianness::Little => gimli::RunTimeEndian::Little,
-        object::Endianness::Big => gimli::RunTimeEndian::Big,
-    };
-    // A compressed section (`SHF_COMPRESSED`, or a `.zdebug_` one) is read as its bytes inflated.
-    let load = |id: gimli::SectionId| -> Result<Cow<'_, [u8]>, ()> {
-        Ok(file
-            .section_by_name(id.name())
-            .and_then(|section| section.uncompressed_data().ok())
-            .unwrap_or(Cow::Borrowed(&[])))
-    };
-    let Ok(sections) = gimli::DwarfSections::load(load) else {
-        return Vec::new();
-    };
-    let dwarf = sections.borrow(|section| gimli::EndianSlice::new(section, endian));
+fn compile_units(sections: &DebugSections<'_>) -> Vec<(Range<u64>, SourceLanguage)> {
+    let dwarf = sections.dwarf();
     let mut found = Vec::new();
     let mut headers = dwarf.units();
     while let Ok(Some(header)) = headers.next() {

@@ -5,6 +5,7 @@
 //! the cursor. Everything derived from those -- names, import stubs, what is
 //! defined where -- is the engine's.
 
+use crate::debugfile::{self, Search};
 use r2engine::program::OpenProgram;
 use r2image::Image;
 use r2s::opened::Opened;
@@ -48,11 +49,20 @@ pub(crate) struct Session {
     pub pdd_addr: bool,
     /// Whether the workers' refusal to start was said: once, on stderr (D695).
     pub threads_refusal_said: bool,
+    /// Where the program's debug file was looked for: `bin.dbginfo` and `dir.debuglink`.
+    pub search: Search,
+    /// The debug file taken, and each one refused.
+    pub debug: debugfile::Found,
 }
 
 impl Session {
-    pub(crate) fn open(path: &str) -> Result<Self, String> {
-        Self::of(path, Image::open(path).map_err(|error| error.to_string())?)
+    /// The binary at `path`, with its separate debug file where `search` finds one.
+    pub(crate) fn open(path: &str, search: Search) -> Result<Self, String> {
+        let mut opening = r2image::Opening::open(path).map_err(|error| error.to_string())?;
+        let debug = debugfile::attach(&mut opening, std::path::Path::new(path), &search);
+        let mut session = Self::of(path, opening.image().map_err(|error| error.to_string())?)?;
+        (session.search, session.debug) = (search, debug);
+        Ok(session)
     }
 
     /// `-a`/`-b`: the file as raw code of `arch`, at address 0 (D577).
@@ -83,6 +93,8 @@ impl Session {
             rails: false,
             pdd_addr: false,
             threads_refusal_said: false,
+            search: Search::default(),
+            debug: debugfile::Found::default(),
             addr: program.start().unwrap_or(0),
             seeks: Seeks::default(),
             program,
@@ -155,7 +167,8 @@ mod tests {
     #[test]
     fn a_grepped_statement_is_laid_out_as_a_pipe_is() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rv_O0g");
-        let mut session = Session::open(path).expect("the fixture opens");
+        let mut session =
+            Session::open(path, crate::debugfile::Search::default()).expect("the fixture opens");
         (session.color, session.columns, session.rails) = (1, Some(80), true);
         assert_eq!(session.width(), Some(80));
         assert!(session.railed() && session.paints().is_some());

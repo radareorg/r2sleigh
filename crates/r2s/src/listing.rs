@@ -1165,7 +1165,8 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/coverage/pinned/hashes_gcc_x64_O2"
         );
-        let mut session = crate::session::Session::open(path).expect("the fixture opens");
+        let mut session = crate::session::Session::open(path, crate::debugfile::Search::default())
+            .expect("the fixture opens");
         session.columns = Some(80);
         let plain = super::disassemble_function(&mut session, "0x401330").expect("it lists");
         session.color = 1;
