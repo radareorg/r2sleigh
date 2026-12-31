@@ -264,6 +264,9 @@ fn a_file_with_symbols_alone_is_read_for_the_image() {
     let held = offered();
     let file = File::options().write(true).open(&path).expect("opened");
     file.set_len(100).expect("cut short");
-    let why = held.image().err().expect("another size").to_string();
+    let Err(why) = held.image() else {
+        panic!("a file cut short was read");
+    };
+    let why = why.to_string();
     assert!(why.contains("its size changed while it was read"), "{why}");
 }
