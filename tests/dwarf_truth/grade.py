@@ -41,7 +41,7 @@ from facts import CLASSES, VERDICTS, Tally, digest  # noqa: E402
 
 # 2: the baseline keeps each silent fact's id and the truth-owned fact counts, and the harness it was graded by.
 SCHEMA = 2
-HARNESS = [*(HERE / name for name in ("facts.py", "truth.py", "access.py", "source.py", "build.py", "corpus.json")),
+HARNESS = [*(HERE / name for name in ("facts.py", "truth.py", "access.py", "decode.py", "source.py", "build.py", "corpus.json")),
            *(corpus.REPO / "scripts" / name for name in ("source_verdict.py", "c_types.py")),
            *(corpus.REPO / "tests" / "equiv" / name for name in ("dwarf.py", "r2s_batch.py", "target.py"))]
 # Each r2s process answers at most this many functions, so one large build runs on several cores.

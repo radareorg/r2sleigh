@@ -382,8 +382,16 @@ build names every member, so there the verdict does not exist.
 
 The proof is `tests/dwarf_truth/access.py`, a forward dataflow over the disassembly that `truth.read` already takes. It
 reads no r2s output. A value is a set of (root, offset); the roots are the pointer parameters in their argument
-registers, the named pointer locals in their frame slots, and the entry stack pointer. A member stays missing wherever
-the code leaves an open question:
+registers, the named pointer locals in their frame slots and in the register each value came in, and the entry stack
+pointer. The proof is of a negative, so an unknown always counts as an access: a member stays missing wherever the code
+leaves an open question.
+
+**The instructions are a closed list.** `tests/dwarf_truth/decode.py` states, per mnemonic and operand form, what each
+instruction loads, stores, moves and computes. A mnemonic or a form of no row ends the proof for every pointer of the
+function; there is no default. A width comes from the operand's register, the suffix or the mnemonic's row, never from a
+guess, so a store overwrites its own bytes and no neighbour's. The list covers all 5,737,603 instructions of the 192
+cells. SVE, authenticated calls and returns, `hvc`, `dc zva`, `maskmovdqu`, `movdir64b` and an address in a 32-bit register
+are among what has no row.
 
 | The pointer | Why nothing is known |
 |---|---|
@@ -391,10 +399,16 @@ the code leaves an open question:
 | lies in a slot whose address leaves the function | the slot may be read or written elsewhere |
 | is moved or indexed by an amount the code does not state | the access may reach any member |
 | is accessed outside its struct's bytes, or steps along an array | the access is to a neighbour, whose member it may be |
-| goes through an operand, an instruction, a jump table or a calling convention the analysis does not model | as above |
+| is copied in part, as two halves | the halves may be joined again: a part counts as the pointer |
+| lies in the outgoing stack area at a call that reads its arguments from there | an argument, whatever its neighbours' sizes |
+| is a local's value and may be one of several | which one the local holds is not known |
+
+The whole function stays unproved where an instruction has no row, a jump goes through a register or a table, or the
+stack pointer moves by an amount the code does not state. An amount the code puts in a register is followed exactly: gcc
+writes `mov x13, #0x13f0; sub sp, sp, x13` for a large AArch64 frame.
 
 A call to a function whose DWARF prototype is known takes the argument registers the prototype fills; any other call takes
-them all. A parameter kept in a frame slot is asked at both places.
+them all, and what the outgoing area holds. A parameter kept in a frame slot is asked at both places.
 The question is asked of one pointer: a second pointer of the same type (`p->next->a`) says nothing about `p->a`.
 
 For each cell the old missing count is the new missing count plus `never_accessed`; `graded`, `correct`, `marked`,
@@ -402,10 +416,11 @@ For each cell the old missing count is the new missing count plus `never_accesse
 the silent facts, `truth_moved` reads `graded`. So a report or baseline from before D922, which lacks the key, compares as
 before.
 
-Measured 2026-12-31 on the saved answers of r2s 7298b9b2f, 192 stripped cells, 1,424,073 facts: 196,748 of 1,112,366
-missing members become `never_accessed`, and nothing else moves. 24 of them read by hand beside the disassembly are right.
-Of the 171,219 parameter members it proves, r2s's C states a member at none. The proof adds 63 s of CPU over the
-192 cells, 20 to 30 s in the dearest CI shard, aarch64 O0, of 15 minutes.
+Measured 2026-12-31 on the saved answers of r2s 7298b9b2f, 192 stripped cells: 194,119 of 1,112,366 missing members become
+`never_accessed`, and nothing else moves. 25 of the 6,013 that the first version of the proof did not reach were read
+beside the disassembly, and are right. As a second method the machine code of all 192 cells ran in an emulator with branches
+forced at random: 6,402 functions, 195,585 members asked behind parameters and locals. It finds no access, call, return or
+store that contradicts the proof. The proof adds 106 s of CPU over the 192 cells, 30 s of them in the aarch64 O0 cells.
 
 ### The form of a member
 

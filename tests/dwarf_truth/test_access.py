@@ -32,7 +32,7 @@ def listing(text: str) -> list[tuple[int, str]]:
     return [(START + 4 * index, line) for index, line in enumerate(lines)]
 
 
-def behind(x86: bool, text: str, root: tuple = POINTER, frame: access.Frame = access.Frame({0: 0, 1: 1}), **code) -> list[int] | None:
+def behind(x86: bool, text: str, root: tuple = POINTER, frame: access.Frame = access.Frame({0: 0, 1: 1}, returns=1), **code) -> list[int] | None:
     """The bytes of the first 64 behind ``root`` the code may touch; None where nothing is known."""
     lines = listing(text)
     found = access.analyse(access.Code(x86, lines, **code), (range(START, START + 4 * len(lines)),), frame)
@@ -164,17 +164,17 @@ class UnknownTest(BothTest):
                 ("its own", (), -8, None), ("one below, of no known size", (), -24, None),
                 ("one below, an object of its own", ((-24, -8),), -24, []), ("one above", ((0, 16),), 0, [])):
             self.check(((what, keep[0].format(hex(at)), keep[1].format(64 + at) if at < 0 else None, expected),),
-                       frame=access.Frame({0: 0}, objects=objects), entries=frozenset({0x2000}))
+                       frame=access.Frame({0: 0}, objects=objects, returns=1), entries=frozenset({0x2000}))
 
     def test_what_is_no_root_is_unknown(self) -> None:
         for x86, text in ((True, "xor %eax,%eax; ret"), (False, "mov w0, #0x0; ret")):
             self.assertIsNone(behind(x86, text, ("parameter", 2)))
-            self.assertIsNone(behind(x86, text, frame=access.Frame(None)))
+            self.assertIsNone(behind(x86, text, frame=access.Frame(None, returns=1)))
             self.assertIsNone(behind(x86, text, ("local", -8)))
 
     def test_a_member_of_no_size_reaches_the_end(self) -> None:
         lines = listing("mov 0x20(%rdi),%eax; ret")
-        found = access.analyse(access.Code(True, lines), (range(START, START + 8),), access.Frame({0: 0}))
+        found = access.analyse(access.Code(True, lines), (range(START, START + 8),), access.Frame({0: 0}, returns=1))
         self.assertEqual([found.never(POINTER, at, at, 64) for at in (16, 32, 36)], [False, False, True])
 
     def test_an_access_outside_the_object_may_be_any_members(self) -> None:
@@ -188,7 +188,7 @@ class LocalTest(BothTest):
     """A pointer local kept in a named slot."""
 
     def frame(self, *slots: int) -> access.Frame:
-        return access.Frame({0: 0}, pointers=frozenset(slots), objects=tuple((slot, slot + 8) for slot in slots))
+        return access.Frame({0: 0}, pointers=frozenset(slots), objects=tuple((slot, slot + 8) for slot in slots), returns=1)
 
     def test_a_local_is_followed_from_its_slot(self) -> None:
         load = ("mov %rsi,-0x8(%rsp); mov -0x8(%rsp),%rax; mov 0x8(%rax),%eax; ret",
@@ -222,6 +222,295 @@ class LocalTest(BothTest):
                    root=("local", -8), frame=self.frame(-8))
 
 
+class ReviewTest(BothTest):
+    """The review's listings: what a pointer reaches is touched, or nothing is known of it. None of them is `never`."""
+
+    def rows(self, rows, **more) -> None:
+        for what, x86, text, expected in rows:
+            with self.subTest(what):
+                self.assertEqual(behind(x86, text, **more), expected)
+
+    def test_a_call_of_ten_arguments(self) -> None:
+        self.rows((
+            ("arg9 int, arg10 pointer, callee known arity 10", False, "sub sp, sp, #0x20; mov w8, #0x5; str w8, [sp]; str x0, [sp, #8]; mov x0, #0x0; bl 2000 <g>; ret", None),
+        ), frame=access.Frame({0: 0}, returns=0), entries=frozenset({0x2000}), arity={0x2000: 10})
+
+    def test_an_authenticated_call(self) -> None:
+        self.rows((
+            ("blraa call", False, "mov x3, x0; blraa x8, x9; ret", None),
+        ))
+
+    def test_the_static_chain(self) -> None:
+        self.rows((
+            ("static chain r10, known arity", True, "mov %rdi,-0x8(%rsp); lea -0x8(%rsp),%r10; xor %edi,%edi; call 2000 <g>; ret", None),
+        ), frame=access.Frame({0: 0}, returns=0), entries=frozenset({0x2000}), arity={0x2000: 0})
+
+    def test_the_end_pointer_of_a_local_array(self) -> None:
+        self.rows((
+            ("end pointer of a local array", True, "mov %rdi,-0x10(%rsp); lea -0x8(%rsp),%rdi; call 3000 <g>; ret", None),
+        ), frame=access.Frame({0: 0}, objects=((-40, -8),), returns=0))
+
+    def test_a_local_is_followed_in_the_register_it_came_in(self) -> None:
+        self.rows((
+            ("LOCAL large frame: sub sp, sp, x12", False, "mov x12, #0x2050; sub sp, sp, x12; bl 3000 <g>; str x0, [sp, #0x2048]; ldr x0, [sp, #0x2048]; ldr w0, [x0, #8]; add sp, sp, x12; ret", None),
+            ("LOCAL rsp realigned", True, "and $0xffffffffffffffe0,%rsp; call 3000 <g>; mov %rax,0x8(%rsp); mov 0x8(%rsp),%rax; mov 0x8(%rax),%eax; ret", None),
+            ("LOCAL used from the register it came in", True, "call 3000 <g>; mov %rax,-0x8(%rsp); mov 0x8(%rax),%eax; ret", span((8, 4))),
+            ("LOCAL same, a64", False, "sub sp, sp, #0x10; bl 3000 <g>; str x0, [sp, #8]; ldr w1, [x0, #8]; ret", span((8, 4))),
+            ("LOCAL stored by a vector then reg use", True, "call 3000 <g>; movq %rax,%xmm0; movups %xmm0,-0x10(%rsp); mov 0x8(%rax),%eax; ret", None),
+        ), root=("local", -8), frame=access.Frame({0: 0}, pointers=frozenset({-8}), objects=((-8, 0),), returns=0))
+
+    def test_a_second_result_register(self) -> None:
+        for returns, expected in ((2, None), (1, [])):
+            self.check((("the second word of a struct", "mov %rsi,%rdx; ret", "ret", expected),), root=("parameter", 1),
+                       frame=access.Frame({0: 0, 1: 1}, returns=returns))
+
+    def test_each_listing(self) -> None:
+        self.rows((
+            ("arg9 int, arg10 pointer, extern callee", False, "sub sp, sp, #0x20; mov w8, #0x5; str w8, [sp]; str x0, [sp, #8]; mov x0, #0x0; bl 3000 <g>; ret", None),
+            ("movl int then pointer on the stack", True, "sub $0x18,%rsp; movl $0x5,(%rsp); mov %rdi,0x8(%rsp); xor %edi,%edi; call 3000 <g>; ret", None),
+            ("struct by value (movups) then pointer", True, "push %rdi; sub $0x10,%rsp; movdqu (%rsi),%xmm0; movups %xmm0,(%rsp); xor %edi,%edi; call 3000 <g>; ret", None),
+            ("vector arg str q0 then pointer", False, "sub sp, sp, #0x20; str q0, [sp]; str x0, [sp, #16]; mov x0, #0x0; bl 3000 <g>; ret", None),
+            ("vmovq store kills next slot", True, "mov %rdi,-0x8(%rsp); vmovq %xmm0,-0x10(%rsp); mov -0x8(%rsp),%rax; mov 0x8(%rax),%eax; ret", span((8, 4))),
+            ("vmovd store kills next slot", True, "mov %rdi,-0x8(%rsp); vmovd %xmm0,-0x10(%rsp); mov -0x8(%rsp),%rax; mov 0x8(%rax),%eax; ret", span((8, 4))),
+            ("st1 {v0.8b} kills next slot", False, "sub sp, sp, #0x20; str x0, [sp, #8]; st1 {v0.8b}, [sp]; ldr x1, [sp, #8]; ldr w0, [x1, #8]; ret", span((8, 4))),
+            ("cpyfp source", False, "mov x3, x1; mov x4, x0; mov x2, #0x20; cpyfp [x3]!, [x4]!, x2!; ret", None),
+            ("retaa returns x0", False, "retaa", None),
+            ("hvc", False, "hvc #0x0; ret", None),
+            ("sve ldr z0", False, "ldr z0, [x0]; ret", None),
+            ("ld1w sve", False, "ld1w {z0.s}, p0/z, [x0]; ret", None),
+            ("addr32", True, "mov (%edi),%eax; ret", None),
+            ("loop", True, "mov $0x3,%ecx; mov (%rdi),%eax; add $0x4,%rdi; loop @1; ret", None),
+            ("maskmovdqu", True, "maskmovdqu %xmm1,%xmm0; ret", None),
+            ("vmaskmovdqu", True, "vmaskmovdqu %xmm1,%xmm0; ret", None),
+            ("movdir64b", True, "movdir64b (%rsi),%rdi; ret", None),
+            ("two dword copies of a pointer", True, "mov %rdi,-0x8(%rsp); mov -0x8(%rsp),%eax; mov -0x4(%rsp),%edx; mov %eax,-0x18(%rsp); mov %edx,-0x14(%rsp); mov -0x18(%rsp),%rax; mov (%rax),%eax; ret", None),
+            ("4-byte split of the pointer passed", True, "mov %rdi,-0x8(%rsp); mov -0x8(%rsp),%eax; mov %eax,(%rsi); mov -0x4(%rsp),%eax; mov %eax,0x4(%rsi); ret", None),
+            ("shld/shrd", True, "shrd $0x20,%rdi,%rax; shl $0x20,%rax; mov (%rax),%eax; ret", None),
+            ("mulx", True, "mulx (%rdi),%rax,%rcx; ret", span((0, 8))),
+            ("cmpxchg16b", True, "lock cmpxchg16b (%rdi); ret", None),
+            ("ldp x,x of slots", False, "stp x0, x1, [sp, #-16]!; ldp x2, x3, [sp], #16; ldr w0, [x2, #8]; ret", span((8, 4))),
+            ("ldr with sxtw index and base frame", False, "str x0, [sp, #-16]!; add x1, sp, #0x0; ldr x2, [x1, w3, sxtw #3]; ldr w0, [x2, #8]; ret", None),
+            ("xzr dest cas", False, "casal x2, x3, [x0]; ret", span((0, 8))),
+            ("dc zva", False, "dc zva, x0; ret", None),
+            ("ldr literal-lane ld1", False, "ld1 {v0.s}[1], [x0]; ret", span((0, 4))),
+            ("ld2", False, "ld2 {v0.4s, v1.4s}, [x0]; ret", span((0, 32))),
+            ("ld1r post", False, "ld1r {v0.4s}, [x0], #4; ret", span((0, 4))),
+            ("push/pop copy", True, "push %rdi; pop %rax; mov 0x8(%rax),%eax; ret", span((8, 4))),
+            ("jrcxz", True, "jrcxz @2; mov (%rdi),%eax; ret", None),
+            ("rep cmpsb", True, "repz cmpsb %es:(%rdi),%ds:(%rsi); ret", None),
+            ("pushf", True, "pushf; mov 0x4(%rdi),%eax; popf; ret", None),
+            ("enter", True, "enter $0x10,$0x0; mov %rdi,-0x8(%rbp); mov -0x8(%rbp),%rax; mov 0x8(%rax),%eax; leave; ret", None),
+            ("vgather", True, "vpgatherdd %ymm1,(%rdi,%ymm2,4),%ymm0; ret", None),
+            ("sub reg-reg alias of pointer diff", True, "mov %rsi,%rax; sub %rdi,%rax; mov (%rdi,%rax,1),%ecx; ret", None),
+            ("neg twice", True, "neg %rdi; neg %rdi; mov (%rdi),%eax; ret", None),
+            ("lea with 32bit", True, "lea 0x4(%rdi),%rax; movslq %esi,%rsi; mov (%rax,%rsi,4),%eax; ret", None),
+            ("stxr", False, "ldxr w1, [x0]; stxr w2, w1, [x0]; ret", span((0, 4))),
+            ("swp", False, "swpal w1, w2, [x0]; ret", span((0, 4))),
+            ("eret/tbz", False, "tbnz w1, #0, @2; ret; ldr w0, [x0, #4]; ret", span((4, 4))),
+        ), frame=access.Frame({0: 0}, returns=0))
+
+    # Where gcc states a frame's size in a register: the 18 locals, and how many wrong members of each the review counted.
+    LARGE = (
+        ("O0_bzip2 bzopen_or_bzdopen fp", -5056, 29, "stp x29, x30, [sp, #-16]!; mov x13, #0x13f0; sub sp, sp, x13; str x0, [sp, #64]; ldr x0, [sp, #64]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_linenoise linenoiseHistoryLoad fp", -4128, 29, "stp x29, x30, [sp, #-16]!; mov x13, #0x1030; sub sp, sp, x13; str x0, [sp, #32]; ldr x0, [sp, #32]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_lz4 LZ4_compress_fast_extState ctx", -4872, 6, "mov x12, #0x1ab0; sub sp, sp, x12; str x0, [sp, #1960]; ldr x0, [sp, #1960]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_lz4 LZ4_compress_fast_extState_fastReset ctx", -7336, 6, "mov x12, #0x2830; sub sp, sp, x12; str x0, [sp, #2952]; ldr x0, [sp, #2952]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_lz4 LZ4_compress_fast_continue streamPtr", -7312, 6, "mov x12, #0x2800; sub sp, sp, x12; str x0, [sp, #2928]; ldr x0, [sp, #2928]; ldr x1, [x0, #16384]; ldr x0, [sp, #2928]; ldr x0, [x0, #16392]; mov x0, #0x0; ret", [(16384, 8), (16392, 8)]),
+        ("O0_lz4 LZ4F_compressFrame cctxPtr", -16672, 37, "stp x29, x30, [sp, #-16]!; mov x13, #0x4160; sub sp, sp, x13; str x0, [sp, #80]; ldr x0, [sp, #80]; str x1, [x0, #200]; ldr x0, [sp, #80]; strh w1, [x0, #208]; mov x0, #0x0; ret", [(200, 8), (208, 2)]),
+        ("O0_miniz mz_zip_writer_init_file_v2 pFile", -4152, 29, "stp x29, x30, [sp, #-16]!; mov x13, #0x1060; sub sp, sp, x13; str x0, [sp, #56]; ldr x0, [sp, #56]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_sbase-cat cp d", -12488, 5, "stp x29, x30, [sp, #-16]!; mov x13, #0x30f0; sub sp, sp, x13; str x0, [sp, #56]; ldr x0, [sp, #56]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_sbase-cut cp d", -12488, 5, "stp x29, x30, [sp, #-16]!; mov x13, #0x30f0; sub sp, sp, x13; str x0, [sp, #56]; ldr x0, [sp, #56]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_sbase-od cp d", -12488, 5, "stp x29, x30, [sp, #-16]!; mov x13, #0x30f0; sub sp, sp, x13; str x0, [sp, #56]; ldr x0, [sp, #56]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_sbase-sed cp d", -12488, 5, "stp x29, x30, [sp, #-16]!; mov x13, #0x30f0; sub sp, sp, x13; str x0, [sp, #56]; ldr x0, [sp, #56]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_sbase-sort cp d", -12488, 5, "stp x29, x30, [sp, #-16]!; mov x13, #0x30f0; sub sp, sp, x13; str x0, [sp, #56]; ldr x0, [sp, #56]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_sbase-tr cp d", -12488, 5, "stp x29, x30, [sp, #-16]!; mov x13, #0x30f0; sub sp, sp, x13; str x0, [sp, #56]; ldr x0, [sp, #56]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_sbase-uniq cp d", -12488, 5, "stp x29, x30, [sp, #-16]!; mov x13, #0x30f0; sub sp, sp, x13; str x0, [sp, #56]; ldr x0, [sp, #56]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_sbase-wc cp d", -12488, 5, "stp x29, x30, [sp, #-16]!; mov x13, #0x30f0; sub sp, sp, x13; str x0, [sp, #56]; ldr x0, [sp, #56]; bl 3000 <g>; mov x0, #0x0; ret", None),
+        ("O0_sqlite idxFindIndexes pStmt", -8264, 5, "stp x29, x30, [sp, #-16]!; mov x13, #0x2060; sub sp, sp, x13; str x0, [sp, #40]; ldr x0, [sp, #40]; ldr x0, [x0, #8]; ldr x0, [sp, #40]; ldr x1, [x0, #24]; mov x0, #0x0; ret", [(8, 8), (24, 8)]),
+        ("O0_sqlite idxFindIndexes pEntry", -8256, 5, "stp x29, x30, [sp, #-16]!; mov x13, #0x2060; sub sp, sp, x13; str x0, [sp, #48]; ldr x0, [sp, #48]; ldr x0, [x0]; ldr x0, [sp, #48]; ldr x0, [x0, #32]; mov x0, #0x0; ret", [(0, 8), (32, 8)]),
+        ("O0_sqlite main pVfs", -4776, 22, "stp x29, x30, [sp, #-32]!; mov x13, #0x1310; sub sp, sp, x13; str x0, [sp, #136]; ldr x0, [sp, #136]; bl 3000 <g>; mov x0, #0x0; ret", None),
+    )
+
+    def test_a_local_of_a_frame_whose_size_a_register_states(self) -> None:
+        self.assertEqual(sum(wrong for _, _, wrong, _, _ in self.LARGE), 214)
+        for name, slot, _, text, touched in self.LARGE:
+            lines = listing(text)
+            frame = access.Frame({0: 0}, pointers=frozenset({slot}), objects=((slot, slot + 8),), returns=1)
+            found = access.analyse(access.Code(False, lines), (range(START, START + 4 * len(lines)),), frame)
+            with self.subTest(name):
+                if touched is None:
+                    self.assertIn(("local", slot), found.escaped)
+                else:
+                    self.assertNotIn(("local", slot), found.escaped)
+                    self.assertEqual(found.touched["local", slot], {(at, at + size) for at, size in touched})
+
+
+class ClosedListTest(BothTest):
+    """What ``decode.py`` does not state ends the proof, and what it states is stated with its width."""
+
+    def test_an_instruction_of_no_row_ends_the_proof_of_every_pointer(self) -> None:
+        for x86, texts in ((True, ("frobnicate; ret", "frobnicate %rax; ret", "vfrob %ymm0,%ymm1; ret", "mov %cr0,%rax; ret", "add %rax; ret",
+                                   "mov %al,%eax; ret", "addq %eax,%ecx; ret", "mov (%rax),(%rcx); ret", "ljmp *(%rax)", "jmp *%rax", "iretq",
+                                   "xbegin @0; ret", "movups %rax; ret", "fxsave (%rax); ret", "lea (%rax),(%rcx); ret", "mov 0x8(%eax),%ecx; ret",
+                                   "rep mov %eax,%ecx; ret", "ret $0x8", "jne (%rax); ret", "je out; ret")),
+                           (False, ("frobnicate; ret", "frobnicate x1, x2; ret", "ldr z0, [x1]; ret", "add x1, x2; ret", "add z0.s, z1.s, z2.s; ret",
+                                    "ldr x1, [w2]; ret", "ldr x1, 5000 <g>; ret", "braa x1, x2", "br x1", "eret", "retab", "ldr s0, [x1, z2.s]; ret",
+                                    "ldp x1, s2, [x3]; ret", "mov p0.b, p1.b; ret", "ld1 {z0.s}, p0/z, [x1]; ret", "pacda x1, x2; ret",
+                                    "ldr x1, [x2], x3, x4; ret", "csel x1, x2, x3; ret", "cbz x2, out; ret", "ret x5"))):
+            self.assertEqual(behind(x86, "nop; ret", frame=access.Frame({0: 0}, returns=0)), [])
+            for text in texts:
+                with self.subTest(text, x86=x86):
+                    self.assertIsNone(behind(x86, text, ("parameter", 1), access.Frame({1: 1}, returns=0)))
+
+    def test_a_stack_pointer_of_no_known_offset_ends_the_proof(self) -> None:
+        self.check((
+            ("moved by a register the code put no number in", "sub %rsi,%rsp; ret", "sub sp, sp, x1; ret", None),
+            ("aligned", "and $0xfffffffffffffff0,%rsp; ret", "and sp, x9, #0xfffffffffffffff0; ret", None),
+            ("two of them at a join", "test %esi,%esi; je @3; push %rax; ret", "cbz w1, @2; sub sp, sp, #0x10; ret", None),
+        ), frame=access.Frame({0: 0}, returns=0))
+
+    def test_a_number_a_register_holds_is_added_as_it_is(self) -> None:
+        frame = access.Frame({0: 0}, returns=0)
+        for text, expected in (
+                ("mov x9, #0x18; add x0, x0, x9; ldr w1, [x0]; ret", span((24, 4))),
+                ("add x0, x0, #0x20; mov x9, #0x18; sub x0, x0, x9; ldr w1, [x0]; ret", span((8, 4))),
+                ("mov x9, #0x8; movk x9, #0x1, lsl #16; add x9, x0, x9; sub x9, x9, #0x10, lsl #12; ldr w1, [x9]; ret", span((8, 4))),
+                ("mov x9, #0x8; cbz w1, @3; mov x9, #0x10; add x0, x0, x9; ldr w1, [x0]; ret", None),
+                ("mov x9, #0x8; bl 2000 <g>; add x0, x0, x9; ldr w1, [x0]; ret", None)):
+            with self.subTest(text):
+                self.assertEqual(behind(False, text, frame=frame, entries=frozenset({0x2000}), arity={0x2000: 0}), expected)
+
+    def test_a_store_overwrites_its_own_bytes_alone(self) -> None:
+        # The pointer lies at -8; each store ends at or below it, and the load that follows still takes it.
+        load, arm = "; mov -0x8(%rsp),%rax; mov 0x8(%rax),%ecx; ret", "; ldr x1, [sp, #24]; ldr w2, [x1, #8]; ret"
+        for x86, held, stores in (
+                (True, "mov %rdi,-0x8(%rsp); ", ("movb $0x0,-0x9(%rsp)", "movw $0x0,-0xa(%rsp)", "movl $0x0,-0xc(%rsp)", "movq $0x0,-0x10(%rsp)",
+                                                 "movss %xmm0,-0xc(%rsp)", "movsd %xmm0,-0x10(%rsp)", "vmovdqa %xmm0,-0x18(%rsp)",
+                                                 "vmovdqu %ymm0,-0x28(%rsp)", "vextracti128 $0x1,%ymm0,-0x18(%rsp)", "vextractf128 $0x1,%ymm0,-0x18(%rsp)",
+                                                 "pextrw $0x1,%xmm0,-0xa(%rsp)", "fstps -0xc(%rsp)", "fstpl -0x10(%rsp)", "fstpt -0x12(%rsp)",
+                                                 "sete -0x9(%rsp)", "movhps %xmm0,-0x10(%rsp)")),
+                (False, "sub sp, sp, #0x20; str x0, [sp, #24]; ", (
+                    "strb w1, [sp, #23]", "strh w1, [sp, #22]", "str w1, [sp, #20]", "str x1, [sp, #16]", "str q0, [sp, #8]", "str d0, [sp, #16]",
+                    "stp w1, w2, [sp, #16]", "stp x1, x2, [sp, #8]", "st1 {v0.8b, v1.8b, v2.8b}, [sp]", "st1 {v0.s}[1], [sp]", "stur s0, [sp, #20]"))):
+            for store in stores:
+                with self.subTest(store):
+                    self.assertEqual(behind(x86, held + store + (load if x86 else arm), frame=access.Frame({0: 0}, returns=0)), span((8, 4)))
+
+    def test_a_store_over_a_part_of_a_pointer_leaves_a_part_of_it(self) -> None:
+        for x86, text in ((True, "mov %rdi,-0x8(%rsp); movl $0x0,-0x8(%rsp); mov -0x4(%rsp),%eax; mov %eax,(%rsi); ret"),
+                          (True, "mov %rdi,-0x8(%rsp); movl $0x0,-0x4(%rsp); mov -0x8(%rsp),%rax; mov (%rax),%ecx; ret"),
+                          (False, "sub sp, sp, #0x20; str x0, [sp, #24]; str wzr, [sp, #24]; ldr w2, [sp, #28]; str w2, [x1]; ret"),
+                          (False, "sub sp, sp, #0x20; str x0, [sp, #24]; str xzr, [sp, #20]; ldr w2, [sp, #28]; str w2, [x1]; ret")):
+            with self.subTest(text):
+                self.assertIsNone(behind(x86, text, frame=access.Frame({0: 0}, returns=0)))
+
+    def test_half_a_pointer_is_never_the_whole_of_it(self) -> None:
+        self.check((
+            ("four bytes loaded", "mov %rdi,-0x8(%rsp); mov -0x8(%rsp),%eax; mov 0x8(%rax),%ecx; ret",
+             "sub sp, sp, #0x20; str x0, [sp, #24]; ldr w1, [sp, #24]; ldr w2, [x1, #8]; ret", None),
+            ("four bytes stored on one path", "test %esi,%esi; je @4; mov %rdi,-0x8(%rsp); jmp @5; mov %edi,-0x8(%rsp); mov -0x8(%rsp),%rax; "
+             "mov 0x8(%rax),%ecx; ret", "sub sp, sp, #0x20; cbz w1, @4; str x0, [sp, #24]; b @5; str w0, [sp, #24]; ldr x1, [sp, #24]; "
+             "ldr w2, [x1, #8]; ret", None),
+        ), frame=access.Frame({0: 0}, returns=0))
+
+    def test_an_address_in_another_segment_is_not_known(self) -> None:
+        self.assertIsNone(behind(True, "mov %fs:0x8(%rdi),%eax; ret", frame=access.Frame({0: 0}, returns=0)))
+        self.assertEqual(behind(True, "mov %fs:0x28,%rax; mov 0x8(%rdi),%eax; ret", frame=access.Frame({0: 0}, returns=0)), span((8, 4)))
+
+    def test_a_load_of_less_than_a_pointer_takes_a_part_of_it(self) -> None:
+        machine = access.Machine(access.Frame({0: 0}, returns=1), access.Code(True, []))
+        slot = frozenset({(access.FRAME, -8)})
+        machine.store(slot, 8, frozenset({(("parameter", 0), 0)}))
+        self.assertEqual(machine.load(slot, 8), {(("parameter", 0), 0)})
+        self.assertEqual(machine.load(slot, 4), {(("parameter", 0), None)})
+
+    def test_a_widening_vector_load_reads_half_or_less(self) -> None:
+        for text, touched in (("vpmovzxbw (%rdi),%ymm0", 16), ("vpmovzxbw (%rdi),%xmm0", 8), ("pmovzxbd (%rdi),%xmm0", 4),
+                              ("vcvtps2pd (%rdi),%ymm0", 16), ("vmovddup (%rdi),%ymm0", 32), ("vpbroadcastq (%rdi),%ymm0", 8)):
+            with self.subTest(text):
+                self.assertEqual(behind(True, text + "; ret", frame=access.Frame({0: 0}, returns=0)), span((0, touched)))
+
+    def test_an_insert_keeps_the_rest_of_its_register(self) -> None:
+        self.assertIsNone(behind(False, "bfi x0, x1, #0, #4; str x0, [x2]; ret", frame=access.Frame({0: 0}, returns=0)))
+
+    def test_a_displacement_of_64_bits_is_signed(self) -> None:
+        text = "lea 0x10(%rdi),%rax; mov 0xfffffffffffffff8(%rax),%ecx; ret"
+        self.assertEqual(behind(True, text, frame=access.Frame({0: 0}, returns=0)), span((8, 4)))
+
+    def test_a_slot_two_paths_fill_holds_either_pointer(self) -> None:
+        for root in (("parameter", 0), ("parameter", 1)):
+            self.check((("each path its own", "test %edx,%edx; je @4; mov %rdi,-0x8(%rsp); jmp @5; mov %rsi,-0x8(%rsp); mov -0x8(%rsp),%rax; "
+                         "mov 0x8(%rax),%ecx; ret", "sub sp, sp, #0x20; cbz w2, @4; str x0, [sp, #24]; b @5; str x1, [sp, #24]; "
+                         "ldr x3, [sp, #24]; ldr w4, [x3, #8]; ret", span((8, 4))),), root=root, frame=access.Frame({0: 0, 1: 1}, returns=0))
+
+    def test_a_store_that_may_not_happen_overwrites_nothing(self) -> None:
+        self.check((("a compare and exchange", "mov %rdi,-0x8(%rsp); lock cmpxchg %rcx,-0x8(%rsp); mov -0x8(%rsp),%rdx; mov 0x8(%rdx),%edx; ret",
+                     None, None),
+                    ("a store exclusive", None,
+                     "sub sp, sp, #0x20; str x0, [sp, #24]; add x9, sp, #0x18; stxr w3, x2, [x9]; ldr x1, [sp, #24]; ldr w2, [x1, #8]; ret",
+                     span((8, 4))),
+                    ("one of two places", "mov %rdi,-0x8(%rsp); lea -0x8(%rsp),%rax; lea -0x18(%rsp),%rcx; test %esi,%esi; cmove %rcx,%rax; "
+                     "movq $0x0,(%rax); mov -0x8(%rsp),%rdx; mov 0x8(%rdx),%ecx; ret",
+                     "sub sp, sp, #0x20; str x0, [sp, #24]; add x9, sp, #0x18; add x10, sp, #0x8; cmp w1, #0x0; csel x9, x9, x10, eq; "
+                     "str xzr, [x9]; ldr x1, [sp, #24]; ldr w2, [x1, #8]; ret", span((8, 4))),
+                    ), frame=access.Frame({0: 0}, returns=0))
+
+    def test_an_address_between_two_objects_reaches_both(self) -> None:
+        frame = access.Frame({0: 0}, objects=((-32, -16), (-16, -8)), returns=0)
+        self.check((("one past the first", "mov %rdi,-0x18(%rsp); lea -0x10(%rsp),%rdi; sub $0x20,%rsp; call 2000 <g>; ret",
+                     "sub sp, sp, #0x20; str x0, [sp, #8]; add x0, sp, #0x10; bl 2000 <g>; ret", None),),
+                   frame=frame, entries=frozenset({0x2000}), arity={0x2000: 1})
+
+    def test_a_local_given_a_value_of_no_known_origin_is_not_followed(self) -> None:
+        frame = access.Frame({0: 0}, pointers=frozenset({-8}), objects=((-8, 0),), returns=0)
+        self.check((("a register nothing was put in", "mov %rax,-0x8(%rsp); mov 0x8(%rax),%ecx; ret",
+                     "sub sp, sp, #0x10; str x9, [sp, #8]; ldr w1, [x9, #8]; ret", None),), root=("local", -8), frame=frame)
+
+    def test_a_local_whose_value_may_be_another_s_is_not_followed(self) -> None:
+        frame = access.Frame({0: 0, 1: 1}, pointers=frozenset({-8}), objects=((-8, 0),), returns=0)
+        load, arm = "; mov 0x8(%rax),%ecx; ret", "; ldr w1, [x9, #8]; ret"
+        more = {"root": ("local", -8), "frame": frame, "entries": frozenset({0x2000}), "arity": {0x2000: 1}}
+        self.check((
+            ("by way of a slot of no name", "call 3000 <g>; mov %rax,-0x18(%rsp); mov -0x18(%rsp),%rcx; mov %rcx,-0x8(%rsp)" + load,
+             "sub sp, sp, #0x20; bl 3000 <g>; mov x9, x0; str x0, [sp, #8]; ldr x3, [sp, #8]; str x3, [sp, #24]" + arm, None),
+            ("kept in such a slot too", "call 3000 <g>; mov %rax,-0x18(%rsp); mov %rax,-0x8(%rsp); mov -0x18(%rsp),%rcx; mov 0x8(%rcx),%edx; ret",
+             "sub sp, sp, #0x20; bl 3000 <g>; str x0, [sp, #8]; str x0, [sp, #24]; ldr x9, [sp, #8]" + arm, None),
+            ("a parameter's or another", "mov (%rsi),%rax; cmove %rdi,%rax; mov %rax,-0x18(%rsp); mov -0x18(%rsp),%rcx; mov %rcx,-0x8(%rsp)" + load,
+             "sub sp, sp, #0x20; ldr x9, [x1]; csel x9, x9, x0, eq; str x9, [sp, #8]; ldr x3, [sp, #8]; str x3, [sp, #24]" + arm, None),
+            ("a slot one path fills", "test %esi,%esi; je @3; mov %rdi,-0x18(%rsp); mov -0x18(%rsp),%rax; mov %rax,-0x8(%rsp)" + load,
+             "sub sp, sp, #0x20; cbz w1, @3; str x0, [sp, #8]; ldr x9, [sp, #8]; str x9, [sp, #24]" + arm, None),
+        ), **more)
+        # Eight origins in one register: each may lie in the local, which was given the first of them.
+        text = ("mov (%rdi),%rax; mov %rax,-0x8(%rsp); mov %rax,%rcx; "
+                + "; ".join(f"test %esi,%esi; je @{6 + 3 * i}; mov (%rdi),%rcx" for i in range(8)) + "; mov 0x8(%rcx),%edx; ret")
+        self.assertIsNone(behind(True, text, **more))
+        # The first parameter is passed on, then either parameter is the local's.
+        text = ("mov %rdi,%rbx; mov %rsi,%r12; call 2000 <g>; test %ebp,%ebp; je @6; mov %rbx,%r12; mov %r12,-0x8(%rsp); mov 0x8(%r12),%ecx; ret")
+        self.assertIsNone(behind(True, text, **more))
+
+    def test_an_address_moved_by_an_unknown_amount_reaches_all_but_the_slots_that_lie_alone(self) -> None:
+        texts = ("mov %rdi,-0x8(%rsp); lea -0x20(%rsp,%rsi,8),%rdi; sub $0x20,%rsp; call 2000 <g>; ret",
+                 "sub sp, sp, #0x20; str x0, [sp, #24]; add x2, sp, #0x0; add x0, x2, x1; bl 2000 <g>; ret")
+        own = ("mov %rdi,-0x8(%rsp); lea -0x8(%rsp,%rsi,8),%rdi; sub $0x20,%rsp; call 2000 <g>; ret",
+               "sub sp, sp, #0x20; str x0, [sp, #24]; add x2, sp, #0x18; add x0, x2, x1; bl 2000 <g>; ret")
+        read = ("mov -0x20(%rsp,%rsi,8),%rax; mov 0x8(%rax),%ecx; ret",
+                "sub sp, sp, #0x20; add x2, sp, #0x0; ldr x3, [x2, x1, lsl #3]; ldr w4, [x3, #8]; ret")
+        for alone, passed, loaded in ((frozenset({-8}), [], []), (frozenset(), None, None)):
+            frame = access.Frame({}, pointers=frozenset({-8}), objects=((-32, -8), (-8, 0)), returns=0, alone=alone)
+            self.check((("an array's", *texts, passed), ("its own", *own, None), ("loaded from the array", *read, loaded)),
+                       root=("local", -8), frame=frame, entries=frozenset({0x2000}), arity={0x2000: 1})
+
+    def test_whatever_lies_in_the_outgoing_area_is_passed_on(self) -> None:
+        # The callee's prototype is not known, or it takes arguments on the stack; one of few arguments reads no stack.
+        texts = ("mov %rdi,-0x8(%rsp); sub $0x20,%rsp; mov $0x1,%edi; call 2000 <g>; ret",
+                 "sub sp, sp, #0x20; str x0, [sp, #24]; mov w0, #0x1; bl 2000 <g>; ret")
+        more = {"frame": access.Frame({0: 0}, returns=0), "entries": frozenset({0x2000})}
+        for arity, expected in (({}, None), ({0x2000: 9}, None), ({0x2000: 1}, [])):
+            self.check((("a pointer three words up", *texts, expected),), arity=arity, **more)
+        named = access.Frame({0: 0}, returns=0, objects=((-0x20, -0x10),))
+        self.check((("above a named object of the frame", *texts, []),), **{**more, "frame": named})
+
+
 class AnchorTest(unittest.TestCase):
     """AArch64: an object whose address only leads to others is no reference (ruling 2026-12-31, D924)."""
 
@@ -232,7 +521,7 @@ class AnchorTest(unittest.TestCase):
     def anchors(self, text: str) -> list[str]:
         lines = listing(text)
         found = access.analyse(access.Code(False, lines, entries=frozenset({0x2000})), (range(START, START + 4 * len(lines)),),
-                               access.Frame({0: 0}))
+                               access.Frame({0: 0}, returns=1))
         starts = [g.address for g in self.OBJECTS]
         return [g.name for g in self.OBJECTS if found is not None and found.only_adds_to(
             g.address, g.address + g.size, lambda at: truths.containing(self.OBJECTS, starts, at) is not None)]
@@ -257,7 +546,15 @@ class AnchorTest(unittest.TestCase):
                            ("a member of it passed on", "ldr w2, [x1, #16]; add x0, x1, #0x8; bl 2000 <g>; ret"),
                            ("reached past every known object", "ldr w0, [x1, #64]; ret"),
                            ("only formed", "mov w0, #0x0; ret"), ("added to, then dropped", "add x2, x1, #0x10; mov w0, #0x0; ret"),
-                           ("a jump the analysis cannot follow", "ldr w0, [x1, #16]; br x0")):
+                           ("a jump the analysis cannot follow", "ldr w0, [x1, #16]; br x0"),
+                           *((use, f"ldr w2, [x1, #16]; {use}; ret") for use in (
+                               "subs xzr, x1, x4", "sub x5, x4, x1", "cmp w1, w4", "cbz x1, @0", "cbnz x1, @0", "tbz w1, #0, @0", "tst x1, #0x7",
+                               "ccmp x1, x4, #0x0, eq", "pacda x1, x3", "madd x5, x1, x3, x4", "orr x5, x1, x4", "mov w5, w1", "fmov d0, x1",
+                               "ins v0.d[1], x1", "dup v0.2d, x1", "csel x5, x1, x4, eq; ldr w6, [x5]", "str x1, [sp, #-16]!; bl 2000 <g>",
+                               "ldp q0, q1, [x1]", "neg x5, x1", "bfi x5, x1, #3, #4")),
+                           ("the ninth argument after a word", "sub sp, sp, #0x20; ldr w2, [x1, #16]; mov w8, #0x5; str w8, [sp]; "
+                            "str x1, [sp, #8]; mov x1, #0x0; bl 3000 <g>; ret"),
+                           ("returned from an authenticated call", "ldr w2, [x1, #16]; blraa x8, x9; ret")):
             with self.subTest(what):
                 self.assertEqual(self.anchors(self.BASE + text), [])
 
@@ -322,6 +619,31 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(self.members(partly, touched=()), {**silent, "b": "never_accessed"})
         unread = "struct s {\n    int32_t a;\n    enum e b;\n};\n"
         self.assertEqual(self.members(unread, touched=()), {"a": "correct", "b": "missing", "c": "missing"})
+
+    def test_the_frame_the_proof_is_told(self) -> None:
+        # `T f(struct s *p, long n) { struct s *q; char b[24]; struct s *r; }`, r in the last bytes of b.
+        pointer, long = (c_types.parse_type(text) for text in ("struct s*", "int64_t"))
+        sizes = {1: 8, 2: 8, 3: 24}
+
+        def frame(ret, inlined: bool = False) -> access.Frame:
+            fn = truths.Function(name="f", entry=0, size=1, unit="", decl_line=0, ret=ret, ret_offset=None, params=[pointer, long],
+                                 param_offsets=[1, 2], variadic=False, homes={0: -8, 1: -16}, inlined=inlined, locals=[
+                                     truths.Local("q", pointer, 1, -24), truths.Local("b", None, 3, -56), truths.Local("r", pointer, 1, -40),
+                                     truths.Local("z", None, 4, -64)])
+            with mock.patch.object(truths.access, "analyse", return_value=None) as asked, \
+                    mock.patch.object(truths.source_verdict, "pointed_struct", side_effect=lambda _, at: 9 if at == 1 else None), \
+                    mock.patch.object(truths.source_verdict, "stated_size", side_effect=lambda _, at: sizes.get(at)):
+                truths.follow(None, fn, (), access.Code(True, []))
+            return asked.call_args.args[2]
+        told = frame(c_types.parse_type("void"))
+        self.assertEqual((told.places, told.returns), ({0: 0, 1: 1}, 0))
+        self.assertEqual(told.pointers, {-8, -24, -40})  # n's slot holds no pointer
+        self.assertEqual(set(told.objects), {(-24, -16), (-56, -32), (-40, -32), (-64, -63), (-8, 0), (-16, -8)})
+        self.assertEqual(told.alone, {-8, -24})  # r shares its bytes with b
+        self.assertEqual(frame(None, inlined=True).alone, frozenset())
+        for ret, registers in (("int32_t", 1), ("struct s*", 1), ("struct s", 2), ("__int128", 2), (None, 2)):
+            with self.subTest(ret):
+                self.assertEqual(frame(c_types.parse_type(ret) if ret else None).returns, registers)
 
     def test_a_parameter_kept_in_a_slot_asks_the_slot_too(self) -> None:
         fn = truths.Function(name="f", entry=0, size=1, unit="", decl_line=0, ret=None, ret_offset=None, params=[], param_offsets=[],

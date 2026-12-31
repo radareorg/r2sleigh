@@ -435,13 +435,19 @@ def follow(dwarf: Dwarf, function: Function, parts: tuple[range, ...], code: acc
                and local.ctype.kind == c_types.PTR]
     if not globals_ and not params and not any(source_verdict.pointed_struct(dwarf, local.type_offset) is not None for local in locals_):
         return
-    objects = tuple((local.slot, local.slot + size) for local in function.locals if local.slot is not None
-                    and (size := source_verdict.stated_size(dwarf, local.type_offset)))
+    kept = {slot for index, slot in function.homes.items() if (param := function.params[index]) and param.kind == c_types.PTR}
+    objects = [(local.slot, local.slot + (source_verdict.stated_size(dwarf, local.type_offset) or 1))
+               for local in function.locals if local.slot is not None]
+    objects += [(slot, slot + (source_verdict.stated_size(dwarf, function.param_offsets[index]) or 1))
+                for index, slot in function.homes.items()]
+    pointers = frozenset((*kept, *(local.slot for local in locals_)))
+    ret = function.ret
     places = access_places(function.params, function.ret, code.x86)
     function.access = access.analyse(code, parts, access.Frame(
-        places=places, pointers=frozenset((*function.homes.values(), *(local.slot for local in locals_))),
-        objects=(*objects, *((slot, slot + 8) for slot in function.homes.values())),
-        returns=function.ret is None or function.ret.kind != c_types.VOID))
+        places=places, pointers=pointers, objects=tuple(objects),
+        returns=2 if ret is None else 0 if ret.kind == c_types.VOID else 1 if ret.kind == c_types.PTR or ret.width in (1, 2, 4, 8) else 2,
+        alone=frozenset() if function.inlined else frozenset(slot for slot in pointers if sum(
+            start < slot + 8 and slot < end for start, end in objects) == 1)))
 
 
 def struct_members(dwarf: Dwarf, pointer_offset: int | None) -> list[tuple[int, int, c_types.CType | None, str, int | None]] | None:

@@ -3,8 +3,10 @@
 
 A forward dataflow over one function. A value is a set of ``(root, offset)``: a root is a pointer parameter, a named
 pointer local, the entry stack pointer, or (AArch64) an address the code forms. ``None`` as the offset is a move by an
-amount the code does not state. What the analysis does not model costs an answer, never invents one: a pointer an
-unmodelled instruction takes, a call may receive or the function returns has *escaped*, and nothing is known of it.
+amount the code does not state, or a part of the pointer. ``decode.py`` states what each instruction does and is a closed
+list: an instruction it does not state ends the proof for the whole function, and so does a stack pointer whose offset is
+not known. Vector registers hold no followed pointer: one that enters them has *escaped*, as has one a call may receive or
+the function returns, and nothing is known of it.
 
 Values only grow at a join and a root has at most ``WIDEN`` offsets before they become ``None``, so the worklist ends in
 O(instructions * roots * WIDEN) steps.
@@ -13,15 +15,23 @@ O(instructions * roots * WIDEN) steps.
 from __future__ import annotations
 
 import bisect
-import functools
 import heapq
 import re
 from dataclasses import dataclass, field
 
+import decode
+from decode import Place, Unread
+
 WIDEN = 6
+SMALL = 0x1000  # no object lies below it
 EMPTY: frozenset = frozenset()
-FRAME = "frame"  # the entry stack pointer; ("frame", address) is one an instruction moved by an unstated amount
-SAVED = ("saved",)  # the caller's frame pointer: the slot it lies in is no outgoing argument
+FRAME = ("frame",)  # the entry stack pointer
+SAVED = ("saved",)  # what a register the callee saves held at entry: the slot it lies in is no outgoing argument
+FIXED = ("fixed",)  # the address of an object of no register's
+BORN = "born"  # a pointer of no origin known, by the instruction that gave it: a named local may hold it later
+MANY = (BORN, None)
+LOST = (MANY, None)
+OTHER = ("other",)  # beside an address of the frame, one that is not: a store through both may leave the function
 # (AArch64) an address the code forms, by the instruction that forms it; its offset is the address itself. A page
 # address of `adrp` is `PAGE` until an amount is added to it, so each object formed from one page is a root of its own.
 FORMED, PAGE = "formed", "page"
@@ -71,221 +81,278 @@ class Frame:
     # Entry-relative slot of each named pointer local, and `[start, end)` of every named object of the frame.
     pointers: frozenset[int] = frozenset()
     objects: tuple[tuple[int, int], ...] = ()
-    returns: bool = True
+    # How many registers a result may fill: 0 for void, 2 for a struct or a result that is not stated.
+    returns: int = 2
+    # Slots of `pointers` that share no byte with another object: only an address of their own reaches them.
+    alone: frozenset[int] = frozenset()
 
 
 def widened(value: frozenset, found: Access) -> frozenset:
+    """The value with each root at a bounded number of offsets, or at any."""
+    # A root that escaped is proved no more: it only says that a named local which takes the value is not followed.
+    if gone := [item for item in value if item[0] in found.escaped and item != LOST]:
+        value = value.difference(gone) | {LOST}
     if len(value) <= WIDEN and all(offset is not None for _, offset in value):
         return value
     if len(value) == 1 and next(iter(value))[0][0] not in (FORMED, PAGE):
         return value
     # A formed address whose offset is lost here counts as used: where it goes is not known.
-    for root, offset in value:
-        if root[0] in (FORMED, PAGE) and offset is not None:
-            found.used.setdefault(root, set()).add((offset, offset + 1))
     held: dict[tuple, set] = {}
     for root, offset in value:
         held.setdefault(root, set()).add(offset)
-    return frozenset((root, offset) for root, offsets in held.items()
-                     for offset in ((None,) if len(offsets) > WIDEN or None in offsets else offsets))
-
-
-@functools.lru_cache(maxsize=1 << 16)
-def split(operands: str) -> list[str]:
-    out, depth, at = [], 0, 0
-    for index, char in enumerate(operands):
-        depth += (char in "([{") - (char in ")]}")
-        if char == "," and depth == 0:
-            out.append(operands[at:index].strip())
-            at = index + 1
-    return [*out, operands[at:].strip()] if operands.strip() else []
+    out = set()
+    many = [root for root in held if root[0] == BORN]
+    if len(many) > WIDEN or MANY in held:  # one of too many: none of them is followed, and it stays so
+        found.escaped.update((*many, MANY))
+        out.add(LOST)
+        held = {root: offsets for root, offsets in held.items() if root[0] != BORN}
+    for root, offsets in held.items():
+        lost = len(offsets) > WIDEN or None in offsets
+        if lost and root[0] in (FORMED, PAGE):
+            for offset in offsets - {None}:
+                found.used.setdefault(root, set()).add((offset, offset + 1))
+        out.update((root, offset) for offset in ((None,) if lost else offsets))
+    return frozenset(out)
 
 
 class Machine:
-    """One function's state and transfer, shared by the two architectures; ``step`` reads one instruction."""
-
-    arguments: tuple[str, ...]
-    scratch: tuple[str, ...]
-    stack: str
-    result: str
-    first_stacked: int
+    """One function's state and what each effect of ``decode.py`` does to it."""
 
     def __init__(self, frame: Frame, code: Code) -> None:
-        self.frame, self.code = frame, code
+        self.frame, self.code, self.rules = frame, code, decode.X86 if code.x86 else decode.AARCH64
         self.found = Access()
+        # What a slot that holds nothing followed gives: a named local that takes it is not followed.
+        self.lost = frozenset({LOST}) if frame.pointers else EMPTY
+        self.found.escaped.update(root for root, _ in self.lost)
         self.regs: dict[str, frozenset] = {}
-        self.slots: dict[tuple, frozenset] = {}
-        # Stack bytes another function may hold the address of, what was ever stored where, and what stands for what.
-        self.leaked: set[tuple] = set()
-        self.stored: dict[tuple, set] = {}
+        # Offset in the frame -> how many bytes from there hold a value, and the value.
+        self.slots: dict[int, tuple[int, frozenset]] = {}
+        # (AArch64) register -> the number the code put there, on every path.
+        self.numbers: dict[str, int] = {}
+        # Frame offsets other code may hold the address of, and what was ever stored where.
+        self.leaked: set[int | None] = set()
+        self.stored: dict[int, set] = {}
         self.at = 0
 
-    def entry(self) -> tuple[dict, dict]:
-        regs, slots = {self.stack: frozenset({((FRAME,), 0)})}, {}
+    def entry(self) -> tuple[dict, dict, dict]:
+        regs = {register: frozenset({(SAVED, 0)}) for register in self.rules.saved}
+        regs[self.rules.stack] = frozenset({(FRAME, 0)})
+        if self.frame.pointers:
+            regs.update((register, frozenset({((BORN, register), 0)})) for register in self.rules.arguments)
+        slots = {}
         self.found.roots.update(("local", slot) for slot in self.frame.pointers)
         for index, place in (self.frame.places or {}).items():
             value = frozenset({(("parameter", index), 0)})
             self.found.roots.add(("parameter", index))
-            if place < len(self.arguments):
-                regs[self.arguments[place]] = value
+            if place < len(self.rules.arguments):
+                regs[self.rules.arguments[place]] = value
             else:
-                slots[(FRAME,), self.first_stacked + 8 * (place - len(self.arguments))] = value
-        return regs, slots
+                slots[self.rules.first_stacked + 8 * (place - len(self.rules.arguments))] = 8, value
+        return regs, slots, {}
 
     # ---- values
 
-    def get(self, register: str | None) -> frozenset:
-        return self.regs.get(register, EMPTY) if register else EMPTY
+    def get(self, *registers: str | None) -> frozenset:
+        out = EMPTY
+        for register in registers:
+            out |= self.regs.get(register, EMPTY) if register else EMPTY
+        return out
 
-    def put(self, register: str | None, value: frozenset) -> None:
-        if register:
-            self.regs[register] = widened(value, self.found)
+    def put(self, register: str, value: frozenset) -> None:
+        self.numbers.pop(register, None)
+        value = widened(value, self.found)
+        if register == self.rules.stack and not (len(value) == 1 and all(
+                root == FRAME and offset is not None for root, offset in value)):
+            raise Unread("a stack pointer moved by an unknown amount")
+        if value:
+            self.regs[register] = value
+        else:
+            self.regs.pop(register, None)
 
     def moved(self, value: frozenset, by: int | None) -> frozenset:
         out = set()
         for root, offset in value:
-            if root[0] in (FORMED, PAGE) and offset is not None:
-                if by is None:
+            if root in (OTHER, FIXED):
+                by_now = 0
+            elif offset is None or by is None:
+                by_now = None
+                if root[0] in (FORMED, PAGE):
                     self.use(root, offset)
-                elif root[0] == PAGE:
+                elif root == FRAME and offset is not None:
+                    self.leaked.update(slot for slot in self.frame.alone if slot <= offset < slot + 8)
+            else:
+                by_now = offset + by
+                if root[0] == PAGE:
                     root = (FORMED, self.at)
-                elif by:
+                elif root[0] == FORMED and by:
                     self.found.moved.setdefault(root, set()).add(offset)
-            out.add((root, None if offset is None or by is None else offset + by))
+            out.add((root, by_now))
         return frozenset(out)
 
     def use(self, root: tuple, offset: int | None, width: int = 1) -> None:
         if offset is not None:  # one moved by an unstated amount was used where it was moved
             self.found.used.setdefault(root, set()).add((offset, offset + width))
 
-    def compared(self, value: frozenset) -> None:
-        for root, offset in value:
-            if root[0] in (FORMED, PAGE):
-                self.use(root, offset)
+    def born(self, value: frozenset) -> frozenset:
+        """A value of 8 bytes, which is a pointer of its own where it is none the analysis follows."""
+        return value if value or not self.frame.pointers else frozenset({((BORN, self.at), 0)})
 
     def escape(self, value: frozenset) -> None:
         """Code the analysis does not follow holds the value."""
         for root, offset in value:
-            if root[0] == FRAME:
-                self.leaked.add((root, offset))
+            if root == FRAME:
+                self.leaked.add(offset)
             elif root[0] in (FORMED, PAGE):
                 self.use(root, offset)
-            else:
+            elif root not in (SAVED, OTHER, FIXED):
                 self.found.escaped.add(root)
 
     # ---- memory
 
-    def reach(self, root: tuple, offset: int | None) -> tuple[int, int] | None:
-        """The bytes of the frame an address handed out reaches: the named object it lies in, else all above it."""
-        if offset is None:
-            return None
-        if root == (FRAME,):
-            held = [(start, end) for start, end in self.frame.objects if start <= offset < end]
-            if held:
-                return min(start for start, _ in held), max(end for _, end in held)
-        return offset, 1 << 62
+    def address(self, place: Place) -> frozenset:
+        if place.index is None:
+            return self.moved(self.get(place.base), place.by)
+        base = self.get(place.base)
+        return self.moved((self.moved(base, place.by) if place.by else base) | self.get(place.index), None)
 
-    def load(self, address: frozenset, width: int, whole: bool) -> frozenset:
-        """Record a load; the value it gives where it fills a register (``whole``), else what it takes escapes."""
-        out: set = set()
+    def load(self, address: frozenset, width: int) -> frozenset:
+        """Record a load, and what it takes: a pointer whole where the load is of its 8 bytes, else a part of it."""
+        whole: set = set()
+        partly: set = set()
         for root, offset in address:
-            if root[0] != FRAME:
+            if root != FRAME:
                 self.touch(root, offset, width)
                 continue
-            if width < 8:
-                continue  # part of a pointer is no pointer
-            # The slots the load overlaps, looked up by place: a scan of them all is quadratic in an inlined function.
-            near = None if offset is None else range(offset - 7, offset + width)
-            for slot in [at for held, at in self.slots if held == root] if near is None else near:
-                value = self.slots.get((root, slot), EMPTY)
-                if width == 8 and whole and offset in (None, slot):
-                    out |= value
-                else:
-                    self.escape(value)
-            if root == (FRAME,):
-                for slot in self.frame.pointers if near is None else self.frame.pointers.intersection(near):
-                    if width == 8 and whole and offset in (None, slot):
-                        out.add((("local", slot), 0))
-                    else:
-                        self.escape(frozenset({(("local", slot), 0)}))
-        return widened(frozenset(out), self.found)
+            if offset is None:
+                for _, value in self.slots.values():
+                    partly |= value
+                partly.update((("local", slot), 0) for slot in self.frame.pointers - self.frame.alone)
+                partly |= self.lost
+                continue
+            for at in range(offset - 7, offset + width):  # by place: a scan of every slot is quadratic
+                exact = at == offset and width == 8
+                if (held := self.slots.get(at)) is not None and at + held[0] > offset:
+                    (whole if exact and held[0] == 8 else partly).update(held[1])
+                elif at == offset and at not in self.frame.pointers:
+                    whole |= self.lost
+                if at in self.frame.pointers:
+                    (whole if exact else partly).add((("local", at), 0))
+        return frozenset(whole) | self.moved(frozenset(partly), None)
 
-    def store(self, address: frozenset, width: int, value: frozenset, exact: bool = True) -> None:
-        """Record a store; ``value`` is what the 8 bytes hold, ``exact`` False where ``width`` is
-        only an upper bound. A pointer stored outside a known slot escapes."""
-        if any(root[0] != FRAME or offset is None for root, offset in address) or not address or width != 8:
+    def store(self, address: frozenset, width: int, value: frozenset, sure: bool = True, small: bool = False) -> None:
+        """Record a store of ``width`` bytes; ``sure`` is False where it may not happen, ``small`` states that no pointer
+        is stored. A named local that is given a value of no known origin is not followed."""
+        value = value if width == 8 or not value else self.moved(value, None)
+        sure = sure and len(address) == 1
+        if not address:
             self.escape(value)
         for root, offset in address:
-            if root[0] != FRAME:
+            if root != FRAME or offset is None:
                 self.touch(root, offset, width)
-            elif offset is not None:
-                sure = exact and len(address) == 1 and root == (FRAME,)
-                for slot in range(offset, offset + width - 7) if sure else ():
-                    if (root, slot) in self.slots:
-                        self.slots[root, slot] = EMPTY
-                if width == 8:
-                    self.slots[root, offset] = widened(
-                        value if sure else value | self.slots.get((root, offset), EMPTY), self.found)
-                    if value:
-                        self.stored.setdefault((root, offset), set()).update(value)
+                self.escape(value)
+                continue
+            if sure:
+                self.cut(offset, offset + width)
+            else:  # what lay there may have gone
+                for at in range(offset - 7, offset + width):
+                    if (held := self.slots.get(at)) is not None and at + held[0] > offset:
+                        self.slots[at] = held[0], widened(mixed(held[1]), self.found)
+            if not small:
+                fixed = any(root[0] in ("frame", "fixed", "other", FORMED, PAGE) for root, _ in value)
+                for at in range(offset - 7, offset + width):
+                    if at in self.frame.pointers and (at != offset or width != 8 or not value or fixed):
+                        self.escape(value | {(("local", at), 0)})
+            if value:
+                self.stored.setdefault(offset, set()).update(value)
+                if born := frozenset(item for item in value if item[0][0] == BORN):
+                    # A slot keeps no origin: `stored` ties a named local to it, and any other slot loses it.
+                    named = width == 8 and offset in self.frame.pointers
+                    if not named:
+                        self.escape(born)
+                    value = value - born | (frozenset({(("local", offset), 0)}) if named else self.lost)
+                if offset in self.slots or value != self.lost:
+                    size, held = self.slots.get(offset, (0, EMPTY))
+                    self.slots[offset] = max(size, min(width, 8)), widened(held | (value if sure else mixed(value)), self.found)
+
+    def cut(self, start: int, end: int) -> None:
+        """The bytes ``[start, end)`` are overwritten; what is left of a pointer beside them is a part of it."""
+        for at in range(start - 7, end):
+            if (held := self.slots.get(at)) is None or at + held[0] <= start:
+                continue
+            del self.slots[at]
+            if at < start or at + held[0] > end:
+                part = self.moved(held[1], None)
+                if at < start:
+                    self.slots[at] = start - at, part
+                if at + held[0] > end:
+                    size, more = self.slots.get(end, (0, EMPTY))
+                    self.slots[end] = max(size, at + held[0] - end), more | part
 
     def touch(self, root: tuple, offset: int | None, width: int) -> None:
         if root[0] in (FORMED, PAGE):
             self.use(root, offset, width)
-        elif root != SAVED:
-            if offset is None:
-                self.found.escaped.add(root)
-            else:
-                self.found.touched.setdefault(root, set()).add((offset, offset + width))
+        elif root in (SAVED, OTHER, FIXED, FRAME):
+            return
+        elif offset is None:
+            self.found.escaped.add(root)
+        else:
+            self.found.touched.setdefault(root, set()).add((offset, offset + width))
 
     # ---- calls and the end
 
-    def call(self, target: int | None) -> None:
-        """What a callee may receive: its argument registers, all of them where its prototype is not known, and the
-        stack arguments, which lie from the stack pointer up without a gap."""
+    def call(self, target: int | None, tail: bool = False) -> None:
+        """What a callee may receive: its argument registers, all of them where its prototype is not known, the registers
+        no prototype states, and, unless its arguments all fit registers, whatever lies in the outgoing area."""
         count = self.code.arity.get(target)
-        for register in self.arguments[:count] if count is not None else (*self.arguments, "x8", "x18", "r10"):
-            self.escape(self.get(register))
-        more = None if count is None else max(0, count - len(self.arguments))
-        for root, offset in self.get(self.stack):
-            place = 0
-            while offset is not None and (more is None or place < more):
-                held = self.slots.get((root, offset + 8 * place))
-                if held is None or any(at[0] == SAVED for at in held):
-                    break
-                self.escape(held)
-                place += 1
+        self.escape(self.get(*(self.rules.arguments if count is None else self.rules.arguments[:count]), *self.rules.unstated))
+        if count is None or count > len(self.rules.arguments):
+            ((_, low),) = self.get(self.rules.stack)
+            # The area ends below a named object, a saved register and the frame's own end.
+            ends = [start for start, _ in self.frame.objects if start >= low]
+            ends += [at for at, (_, value) in self.slots.items() if at >= low and value == {(SAVED, 0)}]
+            high = float("inf") if tail else min([0, *ends])
+            for at, (size, value) in list(self.slots.items()):
+                if at + size > low and at < high:
+                    self.escape(value)
         # A callee of the build may leave a scratch register as it was, and gcc then keeps a value there (-fipa-ra).
-        for register in self.scratch if target not in self.code.entries else ():
-            self.regs.pop(register, None)
+        for register in self.rules.scratch:
+            self.numbers.pop(register, None)
+            if target not in self.code.entries:
+                self.regs.pop(register, None)
+        for register in self.rules.results:
+            self.put(register, self.get(register) | self.born(EMPTY))
 
     def leave(self) -> None:
-        if self.frame.returns:
-            self.escape(self.get(self.result))
+        self.escape(self.get(*self.rules.results[:self.frame.returns]))
+
+    def reach(self, offset: int | None):
+        """Whether code that holds a frame address may reach a slot: the named object the address lies in or ends, with
+        every byte where it is in none; from an address that is not known, all but the slots that lie alone."""
+        if offset is None:
+            return lambda slot: slot not in self.frame.alone
+        inside = [(start, end) for start, end in self.frame.objects if start <= offset <= end]
+        if not any(offset < end for _, end in inside):
+            return lambda slot: True
+        return lambda slot: any(start < slot + 8 and slot < end for start, end in inside)
 
     def finish(self) -> Access:
         """Close the leaks: a slot whose address left holds what was ever stored there, and a local stands for what was
         stored in its slot. Each round adds a root or a leak, so it ends."""
         found, before = self.found, None
-        stands = [((("local", slot)), held, offset) for (root, slot), value in self.stored.items()
-                  if root == (FRAME,) and slot in self.frame.pointers
-                  for held, offset in value if held[0] not in (FRAME, FORMED, PAGE, "saved")]
+        stands = [(("local", slot), held, offset) for slot, value in self.stored.items() if slot in self.frame.pointers
+                  for held, offset in value if held[0] in ("parameter", "local", BORN)]
         # A local that steps along what it points at: which of its objects an access lies in is not known.
         found.escaped.update(local for local, held, offset in stands if held == local and offset != 0)
-        for _ in range(2 * len(self.stored) + len(stands) + 2):
+        for _ in range(sum(map(len, self.stored.values())) + len(stands) + 2):
             now = len(found.escaped), len(self.leaked), sum(map(len, found.touched.values()))
             if now == before:
                 return found
             before = now
-            ranges = [(root, self.reach(root, offset)) for root, offset in self.leaked]
-
-            def out(root: tuple, slot: int) -> bool:
-                return any(root == at and (r is None or slot < r[1] and r[0] < slot + 8) for at, r in ranges)
-
-            for (root, slot), value in self.stored.items():
-                if out(root, slot):
+            reaches = [self.reach(offset) for offset in self.leaked]
+            for slot, value in self.stored.items():
+                if any(reach(slot) for reach in reaches):
                     self.escape(frozenset(value))
-            found.escaped.update(("local", slot) for slot in self.frame.pointers if out((FRAME,), slot))
+            found.escaped.update(("local", slot) for slot in self.frame.pointers if any(reach(slot) for reach in reaches))
             for local, held, offset in stands:
                 if held == local:
                     continue
@@ -298,331 +365,90 @@ class Machine:
         found.escaped.update(root for local, held, _ in stands for root in (local, held))  # a cycle of moves
         return found
 
-    def step(self, mnemonic: str, operands: str) -> None:
-        raise NotImplementedError
-
-
-_X86 = {}
-for _full, _names in (("rax", "eax ax al ah"), ("rbx", "ebx bx bl bh"), ("rcx", "ecx cx cl ch"), ("rdx", "edx dx dl dh"),
-                      ("rsi", "esi si sil"), ("rdi", "edi di dil"), ("rbp", "ebp bp bpl"), ("rsp", "esp sp spl")):
-    _X86[_full] = (_full, 8)
-    for _name in _names.split():
-        _X86[_name] = (_full, 4 if _name[0] == "e" else 1 if _name[-1] in "lh" else 2)
-for _index in range(8, 16):
-    _X86[f"r{_index}"] = (f"r{_index}", 8)
-    for _suffix, _width in (("d", 4), ("w", 2), ("b", 1)):
-        _X86[f"r{_index}{_suffix}"] = (f"r{_index}", _width)
-_X86_MEMORY = re.compile(r"(%[c-gs]s:)?(-?0x[0-9a-f]+)?(?:\(([^)]*)\))?")
-_X86_READS = re.compile(r"(cmp|test|bt)[bwlq]?|v?u?comis[sd]|v?ptest")
-_X86_STRING = re.compile(r"(movs|stos|lods|scas|cmps)([bwlq]?)")
-_X86_PREFIX = re.compile(r"lock|notrack|bnd|data16|addr32|rep(n?[ez])?|[c-gs]s|rex(\.\w+)?")
-_X86_EXACT = re.compile(r"v?mov([ua]p[sd]|dq[ua]\d*|s[sd]|[dq])")
-_X86_IGNORED = re.compile(r"nop[wl]?|endbr64|prefetch\w*|pause|[lms]fence|cld|hlt|ud2|cltq|cqto|cltd|cwtl|cwtd|cbtw|set\w+")
-_X86_WIDENING = re.compile(r"mov[sz]([bwl])[wlq]?")
-
-
-class Unread(Exception):
-    """An operand this module cannot parse; nothing is known of its function."""
-
-
-class X86(Machine):
-    arguments = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
-    scratch = (*arguments, "rax", "r10", "r11")
-    stack, result, first_stacked = "rsp", "rax", 8
-
-    def entry(self) -> tuple[dict, dict]:
-        regs, slots = super().entry()
-        return {**regs, "rbp": frozenset({(SAVED, 0)})}, slots
-
-    def address(self, operand: str) -> frozenset | None:
-        """The value of a memory operand; None for a register or an immediate."""
-        read = _X86_MEMORY.fullmatch(operand)
-        if read is None or not operand:
-            if "(" in operand and not operand.startswith("%st"):
-                raise Unread(operand)
-            return None
-        base, index, *_ = [*(part.strip().lstrip("%") for part in (read.group(3) or "").split(",")), "", ""]
-        value = self.moved(self.get(base), int(read.group(2) or "0", 16))
-        if index and index != "riz":
-            value = self.moved(value, None) | self.moved(self.get(index), None)
-        return value
-
-    def width(self, mnemonic: str, operands: list[str]) -> int | None:
-        """Bytes a memory operand holds; None where not known."""
-        if widening := _X86_WIDENING.fullmatch(mnemonic):
-            return {"b": 1, "w": 2, "l": 4}[widening.group(1)]
-        if mnemonic.startswith(("fx", "fnsave", "fnstenv", "frstor", "fldenv", "xsave", "xrstor", "cmpxchg8b", "cmpxchg16b")):
-            return None
-        if mnemonic.startswith(("cvt", "f")):
-            return 16  # at most: an x87 or converting operand
-        for operand in operands:
-            if operand.startswith("%") and operand[1:] in _X86 and mnemonic[:2] not in ("sh", "sa", "ro"):
-                return _X86[operand[1:]][1]
-        if any(operand.startswith(("%xmm", "%ymm", "%zmm")) for operand in operands):
-            if mnemonic in ("movss", "movd") or mnemonic.endswith("ss") and mnemonic[0] != "p":
-                return 4
-            if mnemonic in ("movq", "movlps", "movhps", "movlpd", "movhpd", "movsd") or (
-                    mnemonic.endswith("sd") and mnemonic[0] != "p"):
-                return 8
-            return 64 if any(o.startswith("%zmm") for o in operands) else 32 if any(
-                o.startswith("%ymm") for o in operands) else 16
-        return {"b": 1, "w": 2, "l": 4, "q": 8}.get(mnemonic[-1])
+    # ---- one instruction
 
     def step(self, mnemonic: str, operands: str) -> None:
-        repeated = False
-        while _X86_PREFIX.fullmatch(mnemonic):
-            repeated |= mnemonic.startswith("rep")
-            mnemonic, _, operands = operands.partition(" ")
-        ops = split(operands)
-        if mnemonic.startswith("call"):
-            if ops and ops[0].startswith("*"):
-                self.read(ops[0][1:], 8)
-            direct = re.match(r"[0-9a-f]+", operands)
-            return self.call(int(direct.group(), 16) if direct else None)
-        if mnemonic.startswith("ret"):
-            return self.leave()
-        if mnemonic == "leave":
-            frame = self.get("rbp")
-            self.put("rbp", self.load(frame, 8, True))
-            return self.put("rsp", self.moved(frame, 8))
-        if mnemonic in ("push", "pushq"):
-            value = self.read(ops[0], 8)
-            self.put("rsp", self.moved(self.get("rsp"), -8))
-            return self.store(self.get("rsp"), 8, value)
-        if mnemonic in ("pop", "popq"):
-            value = self.load(self.get("rsp"), 8, True)
-            self.put("rsp", self.moved(self.get("rsp"), 8))
-            return self.write(ops[0], 8, value)
-        if mnemonic in ("syscall", "int", "sysenter"):
-            return self.call(None)
-        # objdump leaves the size out where a register states it: `rep stos %rax,%es:(%rdi)`.
-        if (string := _X86_STRING.fullmatch(mnemonic)) and not any(operand.startswith("%xmm") for operand in ops):
-            size = string.group(2) or next(
-                ("bwlq"[(1, 2, 4, 8).index(_X86[o[1:]][1])] for o in ops if o[1:] in _X86), None)
-            if size is None:
-                raise Unread(mnemonic)
-            return self.string(string.group(1) + size, repeated)
-        if _X86_IGNORED.fullmatch(mnemonic):
-            for operand in ops if mnemonic.startswith("set") else ():
-                self.write(operand, 1, EMPTY)
-            if mnemonic in ("cltq", "cqto", "cltd"):
-                self.put("rax" if mnemonic == "cltq" else "rdx", EMPTY)
-            return None
-        return self.compute(mnemonic, ops)
+        for name, *rest in self.rules.effects(mnemonic, operands):
+            getattr(self, "do_" + name)(*rest)
 
-    def compute(self, mnemonic: str, ops: list[str]) -> None:
-        if not ops:
-            return self.unmodelled(list(self.scratch))
-        width, last = self.width(mnemonic, ops), ops[-1]
-        if mnemonic.startswith("lea"):
-            value = self.address(ops[0]) or EMPTY
-            return self.write(last, width or 8, value)
-        if mnemonic.startswith("bt"):
-            self.escape(self.address(last) or EMPTY)  # a bit offset in a register reaches past the operand
-        if _X86_READS.fullmatch(mnemonic):
-            for operand in ops:
-                self.compared(self.read(operand, width))
-            return None
-        if len(ops) == 2 and mnemonic in ("mov", "movq", "movabs", "movl", "movb", "movw", "movabsq"):
-            return self.write(last, width, self.read(ops[0], width))
-        if len(ops) == 2 and re.fullmatch(r"mov[sz][bwl][wlq]?|movslq", mnemonic):
-            self.read(ops[0], 4 if mnemonic == "movslq" else width)
-            return self.write(last, 4, EMPTY)
-        if len(ops) == 2 and re.fullmatch(r"(add|sub)q?", mnemonic) and last[1:] in _X86 and _X86[last[1:]][1] == 8:
-            by = int(ops[0][1:], 16) if ops[0].startswith("$") else None
-            if by is not None and by >= 1 << 63:
-                by -= 1 << 64
-            before, value = self.get(last[1:]), self.read(ops[0], width) if by is None else EMPTY
-            if last == "%rsp" and by is None:
-                return self.put("rsp", frozenset({((FRAME, self.at), 0)}))
-            sign = 1 if mnemonic.startswith("add") else -1
-            return self.put(last[1:], self.moved(before, None if by is None else sign * by) | self.moved(value, None))
-        if mnemonic.startswith("and") and last == "%rsp":
-            return self.put("rsp", frozenset({((FRAME, self.at), 0)}))
-        if mnemonic.startswith("cmov") and last[1:] in _X86:
-            value = self.read(ops[0], width) | self.get(_X86[last[1:]][0])
-            return self.write(last, width, value)
-        # Any other: what it takes goes into the register it writes, moved by an unknown amount, else it escapes.
-        taken = EMPTY
-        for operand in ops[:-1] if mnemonic.startswith(("mov", "vmov")) else ops:  # a move reads no destination
-            taken |= self.read(operand, width)
-        if mnemonic.startswith(("xchg", "cmpxchg", "xadd")):
-            self.escape(taken | self.get("rax"))
-            for operand in ops:
-                self.write(operand, width, EMPTY)
-            return self.put("rax", EMPTY) if mnemonic.startswith("cmpxchg") else None
-        if mnemonic.startswith(("mul", "div", "idiv", "imul", "cpuid")) and len(ops) == 1:
-            self.put("rax", EMPTY)
-            return self.put("rdx", EMPTY)
-        if width is None and self.address(last) is not None:
-            self.escape(self.address(last))
-        if last[1:] in _X86 and last.startswith("%"):
-            return self.put(_X86[last[1:]][0], self.moved(taken, None) if _X86[last[1:]][1] != 4 else EMPTY)
-        self.escape(taken)
-        if self.address(last) is not None and not mnemonic.startswith("bt"):
-            self.store(self.address(last), width or 64, EMPTY, _X86_EXACT.fullmatch(mnemonic) is not None)
-        return None
+    def do_copy(self, to: str, *sources: str) -> None:
+        """One of ``sources``, whole."""
+        values = [self.get(source) for source in sources]
+        value = frozenset().union(*values)
+        self.put(to, mixed(value) if EMPTY in values else value)
+        if len(sources) == 1 and sources[0] in self.numbers:
+            self.numbers[to] = self.numbers[sources[0]]
 
-    def read(self, operand: str, width: int | None) -> frozenset:
-        if operand.startswith("%") and ":" not in operand:
-            known = _X86.get(operand[1:])
-            return self.get(known[0]) if known and known[1] == 8 else EMPTY
-        address = None if operand.startswith("$") else self.address(operand)
-        if address is None:
-            return EMPTY
-        if width is None:
-            self.escape(address)
-            return EMPTY
-        return self.load(address, width, width == 8)
+    def do_add(self, to: str, source: str, by: int) -> None:
+        self.put(to, self.moved(self.get(source), by))
 
-    def write(self, operand: str, width: int | None, value: frozenset) -> None:
-        if operand.startswith("%") and ":" not in operand:
-            known = _X86.get(operand[1:])
-            if known is None:
-                return self.escape(value)
-            if known[1] < 4:
-                value = self.moved(self.get(known[0]), None)
-            return self.put(known[0], value if known[1] != 4 else EMPTY)
-        address = self.address(operand)
-        if width is None:
-            self.escape((address or EMPTY) | value)
-        elif address is not None:
-            self.store(address, width, value)
-        return None
+    def do_add_register(self, to: str, left: str, right: str, sign: int) -> None:
+        if right in self.numbers:
+            return self.do_add(to, left, sign * self.numbers[right])
+        return self.do_mix(to, left, right)
 
-    def string(self, mnemonic: str, repeated: bool) -> None:
-        width = {"b": 1, "w": 2, "l": 4, "q": 8}[mnemonic[-1]]
-        kind = mnemonic[:4]
-        for register, stores in (("rsi", False), ("rdi", True)):
-            if register not in {"movs": ("rsi", "rdi"), "cmps": ("rsi", "rdi"), "lods": ("rsi",)}.get(kind, ("rdi",)):
-                continue
-            value = self.get(register)
-            if repeated:
-                self.escape(value)  # it reaches as far as the count says
-                self.put(register, self.moved(value, None))
-                continue
-            if stores and kind in ("movs", "stos"):
-                self.store(value, width, EMPTY)
-                if width == 8 and kind == "stos":
-                    self.escape(self.get("rax"))
-            else:
-                self.escape(self.load(value, width, width == 8))
-            self.put(register, self.moved(value, width))
-        if kind == "lods":
-            self.put("rax", EMPTY)
+    def do_mix(self, to: str, *sources: str) -> None:
+        """Computed from ``sources`` in a way that is not followed: it may hold a part of each."""
+        self.put(to, self.born(self.moved(self.get(*sources), None)))
 
-    def unmodelled(self, registers: list[str]) -> None:
+    def do_part(self, to: str, *sources: str) -> None:
+        """The same where fewer than 8 bytes are written."""
+        self.put(to, self.moved(self.get(*sources), None))
+
+    def do_clear(self, *registers: str) -> None:
+        """Written with what is no value the analysis follows."""
         for register in registers:
-            self.escape(self.get(register))
+            self.put(register, self.born(EMPTY))
 
+    def do_number(self, to: str, value: int) -> None:
+        self.put(to, EMPTY if 0 <= value < SMALL else frozenset({(FIXED, 0)}))
+        self.numbers[to] = value
 
-_A64_REGISTER = re.compile(r"[xw](\d+)")
-_A64_NO_VALUE = re.compile(r"nop|bti|paciasp|autiasp|dmb|dsb|isb|yield|prfu?m|hint|cbn?z|tbn?z|b(\.\w+)?")
-_A64_READS = re.compile(r"cmp|cmn|tst|ccmp|ccmn|fcmpe?|fccmpe?")
-_A64_WIDTHS = {"x": 8, "w": 4, "q": 16, "d": 8, "s": 4, "h": 2, "b": 1}
+    def do_fixed(self, to: str) -> None:
+        self.put(to, frozenset({(FIXED, 0)}))
 
+    def do_number_part(self, to: str, value: int, shift: int) -> None:
+        before = self.numbers.get(to)
+        self.do_mix(to, to)
+        if before is not None:
+            self.numbers[to] = before & ~(0xFFFF << shift) | value << shift
 
-class AArch64(Machine):
-    arguments = tuple(f"x{index}" for index in range(8))
-    scratch = (*(f"x{index}" for index in range(19)), "x30")
-    stack, result, first_stacked = "sp", "x0", 0
+    def do_form(self, to: str, page: bool, address: int) -> None:
+        self.put(to, frozenset({((PAGE if page else FORMED, self.at), address)}))
 
-    def entry(self) -> tuple[dict, dict]:
-        regs, slots = super().entry()
-        return {**regs, "x29": frozenset({(SAVED, 0)})}, slots
-
-    @staticmethod
-    def name(operand: str) -> str | None:
-        if operand in ("sp", "wsp"):
-            return "sp"
-        found = _A64_REGISTER.fullmatch(operand)
-        return f"x{found.group(1)}" if found else None
-
-    def step(self, mnemonic: str, operands: str) -> None:
-        ops = split(operands)
-        if mnemonic in ("bl", "blr", "svc"):
-            direct = re.match(r"[0-9a-f]+", operands) if mnemonic == "bl" else None
-            return self.call(int(direct.group(), 16) if direct else None)
-        if mnemonic == "ret":
-            return self.leave()
-        if _A64_NO_VALUE.fullmatch(mnemonic):
-            return None
-        if _A64_READS.fullmatch(mnemonic):
-            for operand in ops:
-                self.compared(self.whole(operand))
-            return None
-        if any(operand.startswith("[") for operand in ops):
-            return self.memory(mnemonic, ops)
-        return self.compute(mnemonic, ops)
-
-    def whole(self, operand: str) -> frozenset:
-        return self.get(self.name(operand)) if operand[:1] == "x" or operand == "sp" else EMPTY
-
-    def memory(self, mnemonic: str, ops: list[str]) -> None:
-        at = next(index for index, operand in enumerate(ops) if operand.startswith("["))
-        moves, inner = ops[at].endswith("!"), split(ops[at].rstrip("!")[1:-1])
-        after, registers = ops[at + 1:], ops[:at]
-        base = self.whole(inner[0])
-        if len(inner) > 1 and not inner[1].startswith("#"):
-            address = self.moved(base, None) | self.moved(self.whole(inner[1]), None)
-        else:
-            address = self.moved(base, int(inner[1][1:], 0) if len(inner) > 1 else 0)
-        plain = re.fullmatch(r"(ld|st)(n?p|u?r|t?r|a?r|l?r|a?pr|a?ur|l?ur|a?xr|l?xr|a?xp|l?xp)(s?[bh]|sw)?", mnemonic)
-        lanes = re.fullmatch(r"\{(v\d+\.\w+)((?:, ?v\d+\.\w+)*)\}", registers[0]) if len(registers) == 1 else None
-        if plain is not None:
-            loads, suffix = plain.group(1) == "ld", (plain.group(3) or "")[-1:]
-            if not loads and "x" in mnemonic[2:]:
-                self.put(self.name(registers[0]), EMPTY)  # the status of a store exclusive
-                registers = registers[1:]
-            width = {"b": 1, "h": 2, "w": 4}.get(suffix) or _A64_WIDTHS[registers[0][0]]
-            values = [self.whole(register) for register in registers]
-            for index, register in enumerate(registers):
-                place = self.moved(address, index * width)
-                whole = register[0] == "x" and width == 8
-                if loads:
-                    self.put(self.name(register), self.load(place, width, whole))
-                else:
-                    self.store(place, width, values[index] if whole else EMPTY)
-        elif lanes is not None and mnemonic in ("st1", "ld1") and "." in registers[0]:
-            width = 16 * (1 + lanes.group(2).count("v"))
-            if mnemonic == "ld1":
-                self.load(address, width, False)
-            else:
-                self.store(address, width, EMPTY)
-        else:  # an atomic, a lane range: nothing is known of what it takes
-            self.escape(address)
-            for register in registers:
-                self.escape(self.whole(register))
-                self.put(self.name(register), EMPTY)
-        if moves:
-            self.put(self.name(inner[0]), address)
-        elif after:
-            self.put(self.name(inner[0]), self.moved(base, int(after[0][1:], 0) if after[0].startswith("#") else None))
-
-    def compute(self, mnemonic: str, ops: list[str]) -> None:
-        if not ops:
-            return None
-        to = self.name(ops[0])
-        if mnemonic in ("adrp", "adr"):
-            address = int(re.match(r"[0-9a-f]+", ops[1]).group(), 16)
-            return self.put(to, frozenset({((PAGE if mnemonic == "adrp" else FORMED, self.at), address)}))
-        if to is None and ops[0] in ("xzr", "wzr"):
-            return None
-        if mnemonic == "mov" and ops[0][0] in "xs" and len(ops) == 2:
-            return self.put(to, self.whole(ops[1]))
-        if mnemonic in ("add", "sub", "adds", "subs") and ops[0][0] in "xs" and ops[2].startswith("#"):
-            by = int(ops[2][1:], 0) << (12 if len(ops) > 3 and ops[3].endswith("#12") else 0)
-            return self.put(to, self.moved(self.whole(ops[1]), by if mnemonic[0] == "a" else -by))
-        if to == "sp":
-            return self.put("sp", self.whole(ops[1]) if mnemonic == "mov" else frozenset({((FRAME, self.at), 0)}))
-        if mnemonic == "csel" and to is not None:
-            return self.put(to, self.whole(ops[1]) | self.whole(ops[2]) if ops[0][0] == "x" else EMPTY)
-        taken = EMPTY
-        for operand in ops if mnemonic in ("movk", "bfi", "bfxil") else ops[1:]:
-            taken |= self.whole(operand)
+    def do_load(self, to: str | None, place: Place, width: int) -> None:
+        taken = self.load(self.address(place), width)
         if to is None:
-            return self.escape(taken)
-        return self.put(to, self.moved(taken, None) if ops[0][0] == "x" else EMPTY)
+            self.escape(taken)
+        else:
+            self.put(to, self.born(taken) if width == 8 else taken)
+
+    def do_store(self, place: Place, width: int, source: str | None, sure: bool = True) -> None:
+        small = source == decode.ZERO or 0 <= self.numbers.get(source, -1) < SMALL
+        self.store(self.address(place), width, self.get(source), sure, small)
+
+    def do_compared(self, *registers: str) -> None:
+        for root, offset in self.get(*registers):
+            if root[0] in (FORMED, PAGE):
+                self.use(root, offset)
+
+    def do_escape(self, *registers: str) -> None:
+        self.escape(self.get(*registers))
+
+    def do_address(self, to: str, place: Place) -> None:
+        self.put(to, self.born(self.address(place)))
+
+    def do_reach(self, place: Place) -> None:
+        """An access at the place that reaches as far as a register says."""
+        self.escape(self.address(place))
+
+    def do_leave(self) -> None:
+        self.leave()
+
+
+def mixed(value: frozenset) -> frozenset:
+    """A value that on another path is none the analysis follows."""
+    return value | {(OTHER, 0)} if any(root == FRAME for root, _ in value) else value
 
 
 @dataclass
@@ -646,65 +472,91 @@ class Code:
         return out
 
 
-_JUMP = {True: re.compile(r"j\w+"), False: re.compile(r"b(\.\w+)?|cbn?z|tbn?z|br\w*")}
-_ALWAYS = {True: "jmp", False: "b"}
-
-
-def joined(known: tuple[dict, dict], new: tuple[dict, dict], found: Access, states: dict, to: int) -> bool:
-    """Join what another path brings into a block's entry state; whether that state grew."""
-    grown = tuple({key: value for key, more in after.items()
-                   if ((held := before.get(key)) is None or not more <= held)
-                   and (value := widened((held or EMPTY) | more, found)) != held} for before, after in zip(known, new))
-    if not any(grown):
+def grows(held: frozenset, more: frozenset, found: Access) -> bool:
+    """Whether a widened value takes anything from another: not a root it holds at every offset."""
+    if held is more:
         return False
-    states[to] = tuple({**before, **grew} for before, grew in zip(known, grown))
-    return True
+    many, out = LOST in held, False
+    for item in more - held:
+        if many and (item[0][0] == BORN or item[0] in found.escaped):
+            found.escaped.add(item[0])
+        elif item[0][0] in (FORMED, PAGE) or (item[0], None) not in held:
+            out = True
+    return out
+
+
+def joined(known: tuple[dict, dict, dict], new: tuple[dict, dict, dict], found: Access,
+           lost: frozenset) -> tuple[dict, dict, dict] | None:
+    """A block's entry state with what another path brings; None where it did not grow. A number holds on every path."""
+    (regs, slots, numbers), (more_regs, more_slots, more_numbers) = known, new
+    grown = {}
+    for key in regs.keys() | more_regs.keys():
+        held, more = regs.get(key, EMPTY), more_regs.get(key, EMPTY)
+        if not held or not more:
+            more = mixed(held | more)
+        if grows(held, more, found) and (value := widened(held | more, found)) != held:
+            grown[key] = value
+    wider = {}
+    for at in slots.keys() | more_slots.keys():
+        before, more = slots.get(at, (0, EMPTY)), more_slots.get(at, (0, EMPTY))
+        if before is not more:
+            held, brought = before[1], more[1] if before[1] and more[1] else mixed(before[1] | more[1] | lost)
+            value = widened(held | brought, found) if grows(held, brought, found) else held
+            if (value := (max(before[0], more[0]), value)) != before:
+                wider[at] = value
+    fewer = {key: value for key, value in numbers.items() if more_numbers.get(key) == value}
+    if not grown and not wider and len(fewer) == len(numbers):
+        return None
+    return {**regs, **grown}, {**slots, **wider}, fewer
 
 
 def analyse(code: Code, parts: tuple[range, ...], frame: Frame) -> Access | None:
-    """What one function does behind its roots; None where its control flow cannot be followed."""
+    """What one function does behind its roots; None where the code holds what ``decode.py`` does not state, or its
+    control flow cannot be followed."""
     body = code.of(parts)
     if not body or body[0][0] != parts[0].start:
         return None
+    rules = decode.X86 if code.x86 else decode.AARCH64
     place = {at: index for index, (at, _, _) in enumerate(body)}
     follows: list[list[int]] = []
-    heads, tails = {0}, set()
+    heads, flows = {0}, []
     for index, (at, mnemonic, operands) in enumerate(body):
-        mnemonic = operands.split(" ")[0] if mnemonic in ("notrack", "bnd") else mnemonic
         next_one = [index + 1] if index + 1 < len(body) else []
-        if _JUMP[code.x86].fullmatch(mnemonic):
-            target = re.search(r"(?:^|, )([0-9a-f]+)$", operands)
-            if target is None:
-                return None  # through a register or a table
-            to = int(target.group(1), 16)
-            if to in place:
-                heads.add(place[to])
-                next_one = [place[to]] + (next_one if mnemonic.split(",")[0] not in (_ALWAYS[code.x86], "jmpq") else [])
-            elif to in code.entries:
-                tails.add(index)
-                next_one = next_one if mnemonic not in (_ALWAYS[code.x86], "jmpq") else []
+        try:
+            kind, target = rules.flow(mnemonic, operands)
+        except Unread:
+            return None
+        flows.append((kind, target))
+        if kind in ("jump", "branch"):
+            if target in place:
+                heads.add(place[target])
+                next_one = [place[target], *(next_one if kind == "branch" else [])]
+            elif target in code.entries:
+                flows[-1] = "tail", target
+                next_one = next_one if kind == "branch" else []
             else:
-                return None
-            heads.update([index + 1] if index + 1 < len(body) else [])
-        elif mnemonic.startswith("ret") or mnemonic in ("hlt", "ud2", "brk", "udf"):
+                return None  # through a register or a table, or into code of no name
+        elif kind in ("return", "trap"):
             next_one = []
-            heads.update([index + 1] if index + 1 < len(body) else [])
         elif next_one and body[index + 1][0] in {part.start for part in parts}:
             next_one = []  # the end of one part runs into nothing
+        if kind not in ("next", "call"):
+            heads.update([index + 1] if index + 1 < len(body) else [])
         follows.append(next_one)
     ordered = sorted(heads)
     ends = dict(zip(ordered, [*ordered[1:], len(body)]))
-    machine = (X86 if code.x86 else AArch64)(frame, code)
+    machine = Machine(frame, code)
 
-    def run(head: int, state: tuple[dict, dict]) -> tuple[dict, dict]:
-        machine.regs, machine.slots = dict(state[0]), dict(state[1])
+    def run(head: int, state: tuple[dict, dict, dict]) -> tuple[dict, dict, dict]:
+        machine.regs, machine.slots, machine.numbers = map(dict, state)
         for index in range(head, ends[head]):
             machine.at, mnemonic, operands = body[index]
-            if index in tails:
-                machine.call(int(re.search(r"([0-9a-f]+)$", operands).group(1), 16))
-            elif not _JUMP[code.x86].fullmatch(mnemonic):
+            kind, target = flows[index]
+            if kind != "tail":
                 machine.step(mnemonic, operands)
-        return machine.regs, machine.slots
+            if kind in ("call", "tail"):
+                machine.call(target, kind == "tail")
+        return machine.regs, machine.slots, machine.numbers
 
     states = {0: machine.entry()}
     # The lowest waiting block first: a loop's body settles before the code after it runs.
@@ -717,11 +569,12 @@ def analyse(code: Code, parts: tuple[range, ...], frame: Frame) -> Access | None
         except Unread:
             return None
         for to in follows[ends[head] - 1]:
-            known = states.get(to)
-            if known is None:
-                states[to] = after
-            elif not joined(known, after, machine.found, states, to):
+            state = after if to not in states else joined(states[to], after, machine.found, machine.lost)
+            if state is None:
                 continue
+            states[to] = state
+            if len(state[0][rules.stack]) != 1:
+                return None  # two paths bring two stack pointers
             if to not in waiting:
                 waiting.add(to)
                 heapq.heappush(work, to)
