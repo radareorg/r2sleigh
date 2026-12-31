@@ -391,9 +391,20 @@ leaves an open question.
 **The instructions are a closed list.** `tests/dwarf_truth/decode.py` states, per mnemonic and operand form, what each
 instruction loads, stores, moves and computes. A mnemonic or a form of no row ends the proof for every pointer of the
 function; there is no default. A width comes from the operand's register, the suffix or the mnemonic's row, never from a
-guess, so a store overwrites its own bytes and no neighbour's. The list covers all 5,737,603 instructions of the 192
-cells. SVE, authenticated calls and returns, `hvc`, `dc zva`, `maskmovdqu`, `movdir64b` and an address in a 32-bit register
-are among what has no row.
+guess, so a store overwrites its own bytes and no neighbour's. The list covers all but 2,086 (AVX) of the 5,737,603
+instructions of the 192 cells.
+
+Every row is checked against a second implementation. The forms are generated from the tables of `decode.py`: on x86-64 each
+mnemonic with each combination of operand kinds and widths, on AArch64 every value of bits 10 to 31 of the encoding. llvm-mc
+must assemble a form and unicorn 2.1.4 must run it; a form that one of the two refuses has no row. One instruction runs with
+random registers and memory, and again with one register or one stack slot changed. A register or byte that changes with a
+value must carry that value in the model, a value the model states must be the one the machine has, and every byte accessed
+must be stated. 11,496 forms were checked, 2,353 of x86-64 and 9,143 of AArch64, and none is wrong now. The check found, for
+one, that an 8-bit `mul` had been stated to write `rdx`.
+
+So AVX, SHA and `syscall` have no row on x86-64, and `svc`, SVE, authenticated calls and returns, `hvc`, `dc zva` and most
+system registers have none on AArch64. Four SSE loads (`cvtdq2pd`, `cvtps2pd`, `roundsd`, `roundss`) read more in unicorn
+than on a processor; their widths were measured with the operand at the end of a page.
 
 | The pointer | Why nothing is known |
 |---|---|
@@ -418,7 +429,7 @@ For each cell the old missing count is the new missing count plus `never_accesse
 the silent facts, `truth_moved` reads `graded`. So a report or baseline from before D922, which lacks the key, compares as
 before.
 
-Measured 2026-12-31 on the saved answers of r2s 7298b9b2f, 192 stripped cells: 194,119 of 1,112,366 missing members become
+Measured 2026-12-31 on the saved answers of r2s 7298b9b2f, 192 stripped cells: 194,115 of 1,112,366 missing members become
 `never_accessed`, and nothing else moves. 25 of the 6,013 that the first version of the proof did not reach were read
 beside the disassembly, and are right. As a second method the machine code of all 192 cells ran in an emulator with branches
 forced at random: 6,402 functions, 195,585 members asked behind parameters and locals. It finds no access, call, return or
