@@ -1,6 +1,7 @@
 //! Building an SSA function from lifted blocks.
 
 use super::*;
+use crate::call_writes::CallWrites;
 
 impl SSAFunction {
     #[cfg(test)]
@@ -506,23 +507,15 @@ impl SSAFunction {
         // so none of its merges is live. A call defines its convention's
         // registers, and renaming writes those definitions after placement,
         // so their sites are added to the definitions first.
-        let phi_placement = if let Some(call_boundaries) = call_boundaries {
-            crate::phi::add_call_boundary_def_sites(
-                &cfg,
-                call_boundaries,
-                reg_names_ref,
-                families_ref,
-                &mut defs,
-            );
-            let live_in = crate::phi::live_in_by_block(
-                &cfg,
-                call_boundaries,
-                crate::phi::IdentityNaming {
-                    reg_names: reg_names_ref,
-                    families: families_ref,
-                },
-                &defs,
-            );
+        let naming = crate::phi::IdentityNaming {
+            reg_names: reg_names_ref,
+            families: families_ref,
+        };
+        let calls = call_boundaries.map(|boundary| CallWrites::of(&cfg, boundary, naming, &defs));
+        let phi_placement = if let (Some(boundary), Some(calls)) = (call_boundaries, &calls) {
+            crate::phi::add_call_boundary_def_sites(&cfg, calls, &mut defs);
+            let live_in =
+                crate::phi::live_in_by_block(&cfg, calls, &boundary.return_regs, naming, &defs);
             PhiPlacement::compute_with_storage_and_control(&cfg, &domtree, &defs, control)?
                 .retain_live(&live_in)
         } else {
@@ -538,7 +531,7 @@ impl SSAFunction {
                 domtree: &domtree,
                 phi_placement: &phi_placement,
                 reg_names: reg_names_ref,
-                call_boundaries,
+                calls: calls.as_ref(),
             },
             &defs,
             families.clone(),

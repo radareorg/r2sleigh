@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use std::sync::Arc;
 
+use crate::call_writes::{CallRow, CallWrites, RootWrite};
 use crate::cfg::CFG;
 use crate::control::{SsaExecutionStopReason, SsaWorkControl};
 use crate::domtree::DomTree;
@@ -61,34 +62,6 @@ pub(crate) struct RenameContext {
     lanes: LaneState,
     /// The instruction the operation being renamed belongs to, whose temporaries it names.
     instruction: u64,
-    /// The function's call boundary as identities, named once for every call.
-    boundary: BoundaryIdentities,
-}
-
-/// What every call of one function reads and clobbers: its boundary is the function's, not the call's.
-#[derive(Debug, Default)]
-struct BoundaryIdentities {
-    arguments: BTreeSet<RenameIdentity>,
-    clobbered: Arc<BTreeSet<RenameIdentity>>,
-}
-
-impl BoundaryIdentities {
-    fn of(
-        boundary: &CallBoundaryConfig,
-        reg_names: Option<&RegisterNameMap>,
-        families: Option<&RegisterFamilyInfo>,
-    ) -> Self {
-        let named = |storages: &[CanonicalStorageId]| {
-            storages
-                .iter()
-                .map(|storage| crate::phi::clobber_identity(*storage, reg_names, families))
-                .collect::<BTreeSet<_>>()
-        };
-        Self {
-            arguments: named(&boundary.argument_regs),
-            clobbered: Arc::new(named(&boundary.clobbered)),
-        }
-    }
 }
 
 /// The lane temporaries of the instruction being renamed, and the operations
@@ -181,13 +154,8 @@ impl CallBoundaryConfig {
         written
     }
 
-    /// Whether a call leaves some byte of `root` as it found it.
-    pub(crate) fn keeps_part_of(&self, root: CanonicalStorageId) -> bool {
-        self.written_within(root) != [(root.offset, root.offset + u64::from(root.size))]
-    }
-
-    /// What the call at `instruction` says of its callee, asked once for both consumers: a direct
-    /// call names a callee whose boundary may have been read; a slot call states only its model.
+    /// What the call at `instruction` says of its callee, asked by `CallWrites` alone: a
+    /// direct call names a callee whose boundary may have been read; a slot call states only its model.
     pub(crate) fn callee_boundary(
         &self,
         op: &r2il::R2ILOp,
@@ -197,18 +165,12 @@ impl CallBoundaryConfig {
             r2il::R2ILOp::Call { target } if target.is_ram() => Some(target.offset),
             _ => None,
         };
-        let convention = self.sites.stated(instruction, target);
-        match target {
-            Some(target) => CalleeBoundary {
-                target: Some(target),
-                preserved: self.preserved_by_target.get(&target),
-                convention,
-                result: self.result_by_target.get(&target),
-            },
-            None => CalleeBoundary {
-                convention,
-                ..CalleeBoundary::default()
-            },
+        let sited = self.sites.callee(instruction, target);
+        CalleeBoundary {
+            target,
+            sited,
+            preserved: target.and_then(|target| self.preserved_by_target.get(&target)),
+            convention: sited.and_then(|callee| self.sites.model(callee)),
         }
     }
 }
@@ -218,19 +180,20 @@ impl CallBoundaryConfig {
 pub(crate) struct CalleeBoundary<'a> {
     /// The callee's entry address, where this call names one.
     pub target: Option<u64>,
+    /// The address its stated convention is found by: the target, else the import slot.
+    pub sited: Option<u64>,
     /// Carriers its body proves it leaves exactly as it found them.
     pub preserved: Option<&'a BTreeSet<CanonicalStorageId>>,
     /// The convention the program states the call runs under, where it states one.
     pub convention: Option<&'a r2source::ConventionModel>,
-    /// The carrier its interface names as its result.
-    pub result: Option<&'a CallBoundaryDef>,
 }
 
 impl CalleeBoundary<'_> {
-    /// Whether the convention the program states for this call keeps `storage`.
-    pub(crate) fn keeps(&self, storage: CanonicalStorageId) -> bool {
-        self.convention
-            .is_some_and(|model| !model.clobbers(storage))
+    /// Whether `storage` holds after the call what it held before: the callee's body proves every
+    /// byte of it kept, or the convention stated for the call keeps it and it is no `result`.
+    pub(crate) fn leaves(&self, storage: CanonicalStorageId, result: bool) -> bool {
+        (self.preserved).is_some_and(|kept| crate::semantic::covers(kept, storage))
+            || !result && (self.convention).is_some_and(|model| !model.clobbers(storage))
     }
 }
 
@@ -255,7 +218,6 @@ impl RenameContext {
             families,
             lanes: LaneState::default(),
             instruction: 0,
-            boundary: BoundaryIdentities::default(),
         }
     }
 
@@ -487,21 +449,6 @@ impl RenameContext {
     pub(crate) fn knows_identity(&self, identity: &RenameIdentity) -> bool {
         self.states.contains_key(identity)
     }
-
-    /// Find initialized identities with this register spelling and exact width.
-    pub(crate) fn matching_identities_ci(&self, name: &str, size: u32) -> Vec<RenameIdentity> {
-        let needle = name.to_ascii_lowercase();
-        let mut matches: Vec<RenameIdentity> = self
-            .states
-            .keys()
-            .filter(|candidate| {
-                candidate.size == size && candidate.name.to_ascii_lowercase() == needle
-            })
-            .cloned()
-            .collect();
-        matches.sort_unstable();
-        matches
-    }
 }
 
 impl Default for RenameContext {
@@ -573,7 +520,7 @@ pub(crate) struct RenameInputs<'a> {
     pub domtree: &'a DomTree,
     pub phi_placement: &'a PhiPlacement,
     pub reg_names: Option<&'a RegisterNameMap>,
-    pub call_boundaries: Option<&'a CallBoundaryConfig>,
+    pub calls: Option<&'a CallWrites>,
 }
 
 pub(crate) fn rename_function<C: SsaWorkControl + ?Sized>(
@@ -585,14 +532,11 @@ pub(crate) fn rename_function<C: SsaWorkControl + ?Sized>(
     let RenameInputs {
         cfg,
         phi_placement,
-        call_boundaries,
+        calls,
         ..
     } = inputs;
     control.poll()?;
     let mut ctx = RenameContext::with_families(families);
-    if let Some(boundary) = call_boundaries {
-        ctx.boundary = BoundaryIdentities::of(boundary, inputs.reg_names, ctx.families.as_deref());
-    }
     let mut result = RenamedFunction::new();
 
     // Initialize all variables
@@ -614,8 +558,8 @@ pub(crate) fn rename_function<C: SsaWorkControl + ?Sized>(
 
     // The convention names the carrier a call leaves alone; renaming needs the
     // identity that carrier was lifted as.
-    let stack_pointer_identity = call_boundaries
-        .and_then(|boundary| boundary.stack_pointer_restored_by_callee)
+    let stack_pointer_identity = calls
+        .and_then(CallWrites::stack_pointer)
         .and_then(|storage| sole_identity_on_storage(definitions, storage));
 
     // Get block order (reverse postorder for dominator tree traversal)
@@ -660,6 +604,11 @@ pub(crate) fn rename_function<C: SsaWorkControl + ?Sized>(
     )?;
 
     control.poll()?;
+    #[cfg(debug_assertions)]
+    if let Some(read) = crate::rename_check::misnamed_read(cfg, definitions, phi_placement, &result)
+    {
+        panic!("a register read names a definition that does not reach it: {read}");
+    }
     Ok(result)
 }
 
@@ -694,7 +643,7 @@ fn rename_block<C: SsaWorkControl + ?Sized>(
         domtree,
         phi_placement,
         reg_names,
-        call_boundaries,
+        calls,
     } = inputs;
     // An exit frame keeps each block's definitions live until all dominated
     // children have been renamed, matching the recursive traversal's scope.
@@ -787,11 +736,10 @@ fn rename_block<C: SsaWorkControl + ?Sized>(
                 let renamed_op = rename_op(op, op_addr, ctx, &mut defined_vars, reg_names);
                 let block_ops = result.blocks.get_mut(&block_addr).unwrap();
                 block_ops.append(&mut ctx.lanes.prefix);
-                let boundary_reads = if op.is_call() && call_boundaries.is_some() {
-                    append_call_boundary_reads(block_ops, ctx)
-                } else {
-                    Vec::new()
-                };
+                let call = calls.and_then(|calls| Some((calls, calls.row(block_addr, op_idx)?)));
+                let boundary_reads = call.map_or_else(Vec::new, |(calls, _)| {
+                    append_call_boundary_reads(block_ops, ctx, calls)
+                });
                 record_renamed_op_storage(op, &renamed_op, result);
                 for (var, storage) in boundary_reads {
                     result.storage.record_storage(&var, storage);
@@ -805,18 +753,10 @@ fn rename_block<C: SsaWorkControl + ?Sized>(
                 }
 
                 let mut written_lanes = Vec::new();
-                if op.is_call()
-                    && let Some(boundary) = call_boundaries
-                {
-                    let boundary_defs = append_call_boundary_defs(
-                        &mut result.blocks,
-                        block_addr,
-                        ctx,
-                        &mut defined_vars,
-                        boundary,
-                        boundary.callee_boundary(op, op_addr),
-                        reg_names,
-                    );
+                if let Some((calls, row)) = call {
+                    let block_ops = result.blocks.get_mut(&block_addr).unwrap();
+                    let boundary_defs =
+                        append_call_boundary_defs(block_ops, ctx, &mut defined_vars, calls, row);
                     for (dst, storage) in boundary_defs.retained {
                         result.storage.record_storage(&dst, storage);
                     }
@@ -971,120 +911,37 @@ fn record_renamed_op_storage(source: &r2il::R2ILOp, renamed: &SSAOp, result: &mu
     }
 }
 
+/// Define what the call's row says it writes, and nothing else.
 fn append_call_boundary_defs(
-    blocks: &mut FxHashMap<u64, Vec<SSAOp>>,
-    block_addr: u64,
+    block_ops: &mut Vec<SSAOp>,
     ctx: &mut RenameContext,
     defined_vars: &mut Vec<RenameIdentity>,
-    call_boundaries: &CallBoundaryConfig,
-    callee: CalleeBoundary<'_>,
-    reg_names: Option<&RegisterNameMap>,
+    calls: &CallWrites,
+    row: CallRow,
 ) -> CallBoundaryDefs {
     let mut defs = CallBoundaryDefs::default();
-    let Some(block_ops) = blocks.get_mut(&block_addr) else {
-        return defs;
-    };
-
-    // A call clobbers each family's root once.
-    let clobbered = Arc::clone(&ctx.boundary.clobbered);
-    // A callee's own result carrier comes back changed whatever the convention says.
-    let results = callee.result.map_or_else(BTreeSet::new, |reg| {
-        callee_result_identities(ctx, reg, reg_names)
-    });
-    for identity in clobbered.union(&results) {
-        let storage = identity.storage;
-        // The callee's proof names whole registers; a lane of one it keeps is kept.
-        if callee
-            .preserved
-            .is_some_and(|preserved| crate::semantic::covers(preserved, storage))
-            || callee.keeps(storage) && !results.contains(identity)
-        {
-            continue;
-        }
+    for (identity, how) in calls.written(row) {
         ctx.init_call_identity(identity);
-        if !results.contains(identity)
-            && let Some(lanes) = define_written_lanes(block_ops, ctx, call_boundaries, storage)
-        {
-            defs.written_lanes.push((identity.clone(), lanes));
+        if let RootWrite::Lanes(lanes) = how {
+            let lanes = lanes.iter().map(|lane| {
+                let dst = ctx.fresh_lane_temp(lane.size);
+                block_ops.push(SSAOp::CallDefine { dst: dst.clone() });
+                (dst, lane.lsb)
+            });
+            defs.written_lanes.push((identity.clone(), lanes.collect()));
             continue;
         }
         let dst = ctx.write_var(identity);
         defined_vars.push(identity.clone());
-        if matches!(storage.space, crate::CanonicalStorageSpace::Register) {
-            defs.retained.push((dst.clone(), storage));
+        if matches!(
+            identity.storage.space,
+            crate::CanonicalStorageSpace::Register
+        ) {
+            defs.retained.push((dst.clone(), identity.storage));
         }
         block_ops.push(SSAOp::CallDefine { dst });
     }
     defs
-}
-
-/// The identities a callee's own result carrier renames to.
-fn callee_result_identities(
-    ctx: &RenameContext,
-    reg: &CallBoundaryDef,
-    reg_names: Option<&RegisterNameMap>,
-) -> BTreeSet<RenameIdentity> {
-    let mut identities: BTreeSet<RenameIdentity> = match ctx
-        .families
-        .as_deref()
-        .and_then(|families| families.root_slot_for_name(&reg.name))
-    {
-        Some(root) => BTreeSet::from([RenameIdentity::for_root_slot(root, reg_names)]),
-        None => ctx
-            .matching_identities_ci(&reg.name, reg.size)
-            .into_iter()
-            .collect(),
-    };
-    if identities.is_empty()
-        && let Some(reg_names) = reg_names
-    {
-        identities.extend(
-            reg_names
-                .iter()
-                .filter(|((_, size), candidate)| {
-                    *size == reg.size && candidate.eq_ignore_ascii_case(&reg.name)
-                })
-                .map(|((offset, size), candidate)| {
-                    RenameIdentity::new(
-                        candidate,
-                        CanonicalStorageId {
-                            space: crate::CanonicalStorageSpace::Register,
-                            offset: *offset,
-                            size: *size,
-                        },
-                    )
-                }),
-        );
-    }
-    if identities.is_empty() {
-        identities.insert(RenameIdentity::synthetic(&reg.name, reg.size));
-    }
-    identities
-}
-
-/// Define the bytes of `root` a call writes, each as a lane, where the convention keeps the rest.
-fn define_written_lanes(
-    block_ops: &mut Vec<SSAOp>,
-    ctx: &mut RenameContext,
-    call_boundaries: &CallBoundaryConfig,
-    root: CanonicalStorageId,
-) -> Option<Vec<(SSAVar, u64)>> {
-    let families = ctx.families.clone()?;
-    let slot = families
-        .root_slot_containing(root.offset, root.size)
-        .filter(|slot| slot.offset == root.offset && slot.width == root.size)?;
-    if !call_boundaries.keeps_part_of(root) {
-        return None;
-    }
-    let written = call_boundaries.written_within(root);
-    let mut lanes = Vec::with_capacity(written.len());
-    for (start, end) in written {
-        let size = u32::try_from(end - start).expect("a lane inside its root");
-        let lane = ctx.fresh_lane_temp(size);
-        block_ops.push(SSAOp::CallDefine { dst: lane.clone() });
-        lanes.push((lane, families.lane_lsb_byte(slot, start, size) * 8));
-    }
-    Some(lanes)
 }
 
 /// What a call boundary defined: whole roots, and the written lanes of roots it keeps part of.
@@ -1134,8 +991,9 @@ fn append_written_lane_inserts(
 fn append_call_boundary_reads(
     block_ops: &mut Vec<SSAOp>,
     ctx: &RenameContext,
+    calls: &CallWrites,
 ) -> Vec<(SSAVar, CanonicalStorageId)> {
-    let read = ctx.boundary.arguments.iter();
+    let read = calls.arguments().iter();
     let mut retained = Vec::new();
     for identity in read.filter(|identity| ctx.knows_identity(identity)) {
         let src = ctx.read_var(identity);

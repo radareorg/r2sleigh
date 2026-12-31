@@ -1716,3 +1716,27 @@ Invariant: the C continues after a call only where something decides the callee 
 - Open: a body that reaches its return only past an undecided call (not a tail) still answers `Comes`. Its own call carries the marker, but its callers do not. Deciding that needs the walk to say which returns it reached without an undecided call.
 
 Measured with the CI shell build against origin/r20-replan. The census is byte-identical: its static and fixture binaries call only stated imports. Over radare2's elf bins (the first 200 functions of each of 312 binaries), 2,167 calls in 88 binaries carry the marker, and no other line moved: 2,146 to imports no row states (`free` 87, `r_list_free` (external) 86, `fprintf` 60, `__stack_chk_fail` 54, `abort` 51, ...) and 21 to a callee whose body could not be read (`fcn_0` in `analysis/pid_stripped`).
+
+## D970 as built (2026-12-31): one statement of a call's writes
+
+Three passes of SSA construction ask what a call defines: the definition sites that place merges, the liveness that drops the merges nothing reads, and renaming, which writes the `CallDefine`s.
+Definition sites and renaming asked the callee first and defined nothing for a register its body keeps.
+Liveness did not: it killed every register the convention lets a call change, at every call.
+
+So a register that a callee keeps was dead above the call for liveness and unchanged by the call for renaming.
+Its merge was dropped, and the read after the call named the one definition that dominates it.
+In `s = 0; do { s += sum(a, 2); } while (...)` with `s` in R10, that definition is the 0 before the loop, so the text returned the last result in place of the sum, with nothing marked.
+A register before the call at a join of two arms read the function's entry value in the same way.
+
+`r2ssa::call_writes::CallWrites` now states each call's writes once, before merges are placed.
+One row per distinct callee statement lists the registers the call defines whole, and those it writes in part.
+Definition sites take both.
+Liveness kills only the whole ones, because a part is inserted into the value the register held.
+Renaming writes a `CallDefine` for each and for nothing else.
+A callee with no proof keeps nothing the convention lets it change, so the read after an indirect call or an import is a residual.
+
+Building costs O(calls x log callees + distinct callees x clobbered registers).
+Liveness visits the row of a call, which is no longer than the list it walked before.
+
+In a debug build `rename_check` walks the renamed blocks forward and panics where a register read names a version other than the one that reaches it.
+That holds for every function a debug build prepares, in tests and by hand.

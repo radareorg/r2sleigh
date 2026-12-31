@@ -4513,8 +4513,17 @@ impl SiteModels {
         instruction: Option<u64>,
         direct: Option<u64>,
     ) -> Option<&r2source::ConventionModel> {
-        let target = direct.or_else(|| self.slots.get(&instruction?).copied())?;
-        self.by_target.get(&target).map(|model| &**model)
+        self.model(self.callee(instruction, direct)?)
+    }
+
+    /// The address whose model governs that call: its direct target, else its import slot.
+    pub(crate) fn callee(&self, instruction: Option<u64>, direct: Option<u64>) -> Option<u64> {
+        direct.or_else(|| self.slots.get(&instruction?).copied())
+    }
+
+    /// The model stated for `callee`.
+    pub(crate) fn model(&self, callee: u64) -> Option<&r2source::ConventionModel> {
+        self.by_target.get(&callee).map(|model| &**model)
     }
 
     pub(crate) const fn by_target(&self) -> &SiteConventions {

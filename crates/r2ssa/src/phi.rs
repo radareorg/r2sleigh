@@ -6,6 +6,7 @@
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::call_writes::{CallRow, CallWrites, RootWrite};
 use crate::cfg::CFG;
 use crate::control::{SsaExecutionStopReason, SsaWorkControl};
 use crate::domtree::DomTree;
@@ -247,21 +248,6 @@ pub(crate) fn clobber_identity(
     RenameIdentity::for_varnode(&varnode, reg_names, families, NO_TEMPORARY)
 }
 
-/// The clobbers a call makes that this body can observe: those of a register it defines.
-fn observed_clobbers(
-    call_boundaries: &crate::rename::CallBoundaryConfig,
-    reg_names: Option<&RegisterNameMap>,
-    families: Option<&RegisterFamilyInfo>,
-    defs: &DefinitionSitesByIdentity,
-) -> BTreeSet<RenameIdentity> {
-    call_boundaries
-        .clobbered
-        .iter()
-        .map(|storage| clobber_identity(*storage, reg_names, families))
-        .filter(|identity| defs.contains_key(identity))
-        .collect()
-}
-
 /// The rename identities one call-boundary register names.
 ///
 /// Renaming resolves these itself and, doing so per call site, could see an
@@ -308,57 +294,20 @@ pub(crate) fn call_boundary_identities(
     identities
 }
 
-/// Record the definitions renaming will add at every call.
-///
-/// A call clobbers its convention's registers, and renaming writes a
-/// `CallDefine` for each. Phi placement ran before those existed, so a
-/// register two paths defined -- one by a call and one by an instruction --
-/// reached a join with no phi, and the return that read it had no value.
+/// Record the definitions renaming will add at every call, so a join of a call's definition and
+/// an instruction's has its merge. A register the body never mentions is read by no statement.
 pub(crate) fn add_call_boundary_def_sites(
     cfg: &CFG,
-    call_boundaries: &crate::rename::CallBoundaryConfig,
-    reg_names: Option<&RegisterNameMap>,
-    families: Option<&RegisterFamilyInfo>,
+    calls: &CallWrites,
     defs: &mut DefinitionSitesByIdentity,
 ) {
-    // Only a carrier the body itself mentions. A register that appears
-    // nowhere but in the clobber list is read by no statement, so no phi for
-    // it can be observed and placing one only invents a live-in value.
-    let resolved = observed_clobbers(call_boundaries, reg_names, families, defs);
-    // The same question for the carrier each callee's own interface names as
-    // its result, asked before a def site is added so the answer cannot depend
-    // on the order the calls are walked.
-    let results = call_boundaries
-        .result_by_target
-        .iter()
-        .map(|(target, reg)| {
-            let identities = call_boundary_identities(defs, reg, reg_names, families)
-                .into_iter()
-                .filter(|identity| defs.contains_key(identity))
-                .collect::<BTreeSet<_>>();
-            (*target, identities)
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
     for addr in cfg.block_addrs() {
-        let Some(block) = cfg.get_block(addr) else {
-            continue;
-        };
-        for (at, op) in block.ops.iter().enumerate() {
-            if !op.is_call() {
-                continue;
-            }
-            let callee = call_boundaries.callee_boundary(op, block.op_instruction_addr(at));
-            let result = callee.target.and_then(|target| results.get(&target));
-            for identity in resolved.iter().chain(result.into_iter().flatten()) {
-                let returned = result.is_some_and(|result| result.contains(identity));
-                if callee
-                    .preserved
-                    .is_some_and(|preserved| preserved.contains(&identity.storage))
-                    || callee.keeps(identity.storage) && !returned
-                {
-                    continue;
+        let ops = cfg.get_block(addr).map_or(0, |block| block.ops.len());
+        for row in (0..ops).filter_map(|at| calls.row(addr, at)) {
+            for (identity, _) in calls.written(row) {
+                if let Some(sites) = defs.get_mut(identity) {
+                    sites.insert(addr);
                 }
-                defs.entry(identity.clone()).or_default().insert(block.addr);
             }
         }
     }
@@ -372,7 +321,8 @@ pub(crate) fn add_call_boundary_def_sites(
 /// makes; without them the carrier a return hands back looks dead everywhere.
 pub(crate) fn live_in_by_block(
     cfg: &CFG,
-    call_boundaries: &crate::rename::CallBoundaryConfig,
+    calls: &CallWrites,
+    return_regs: &[CanonicalStorageId],
     naming: IdentityNaming<'_>,
     defs: &DefinitionSitesByIdentity,
 ) -> LiveIn {
@@ -380,19 +330,13 @@ pub(crate) fn live_in_by_block(
         reg_names,
         families,
     } = naming;
-    let resolve = |regs: &[CanonicalStorageId]| {
-        regs.iter()
-            .map(|storage| clobber_identity(*storage, reg_names, families))
-            .filter(|identity| defs.contains_key(identity))
-            .collect::<BTreeSet<_>>()
-    };
-    // A root a call keeps part of is written in place, like a lane, so the call does not kill it.
-    let clobbered = observed_clobbers(call_boundaries, reg_names, families, defs)
-        .into_iter()
-        .filter(|identity| !call_boundaries.keeps_part_of(identity.storage))
+    let arguments = (calls.arguments().iter())
+        .filter(|identity| defs.contains_key(*identity))
+        .collect::<Vec<_>>();
+    let returned = (return_regs.iter())
+        .map(|storage| clobber_identity(*storage, reg_names, families))
+        .filter(|identity| defs.contains_key(identity))
         .collect::<BTreeSet<_>>();
-    let arguments = resolve(&call_boundaries.argument_regs);
-    let returned = resolve(&call_boundaries.return_regs);
 
     // Number every identity the walk can name, then answer in words.
     //
@@ -424,21 +368,31 @@ pub(crate) fn live_in_by_block(
         present.push(true);
         let rows = (block.ops.iter().enumerate())
             .map(|(index, op)| {
-                numbering.effect(op, block.op_instruction_addr(index).unwrap_or(block.addr))
+                let instruction = block.op_instruction_addr(index).unwrap_or(block.addr);
+                numbering.effect(op, instruction, calls.row(*addr, index))
             })
             .collect();
         effects.push(rows);
     }
     // A call or a return reads or writes the whole of each register the
     // convention names.
-    let wholes = |set: &BTreeSet<RenameIdentity>| {
-        set.iter()
-            .filter_map(|identity| numbering.whole(identity))
-            .collect::<Vec<_>>()
-    };
-    let clobbered_bytes = wholes(&clobbered);
-    let argument_bytes = wholes(&arguments);
-    let returned_bytes = wholes(&returned);
+    let argument_bytes = (arguments.into_iter())
+        .filter_map(|identity| numbering.whole(identity))
+        .collect::<Vec<_>>();
+    let returned_bytes = (returned.iter())
+        .filter_map(|identity| numbering.whole(identity))
+        .collect::<Vec<_>>();
+    // Only a root the call defines whole dies there: a lane is inserted into the value before.
+    let killed_bytes = (calls.rows())
+        .map(|row| {
+            let whole = calls
+                .written(row)
+                .filter(|(_, how)| *how == RootWrite::Whole);
+            whole
+                .filter_map(|(identity, _)| numbering.whole(identity))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
     let IdentityNumbers {
         numbers,
         bases,
@@ -476,8 +430,8 @@ pub(crate) fn live_in_by_block(
         }
         for effect in effects[index].iter().rev() {
             match effect.boundary {
-                LivenessBoundary::Call => {
-                    for bytes in &clobbered_bytes {
+                LivenessBoundary::Call(row) => {
+                    for bytes in &killed_bytes[row.index()] {
                         set_bits(&mut scratch, bytes, false);
                     }
                     for bytes in &argument_bytes {
@@ -624,7 +578,12 @@ impl IdentityNumbers<'_> {
 
     /// What one operation reads and defines, as renaming writes it.
     /// A temporary is never live where a block begins (`is_temporary`), so it has no bits.
-    fn effect(&mut self, op: &r2il::R2ILOp, instruction: u64) -> LivenessOpEffect {
+    fn effect(
+        &mut self,
+        op: &r2il::R2ILOp,
+        instruction: u64,
+        call: Option<CallRow>,
+    ) -> LivenessOpEffect {
         let tracked = |varnode: &&r2il::Varnode| {
             !matches!(varnode.space, r2il::SpaceId::Const | r2il::SpaceId::Unique)
         };
@@ -638,10 +597,10 @@ impl IdentityNumbers<'_> {
             .map(|varnode| self.bytes(varnode, instruction))
             .collect();
         LivenessOpEffect {
-            boundary: match op {
-                _ if op.is_call() => LivenessBoundary::Call,
-                r2il::R2ILOp::Return { .. } => LivenessBoundary::Return,
-                _ => LivenessBoundary::None,
+            boundary: match (call, op) {
+                (Some(row), _) => LivenessBoundary::Call(row),
+                (None, r2il::R2ILOp::Return { .. }) => LivenessBoundary::Return,
+                (None, _) => LivenessBoundary::None,
             },
             kill,
             reads,
@@ -677,7 +636,7 @@ fn any_bit(words: &[u64], bits: &std::ops::Range<u32>) -> bool {
 /// The convention's own reads and writes at a call or a return.
 enum LivenessBoundary {
     None,
-    Call,
+    Call(CallRow),
     Return,
 }
 

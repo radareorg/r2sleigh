@@ -32,6 +32,7 @@ pub mod block;
 pub mod body_boundary;
 pub(crate) mod bytes;
 pub mod call_reads;
+mod call_writes;
 pub mod cfg;
 pub(crate) mod constant;
 pub(crate) mod control;
@@ -80,6 +81,8 @@ pub(crate) mod read_only;
 pub mod recover_interface;
 mod reload;
 pub(crate) mod rename;
+#[cfg(debug_assertions)]
+mod rename_check;
 pub(crate) mod save_area;
 pub(crate) mod saved_register;
 pub(crate) mod security_cookie;
