@@ -2297,7 +2297,7 @@ binaries = ["0pack", "libstdc++.so.6", "ls-silent", "true"]
 corpus = "elf"
 function = '^(0x00004070|0x00004960|0x000b49e0|0x0010f6d0|0x00491b20) '
 lacking = "r2"
-r2s = '^(arg const void\* this @ rdi|arg r2sleigh_unproven_u64 arg0 @ rdi|arg r2sleigh_unproven_u64 arg1 @ rsi|arg r2sleigh_unproven_u64 arg2 @ rdx|arg r2sleigh_unproven_u64 arg3 @ rcx|arg state_type\* arg1 @ rsi|arg void\* arg0 @ rdi)$'
+r2s = '^(arg r2sleigh_unproven_u8\* this @ rdi|arg r2sleigh_unproven_u64 arg0 @ rdi|arg r2sleigh_unproven_u64 arg1 @ rsi|arg r2sleigh_unproven_u64 arg2 @ rdx|arg r2sleigh_unproven_u64 arg3 @ rcx|arg state_type\* arg1 @ rsi|arg void\* arg0 @ rdi)$'
 verdict = "deliberate"
 reason = "class F, definitional: r2s states the formals the interface declares or hands on (a demangled C++ `this`, DWARF's state_type* parameter, a register a tail call forwards), where no instruction of the body reads them; radare2 lists registers an instruction reads. 0pack 0x491b20 spdlog color_stop_formatter deleting destructor forwards rdi to `jmp operator delete`; libstdc++ 0xb49e0 do_out's `state_type* arg1` first written (`mov esi, r9d`)"
 
