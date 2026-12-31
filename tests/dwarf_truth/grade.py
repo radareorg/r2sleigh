@@ -6,7 +6,8 @@
 
 Every fact (``facts.py``) lands in one of the four classes the source-gold gate uses: ``correct``, ``marked`` (wrong,
 and r2s states its doubt about that fact), ``silently_wrong`` (wrong and asserted), ``missing`` (the source has it,
-r2s states nothing). A function the truth cannot grade is named under its reason and graded as nothing. Exit 0 on a
+r2s states nothing), or in ``never_accessed`` (missing, and the function's own code provably never touches the member:
+``access.py``). A function the truth cannot grade is named under its reason and graded as nothing. Exit 0 on a
 held ratchet, 1 on a regression, 2 on anything that leaves the gate unable to grade.
 """
 
@@ -40,7 +41,7 @@ from facts import CLASSES, VERDICTS, Tally, digest  # noqa: E402
 
 # 2: the baseline keeps each silent fact's id and the truth-owned fact counts, and the harness it was graded by.
 SCHEMA = 2
-HARNESS = [*(HERE / name for name in ("facts.py", "truth.py", "source.py", "build.py", "corpus.json")),
+HARNESS = [*(HERE / name for name in ("facts.py", "truth.py", "access.py", "source.py", "build.py", "corpus.json")),
            *(corpus.REPO / "scripts" / name for name in ("source_verdict.py", "c_types.py")),
            *(corpus.REPO / "tests" / "equiv" / name for name in ("dwarf.py", "r2s_batch.py", "target.py"))]
 # Each r2s process answers at most this many functions, so one large build runs on several cores.
@@ -97,7 +98,8 @@ def grade_build(b: corpus.Build, r2s: str, pool: concurrent.futures.Executor) ->
             unanswered[fn.name] = answer.cause[:200]
         if why is not None:
             unreadable[f"{entry:#x}"] = why
-        for fact in graded.facts(fn, said, truth.dwarf, truth.globals, starts, b.opt == "O0", truth.sections):
+        for fact in graded.facts(fn, said, truth.dwarf, truth.globals, starts, b.opt == "O0", truth.sections,
+                                 stripped=True):
             tally.add(fact)
     if unreadable:
         raise source_verdict.Unreadable(b.stripped, "pddj", unreadable)
@@ -130,7 +132,7 @@ def total(cells: dict[str, dict]) -> dict[str, dict[str, int]]:
 
 
 def recorded(cell: dict) -> dict:
-    """What the baseline keeps of one cell: the four counts, the truth-owned fact counts, each silent fact's id."""
+    """What the baseline keeps of one cell: the five counts, the truth-owned fact counts, each silent fact's id."""
     return {"facts": cell["facts"], "graded": cell["graded"], "silent": sorted(map(digest, cell["silent_facts"]))}
 
 
@@ -456,13 +458,15 @@ def rollups(cells: dict[str, dict]) -> dict[str, dict[str, dict[str, int]]]:
 
 def summary(report: dict) -> None:
     def row(label: str, counts: dict[str, int]) -> None:
-        print(f"{label:24} {counts['correct']:8} {counts['marked']:8} {counts['silently_wrong']:8} {counts['missing']:8}")
+        print(f"{label:24}" + "".join(f" {counts.get(verdict, 0):{len(title)}}" for verdict, title in columns))
 
-    print(f"{'class':24} {'correct':>8} {'marked':>8} {'silent':>8} {'missing':>8}")
+    columns = list(zip(VERDICTS, (" correct", "  marked", "  silent", " missing", "never accessed")))
+    heads = "".join(f" {title}" for _, title in columns)
+    print(f"{'class':24}{heads}")
     for cls, counts in report["total"].items():
         row(cls, counts)
     for axis, rows in report["by"].items():
-        print(f"\n{axis:24} {'correct':>8} {'marked':>8} {'silent':>8} {'missing':>8}")
+        print(f"\n{axis:24}{heads}")
         for label, counts in rows.items():
             row(label, counts)
 

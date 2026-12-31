@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "tests" / "equiv"))
 sys.path.insert(0, str(REPO / "scripts"))
+import access  # noqa: E402
 import c_types  # noqa: E402
 from dwarf import Die, Dwarf, function_symbols, loaded_code  # noqa: E402
 from target import Target  # noqa: E402
@@ -74,6 +75,18 @@ class Function:
     shape: source.Shape | None = None
     # The switches of ``shape`` the binary dispatches through a table; None where that cannot be read.
     tables: tuple[source.Switch, ...] | None = None
+    # What its code does behind its pointers (``access.py``); None where that is not known or no fact asks.
+    access: access.Access | None = None
+    # The entry-relative slot a parameter is kept in, by its index.
+    homes: dict[int, int] = field(default_factory=dict)
+
+    def never_accesses(self, holder: tuple[str, int], start: int, size: int, whole: int) -> bool:
+        """Whether the code provably loads and stores no byte of a member of the ``whole`` bytes behind a pointer:
+        ``("parameter", index)`` or ``("local", slot)``. A parameter kept in a slot is read back from there, so both are asked."""
+        kept = self.homes.get(holder[1]) if holder[0] == "parameter" else None
+        return self.access is not None and all(
+            self.access.never(root, start, start + size, whole)
+            for root in (holder, *([("local", kept)] if kept is not None else [])))
 
 
 @dataclass
@@ -241,8 +254,9 @@ def table_switches(shape: source.Shape, jumps: list[tuple[str, int] | None]) -> 
     return tuple(at[line] for line in sorted(set(jumps)))
 
 
-def referenced(binary: Path, target: Target, objects: list[Global]) -> tuple[dict[int, set[int]], list[int]]:
-    """``instruction address -> data addresses`` it names, from the debug build's own code, and its indirect jumps.
+def referenced(binary: Path, target: Target) -> tuple[dict[int, set[int]], list[int], list[tuple[int, str]]]:
+    """``instruction address -> data addresses`` it names, from the debug build's own code, its indirect jumps, and
+    each instruction's text.
 
     x86-64: objdump resolves each RIP-relative operand. AArch64: the linker kept each relocation (``--emit-relocs``),
     whose symbol plus addend is the address an ``adrp``/``add``/``ldr`` pair forms. One pass over the disassembly.
@@ -258,6 +272,7 @@ def referenced(binary: Path, target: Target, objects: list[Global]) -> tuple[dic
                           capture_output=True, text=True, check=True)
     out: dict[int, set[int]] = {}
     jumps: list[int] = []
+    lines: list[tuple[int, str]] = []
     last = 0
     for line in proc.stdout.splitlines():
         reloc = _RELOC.match(line)
@@ -272,6 +287,7 @@ def referenced(binary: Path, target: Target, objects: list[Global]) -> tuple[dic
         if not insn:
             continue
         last = int(insn.group(1), 16)
+        lines.append((last, line[insn.end():].strip()))
         if _INDIRECT.search(line):
             jumps.append(last)
         if target.name == "x86-64":
@@ -283,7 +299,7 @@ def referenced(binary: Path, target: Target, objects: list[Global]) -> tuple[dic
                     address = int(found.group(1), 16)
                     if any(address in extent for extent in data):
                         out.setdefault(last, set()).add(address)
-    return out, jumps
+    return out, jumps, lines
 
 
 def function_symbols_flat(binary: Path, target: Target) -> list[tuple[int, int, str]]:
@@ -314,7 +330,7 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
         ungradable.setdefault(gone.why, []).append(gone.name)
     objects = data_objects(dwarf, object_symbols(debug, target))
     starts = [g.address for g in objects]
-    refs, jumps = referenced(debug, target, objects)
+    refs, jumps, lines = referenced(debug, target)
     jumps.sort()
     jump_lines = indirect_lines(debug, target, jumps)
     loaded = sections(debug, target)
@@ -324,6 +340,10 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
     for sub in placed:
         entries[sub.low_pc] = entries.get(sub.low_pc, 0) + 1
     functions: dict[int, Function] = {}
+    parts: dict[int, tuple[range, ...]] = {}
+    lines.sort()
+    code = access.Code(target.name == "x86-64", lines, entries=frozenset(
+        address for address, _, name in function_symbols_flat(debug, target) if not name.endswith(".cold")))
     for sub in placed:
         names, _ = symbols.get(sub.low_pc, ([], 0))
         reason = None
@@ -365,6 +385,12 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
                         hit[g.address] = g
                     function.addressed.update(name for name, extent in loaded.items() if address in extent)
         function.globals = [hit[a] for a in sorted(hit)]
+        parts[sub.low_pc] = sub.code
+        function.homes = homes(dwarf, die, bool(_CFA.search(frame)), CFA_BIAS[target.name])
+        places = access_places(function.params, function.ret, code.x86)
+        if places is not None and not function.variadic and function.ret is not None and (
+                function.ret.kind != c_types.NAMED):  # an aggregate result may be written through a register of its own
+            code.arity[sub.low_pc] = len(places)
         unit_shapes = shapes.get(sub.unit, {})
         shape = unit_shapes.get(sub.name)
         function.shape = shape if shape is not None and shape.line == sub.decl_line else None
@@ -373,7 +399,44 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
                 jump_lines[at] for part in sub.code
                 for at in jumps[bisect.bisect_left(jumps, part.start):bisect.bisect_left(jumps, part.stop)]])
         functions[sub.low_pc] = function
+    for entry, function in functions.items():
+        follow(dwarf, function, tuple(parts[entry]), code)
     return Truth(dwarf, functions, {k: sorted(v) for k, v in sorted(ungradable.items())}, objects, loaded)
+
+
+def access_places(params: list[c_types.CType | None], ret: c_types.CType | None, x86: bool) -> dict[int, int] | None:
+    """Parameter index -> which integer argument it is, by the calling convention; None where a type leaves it open: an
+    aggregate, a value of two registers, floats past the eighth. x86-64 passes the address of an aggregate result first."""
+    if any(p is None or p.kind != c_types.PTR and p.width not in (1, 2, 4, 8) for p in params) or x86 and (
+            ret is None or ret.kind == c_types.NAMED) or sum(p.kind == c_types.FLOAT for p in params) > 8:
+        return None
+    whole = [index for index, param in enumerate(params) if param.kind != c_types.FLOAT]
+    return {index: place for place, index in enumerate(whole)}
+
+
+def homes(dwarf: Dwarf, die: Die, cfa: bool, bias: int) -> dict[int, int]:
+    """Parameter index -> the entry-relative frame slot it is kept in, where DWARF states one place for all its life."""
+    formals = [child for child in die.children if child.tag == "DW_TAG_formal_parameter"]
+    found = ((index, _FBREG.search(child.attrs.get("DW_AT_location", ""))) for index, child in enumerate(formals))
+    return {index: int(at.group(1)) - bias for index, at in found if at} if cfa else {}
+
+
+def follow(dwarf: Dwarf, function: Function, parts: tuple[range, ...], code: access.Code) -> None:
+    """State what the function's code does behind each pointer to a struct it holds, where a fact asks."""
+    params = {index: offset for index, offset in enumerate(function.param_offsets)
+              if source_verdict.pointed_struct(dwarf, offset) is not None}
+    globals_ = [] if code.x86 else function.globals
+    locals_ = [local for local in function.locals if local.slot is not None and local.ctype is not None
+               and local.ctype.kind == c_types.PTR]
+    if not globals_ and not params and not any(source_verdict.pointed_struct(dwarf, local.type_offset) is not None for local in locals_):
+        return
+    objects = tuple((local.slot, local.slot + size) for local in function.locals if local.slot is not None
+                    and (size := source_verdict.stated_size(dwarf, local.type_offset)))
+    places = access_places(function.params, function.ret, code.x86)
+    function.access = access.analyse(code, parts, access.Frame(
+        places=places, pointers=frozenset((*function.homes.values(), *(local.slot for local in locals_))),
+        objects=(*objects, *((slot, slot + 8) for slot in function.homes.values())),
+        returns=function.ret is None or function.ret.kind != c_types.VOID))
 
 
 def struct_members(dwarf: Dwarf, pointer_offset: int | None) -> list[tuple[int, int, c_types.CType | None, str, int | None]] | None:

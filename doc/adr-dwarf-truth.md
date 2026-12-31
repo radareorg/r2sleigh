@@ -133,7 +133,8 @@ for aarch64 and none at -O0, so those cells cannot move.
 ### Grading
 
 Each fact is **correct**, **marked** (wrong, and r2s states its own doubt about that fact), **silently_wrong**
-(wrong and asserted) or **missing** (the source has it, r2s states nothing, refused, or found no function there).
+(wrong and asserted), **missing** (the source has it, r2s states nothing, refused, or found no function there) or
+**never_accessed** (a missing struct member the function's code never touches: "A member the function never accesses").
 Ten fact classes:
 
 | Class | Graded where | Correct when |
@@ -341,6 +342,41 @@ states the numbers). No fact becomes marked or silently wrong, and no line of ei
 
 Cost: O(members stated) to read, O(r2s's arms * the source's arms * members of an arm) per union, O(r2s's bit-fields * the
 source's) per record.
+
+### A member the function never accesses
+
+A stripped binary states nothing about a member that the function neither loads nor stores through its pointer, so
+`struct.member` counts it `never_accessed` and not missing (ruling 2026-12-31, ROADMAP D922). Three conditions, all
+needed: the build is stripped, r2s's record states no byte of the member and has no unread line, and the machine code
+proves that no byte of it is accessed. A member r2s does state is graded as before, right, marked or wrong. A debug
+build names every member, so there the verdict does not exist.
+
+The proof is `tests/dwarf_truth/access.py`, a forward dataflow over the disassembly that `truth.read` already takes. It
+reads no r2s output. A value is a set of (root, offset); the roots are the pointer parameters in their argument
+registers, the named pointer locals in their frame slots, and the entry stack pointer. A member stays missing wherever
+the code leaves an open question:
+
+| The pointer | Why nothing is known |
+|---|---|
+| is passed on, returned, or stored outside a known frame slot | code the analysis does not read may access any member |
+| lies in a slot whose address leaves the function | the slot may be read or written elsewhere |
+| is moved or indexed by an amount the code does not state | the access may reach any member |
+| is accessed outside its struct's bytes, or steps along an array | the access is to a neighbour, whose member it may be |
+| goes through an operand, an instruction, a jump table or a calling convention the analysis does not model | as above |
+
+A call to a function whose DWARF prototype is known takes the argument registers the prototype fills; any other call takes
+them all. A parameter kept in a frame slot is asked at both places.
+The question is asked of one pointer: a second pointer of the same type (`p->next->a`) says nothing about `p->a`.
+
+For each cell the old missing count is the new missing count plus `never_accessed`; `graded`, `correct`, `marked`,
+`silently_wrong` and the list of silent facts do not change. No gate reads the new count: `compare` reads `correct` and
+the silent facts, `truth_moved` reads `graded`. So a report or baseline from before D922, which lacks the key, compares as
+before.
+
+Measured 2026-12-31 on the saved answers of r2s 7298b9b2f, 192 stripped cells, 1,424,073 facts: 196,748 of 1,112,366
+missing members become `never_accessed`, and nothing else moves. 24 of them read by hand beside the disassembly are right.
+Of the 171,219 parameter members it proves, r2s's C states a member at none. The proof adds 63 s of CPU over the
+192 cells, at most 20 s in one CI shard of 15 minutes.
 
 ### The form of a member
 
@@ -690,7 +726,8 @@ CI runs the fast tier on every pull request (`DWARF-Truth Fast Gate`, expected 4
 cold cache included) and the full corpus, sharded into its six
 architecture-and-level cells, nightly, on `workflow_dispatch`, on a `full-ci` label and on master (expected 15 to
 40 minutes per shard, the aarch64 -O0 shard longest). A function's deadline is 600 s, far above any function's time,
-so a deadline is a hang the gate reports, not a slow runner. Complexity: truth reading is O(DIEs) per build; grading is O(facts) after one `pddj` per
+so a deadline is a hang the gate reports, not a slow runner. Complexity: truth reading is O(DIEs) per build, plus the
+access proof's dataflow, O(instructions * roots) set steps with at most 6 offsets a root; grading is O(facts) after one `pddj` per
 function, batched 64 functions to a process.
 
 ## First baseline

@@ -249,7 +249,7 @@ class SwitchTest(unittest.TestCase):
                     mock.patch.multiple(truths, object_symbols=lambda *_: [], sections=lambda *_: {},
                                         function_symbols_flat=lambda *_: []), \
                     mock.patch("truth.subprocess.run", return_value=subprocess.CompletedProcess([], 0, text, "")):
-                self.assertEqual(truths.referenced(Path("debug"), target, [])[1], jumps)
+                self.assertEqual(truths.referenced(Path("debug"), target)[1], jumps)
 
     def test_a_jumps_line_is_what_dwarf_gives_and_none_where_it_gives_none(self) -> None:
         def lines(text: str, *jumps: int):
@@ -666,6 +666,16 @@ class ArrayMemberTest(unittest.TestCase):
                             (("char* f_0", "char* f_8"), "missing"), (("char* f_0[2]",), "correct")):
             with self.subTest(fields=fields):
                 self.assertEqual(self.facts(*fields, pointer=self.names)["f p->s"].verdict, how)
+
+    def test_an_array_stated_in_part_is_never_one_the_code_never_accesses(self) -> None:
+        # D922 asks of a member r2s says nothing of; a part of `a` or `t` is something.
+        def never(*fields: str) -> dict[str, str]:
+            answer = defines("struct fcn_10_arg0 {\n" + "".join(f"    {f};\n" for f in fields) + "};\n")
+            return {f.label[-1]: f.verdict for f in graded.member_facts(
+                self.dwarf, "f", "p", self.pointer, c_types.parse_type("struct fcn_10_arg0*"), answer, lambda *_: True)}
+        untouched = dict.fromkeys("abct", "never_accessed")
+        self.assertEqual(never("uint8_t _pad_0[44]"), untouched)
+        self.assertEqual(never("int32_t f_0"), {**untouched, "a": "missing"})
 
     def test_a_part_of_an_array_of_structs_stays_wrong_where_it_disagrees(self) -> None:
         self.assertEqual(self.members("uint8_t _pad_0[38]", "int32_t f_26")["f p->t"], "silently_wrong")
@@ -1704,7 +1714,7 @@ class SplitFunctionTest(unittest.TestCase):
         with (mock.patch("dwarf.subprocess.run", return_value=answer),
               mock.patch.multiple(truths, function_symbols=lambda *_: symbols, loaded_code=lambda *_: None,
                                   object_symbols=lambda *_: [], data_objects=lambda *_: objects,
-                                  referenced=lambda *_: (refs, list(jumps or {})), sections=lambda *_: loaded,
+                                  referenced=lambda *_: (refs, list(jumps or {}), []), function_symbols_flat=lambda *_: [], sections=lambda *_: loaded,
                                   indirect_lines=lambda *_: jumps or {})):
             return truths.read(Path("debug"), X86_64, mock.Mock(get=lambda *_: shapes or {}))
 

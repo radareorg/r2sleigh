@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
+import functools
 import itertools
 import hashlib
 import re
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,7 +36,9 @@ CLASSES = (
     "locals.count", "locals.slot_type", "struct.member", "globals.referenced",
     "control.loops", "control.switches", "control.cases",
 )
-VERDICTS = ("correct", "marked", "silently_wrong", "missing")
+# `never_accessed`: a member r2s does not state and the function's code provably never loads or stores through the
+# pointer it is charged to. Stripped builds alone, where nothing else can state it.
+VERDICTS = ("correct", "marked", "silently_wrong", "missing", "never_accessed")
 _SLOT_NAME = re.compile(r"stack_([mp])(\d+)(?:_\d+)?")
 _SLOT_LOCATION = re.compile(r"stack:([+-])0x([0-9a-f]+)")
 _ADDR_LOCATION = re.compile(r"addr:0x([0-9a-f]+)")
@@ -403,7 +407,10 @@ def invented_members(dwarf, of: str, struct: int | None, record: str | None, sai
                        f": the source pads these bytes, said {size} bytes of {c_types.spell(ty)}", claimed=True)
 
 
-def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CType | None, said: Said | None):
+def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CType | None, said: Said | None,
+                 never: Callable[[int, int, int], bool] | None = None):
+    """Each member of the struct a pointer points at. ``never(offset, size, whole)`` is whether the function's code
+    provably never accesses a member of a struct of ``whole`` bytes; None where that is not asked (a debug build)."""
     members = truths.struct_members(dwarf, pointer_offset)
     if members is None:
         return
@@ -412,7 +419,14 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
         # `layouts` keys a record as C spells it, by its tag or its typedef's name; another pointee's name is no key.
         record = actual.target.name
     struct = source_verdict.pointed_struct(dwarf, pointer_offset)
-    yield from laid_facts(dwarf, f"{fn} {where}", struct, members, record, said)
+    stated = [m for m in said.structs.get(record, []) if m != source_verdict.UNKNOWN] if said is not None else []
+    judged = laid_facts(dwarf, f"{fn} {where}", struct, members, record, said)
+    whole = dwarf.index[struct].number("DW_AT_byte_size") if never is not None else None
+    for (offset, size, *_), fact in zip(members, judged, strict=True):
+        if whole and (fact.verdict, fact.bucket) == ("missing", "") and never(offset, size, whole) and not any(
+                at < offset + size and offset < at + extent for at, extent, _ in stated):
+            fact = dataclasses.replace(fact, verdict="never_accessed")
+        yield fact
     # A recovered tag's member in padding is judged once, by its pointer's type (`recovered_verdict`).
     if said is not None and record is not None and source_verdict.recovered_tag(actual) is None:
         yield from invented_members(dwarf, f"{fn} {where}", struct, record, said)
@@ -649,9 +663,13 @@ def placed_facts(dwarf, of: str, members: list, record: str | None, said: Said |
 
 
 def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Global], starts: list[int],
-          source_shaped: bool, sections: dict[str, range]):
+          source_shaped: bool, sections: dict[str, range], stripped: bool = False):
     """Every fact of one function; with ``said`` None (r2s found no function there, or refused) each is missing.
-    ``source_shaped``: the build keeps the source's control and locals (-O0), so their counts are graded."""
+    ``source_shaped``: the build keeps the source's control and locals (-O0), so their counts are graded.
+    ``stripped``: r2s read a build with no DWARF, so a member the code never accesses is counted apart from missing."""
+    def never(*holder):
+        return functools.partial(fn.never_accesses, holder) if stripped else None
+
     doubts = said.doubts if said else Doubts()
     name = fn.name
     if fn.ret is not None and (fn.ret.kind == c_types.VOID or c_types.integer_class(fn.ret)):
@@ -665,7 +683,7 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
         if positional:
             yield judge_type("signature.param_type", f"{name} parameter {index}", expected, actual, False,
                              pointee_of(dwarf, offset, said))
-            yield from member_facts(dwarf, name, f"parameter {index}", offset, actual, said)
+            yield from member_facts(dwarf, name, f"parameter {index}", offset, actual, said, never("parameter", index))
     source_shaped = source_shaped and not fn.inlined
     if source_shaped:
         yield judge_count("locals.count", f"{name} locals", len(fn.locals), len(said.locals) if said else None,
@@ -697,7 +715,8 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
                 actual = c_types.parse_type(spelled[0]) if spelled else None
             except c_types.ParseError:
                 pass
-            yield from member_facts(dwarf, name, f"local {local.name}", local.type_offset, actual, said)
+            yield from member_facts(dwarf, name, f"local {local.name}", local.type_offset, actual, said,
+                                    never("local", local.slot))
     expected = {g.address for g in fn.globals}
     named, doubted = {}, {}
     if said:
