@@ -8,6 +8,7 @@ Each case is one stripped program and `.debug/<case>.debug` beside it. The debug
 program's build ID, so it is proved and read: a file refused before reading would test nothing.
 """
 
+import os
 import pathlib
 import random
 import shutil
@@ -70,6 +71,12 @@ def units(size):
     return header + b"\1" + b"\2" * (size - len(header) - 1)
 
 
+def text(size):
+    """`size` zero bytes for `.debug_str`, stored so that they compress no more than 28 to 1."""
+    pad = os.urandom(size // 28)
+    return chdr(ZLIB, size + len(pad), zlib.compress(pad + b"\0" * size, 1))
+
+
 def cases(debug):
     abbrev = b"\1\x11\1\0\0" + b"\2\x24\0\0\0" + b"\0"  # A compile unit, then base types.
     small = chdr(ZLIB, len(abbrev), zlib.compress(abbrev))
@@ -84,6 +91,19 @@ def cases(debug):
     yield "zstd_window", replaced(debug, {".debug_info": zstd_run(4096, 4096, 0xFF)})
     yield "zstd_cut", replaced(debug, {".debug_info": zstd_run(4096, 4096)[:28]})
     yield "entries", replaced(debug, {".debug_info": dense, ".debug_abbrev": small})
+    # The ratio allows it, the ceiling does not: 33 MB that states 960 MB.
+    yield "text_960m", replaced(debug, {".debug_str": text(925 * MIB)})
+    yield "text_at_the_ceiling", replaced(debug, {".debug_str": text(245 * MIB)})
+    # A window descriptor of 128 MiB with as much behind it.
+    yield "zstd_wide_window", replaced(debug, {".debug_str": zstd_run(4 * MIB - 65536, 4 * MIB - 65536, 0x88)})
+    # As many entries as 1 MiB may state; bytes after the last abbreviation are never read.
+    entries = units(7 * MIB)
+    held = zlib.compress(entries, 9)
+    table = abbrev + os.urandom(MIB - len(held))
+    yield "entries_at_the_ratio", replaced(debug, {
+        ".debug_info": chdr(ZLIB, len(entries), held),
+        ".debug_abbrev": chdr(ZLIB, len(table), zlib.compress(table, 0)),
+    })
     past = bytearray(debug)
     for at, name, _, _ in headers(debug):
         if name in (".symtab", ".debug_line"):

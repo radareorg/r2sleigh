@@ -171,3 +171,158 @@ fn an_unread_section_is_named_in_i() {
         "{out}"
     );
 }
+
+/// The fixture's bytes with the 20 bytes of its build ID set by `byte`.
+fn with_id(name: &str, byte: impl Fn(usize) -> u8) -> Vec<u8> {
+    let mut bytes = std::fs::read(fixture(name)).expect("read");
+    let note = b"\x14\0\0\0\x03\0\0\0GNU\0";
+    let at = bytes.windows(note.len()).position(|window| window == note);
+    let at = at.expect("the note") + note.len();
+    for (offset, held) in bytes[at..at + 20].iter_mut().enumerate() {
+        *held = byte(offset);
+    }
+    bytes
+}
+
+/// What `i` says of the search, and how many functions carry a name of the debug file.
+fn outcome(program: &Path, settings: &[String]) -> (String, usize) {
+    let (ok, out, err) = run(
+        program,
+        settings,
+        "i~debug file,dbg_file; afl~sym.free_pool",
+    );
+    assert!(ok && err.is_empty(), "{err}");
+    let named = out.lines().filter(|line| line.contains("sym.free_pool"));
+    (out.clone(), named.count())
+}
+
+/// `--build-id=0x00..`: every program so linked has the same ID, so it proves nothing.
+#[test]
+fn a_build_id_of_one_repeated_byte_proves_nothing() {
+    let directory = placed("constant_id", &[]);
+    std::fs::create_dir_all(&directory).expect("made");
+    let program = directory.join("q");
+    std::fs::write(&program, with_id(PROGRAM, |_| 0)).expect("written");
+    std::fs::write(directory.join("q.debug"), with_id(LINKED, |_| 0)).expect("written");
+    let (said, named) = outcome(&program, &roots(&directory));
+    assert!(said.contains("q.debug: only its name matches"), "{said}");
+    assert_eq!(named, 0, "{said}");
+}
+
+/// A second stripped copy has the build ID and nothing to say; the search goes past it.
+#[test]
+fn a_stripped_copy_is_refused_and_the_right_file_is_found() {
+    let copy = ".debug/struct_pointers_x64";
+    let directory = placed(
+        "shadow",
+        &[
+            (PROGRAM, PROGRAM),
+            (copy, PROGRAM),
+            ("r/struct_pointers_x64.debug", LINKED),
+        ],
+    );
+    let program = directory.join(PROGRAM);
+    let (said, named) = outcome(&program, &roots(&directory.join("r")));
+    assert!(
+        said.contains("holds neither .debug_info nor .symtab"),
+        "{said}"
+    );
+    assert!(
+        said.contains("r/struct_pointers_x64.debug (build-id)"),
+        "{said}"
+    );
+    assert_eq!(named, 1);
+    let (said, named) = outcome(&program, &roots(&directory));
+    assert!(!said.contains("dbg_file"), "{said}");
+    assert_eq!(named, 0);
+}
+
+#[test]
+fn a_damaged_debug_file_is_refused_and_the_right_file_is_found() {
+    let directory = placed("damaged", &[("q", PROGRAM), ("r/q.debug", LINKED)]);
+    let mut bytes = std::fs::read(fixture("struct_pointers_x64_zstd")).expect("read");
+    let at = bytes
+        .windows(4)
+        .position(|window| window == [0x28, 0xb5, 0x2f, 0xfd]);
+    bytes[at.expect("a zstd frame")] ^= 1;
+    std::fs::write(directory.join("q.debug"), bytes).expect("written");
+    let (said, named) = outcome(&directory.join("q"), &roots(&directory.join("r")));
+    assert!(
+        said.contains("q.debug: it does not read: .debug_info: "),
+        "{said}"
+    );
+    assert!(said.contains("r/q.debug (build-id)"), "{said}");
+    assert_eq!(named, 1);
+}
+
+/// `strip -K main` leaves one symbol; the debug file's join it, each once. `main` keeps the row
+/// number it has in the program's own table, so `is` is compared without its first column.
+#[test]
+fn a_program_that_kept_one_symbol_gets_the_others() {
+    let files = [("q", "struct_pointers_x64_main"), ("q.debug", LINKED)];
+    let program = placed("kept_main", &files).join("q");
+    let twin = fixture("../struct_pointers_O0g");
+    let symbols = |of: &Path| {
+        let (_, out, _) = run(of, &[], "is");
+        let row = |line: &str| line.split_whitespace().skip(1).map(str::to_owned).collect();
+        let mut rows: Vec<Vec<String>> = out.lines().map(row).collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(symbols(&program), symbols(&twin));
+    let script = "aflj; pddj @ sym.depth";
+    assert_eq!(run(&program, &[], script), run(&twin, &[], script));
+}
+
+/// Neither a size nor a kind of file is worth reading 3 GB or waiting for a writer.
+#[test]
+fn a_file_too_large_or_not_regular_is_refused_unread() {
+    let directory = placed("unreadable", &[(PROGRAM, PROGRAM)]);
+    let large = std::fs::File::create(directory.join(LINKED)).expect("made");
+    large.set_len(3 << 30).expect("sparse");
+    std::fs::create_dir_all(directory.join(".debug").join(LINKED)).expect("made");
+    let fifo = directory.join(".debug").join(PROGRAM);
+    let made = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success());
+    let refused = said(&directory, &roots(&directory.join("r")));
+    assert_eq!(refused.len(), 3, "{refused:?}");
+    assert!(
+        refused[0].ends_with("it is 3221225472 bytes, over the 1073741824-byte limit"),
+        "{refused:?}"
+    );
+    assert!(
+        refused[1..]
+            .iter()
+            .all(|line| line.ends_with("it is no regular file")),
+        "{refused:?}"
+    );
+}
+
+/// The link's name is printed, so one that holds an escape sequence names nothing.
+#[test]
+fn a_link_with_a_control_character_is_refused() {
+    let directory = placed("escape", &[(LINKED, LINKED)]);
+    let mut bytes = std::fs::read(fixture(PROGRAM)).expect("read");
+    let at = bytes
+        .windows(LINKED.len())
+        .position(|window| window == LINKED.as_bytes());
+    bytes[at.expect("the link")] = 0x1b;
+    let program = directory.join("q");
+    std::fs::write(&program, bytes).expect("written");
+    let (_, out, _) = run(&program, &roots(&directory), "idl; i~debug file");
+    assert!(out.contains("holds a control character"), "{out}");
+    assert!(!out.contains('\u{1b}'), "{out:?}");
+}
+
+/// A stripped object file with a link says that its debug file is not read.
+#[test]
+fn a_relocatable_file_says_its_debug_file_is_not_read() {
+    let (ok, out, _) = run(&fixture("relocatable.o"), &[], "i~debug file");
+    assert!(
+        ok && out.ends_with("the debug file of a relocatable file is not read"),
+        "{out}"
+    );
+}

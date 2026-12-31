@@ -613,8 +613,11 @@ fn next_identity() -> u64 {
 /// A binary mapped but not read, so its debug file can be offered first (doc/adr-debug-files.md).
 pub struct Opening {
     data: held::Held,
-    debug: Option<held::Held>,
+    debug: Option<DebugFile>,
 }
+
+/// A proved debug file, and its sections that were decompressed to judge it.
+type DebugFile = (held::Held, Vec<debug::sections::Decoded>);
 
 impl Opening {
     /// The binary at `path`, its bytes mapped from the file rather than copied into the heap.
@@ -649,15 +652,19 @@ impl Opening {
     ) -> Result<CompanionProof, CompanionRefusal> {
         let unread = |error: String| CompanionRefusal::Unread(error);
         let program = object::File::parse(&*self.data).map_err(|e| unread(e.to_string()))?;
+        companion::readable(file)?;
         let held = held::Held::map(file).map_err(|error| unread(error.to_string()))?;
-        let proof = companion::prove(&program, name, &held)?;
-        self.debug = Some(held);
+        let debug = object::File::parse(&*held).map_err(|e| unread(e.to_string()))?;
+        let proof = companion::prove(&program, name, &debug, || companion::crc_of(file))?;
+        let decoded = companion::sections_of(&program, &debug)?;
+        drop(debug);
+        self.debug = Some((held, decoded));
         Ok(proof)
     }
 
     /// The program read, with what the debug file taken states as its own.
     pub fn image(self) -> Result<Image, ImageError> {
-        Image::held(self.data, self.debug.as_deref())
+        Image::held(self.data, self.debug)
     }
 }
 
@@ -741,7 +748,7 @@ impl Image {
     }
 
     /// `debug` is the program's proved debug file ([`Opening::offer`]).
-    fn held(data: held::Held, debug: Option<&[u8]>) -> Result<Self, ImageError> {
+    fn held(data: held::Held, debug: Option<DebugFile>) -> Result<Self, ImageError> {
         let (data, file_base) = match select_fat_slice(&data)? {
             Some(range) => (data.narrowed(range.clone()), range.start as u64),
             None => (data, 0),
@@ -1024,11 +1031,11 @@ impl Image {
                 version: dynamic.then(|| versions.of_symbol(symbol.index)).flatten(),
             })
         };
-        // The debug file's `.symtab` is the program's own, which `strip` moved there; its section
-        // indices are that file's, so each is said again in the program's.
-        let debug = debug.and_then(|bytes| object::File::parse(bytes).ok());
-        let debug_symbols = (debug.as_ref()).filter(|_| file.symbols().next().is_none());
-        let sections_there = (debug_symbols)
+        // The debug file's `.symtab` is the program's own before `strip`: its rows join those left,
+        // and each section index, which is that file's, is said again in the program's.
+        let (debug_file, decoded) = debug.unzip();
+        let debug = (debug_file.as_deref()).and_then(|bytes| object::File::parse(bytes).ok());
+        let sections_there = (debug.as_ref())
             .map(|debug| companion::section_indices(&file, debug))
             .unwrap_or_default();
         // An ELF whose section headers list no `.dynsym` states it through the dynamic table (D542).
@@ -1040,7 +1047,7 @@ impl Image {
             .filter(|(symbol, _)| !macho_indirect(&file, symbol.index()))
             .filter_map(|(symbol, dynamic)| read_symbol(TableSymbol::of(&symbol, os_abi)?, dynamic))
             .chain(
-                (debug_symbols.iter().flat_map(|debug| debug.symbols())).filter_map(|symbol| {
+                (debug.iter().flat_map(|debug| debug.symbols())).filter_map(|symbol| {
                     let mut read = read_symbol(TableSymbol::of(&symbol, os_abi)?, false)?;
                     read.section =
                         (read.section).and_then(|index| sections_there.get(&index).copied());
@@ -1169,7 +1176,11 @@ impl Image {
 
         // Read while the parsed view is alive; the bytes it borrows move into
         // the image below.
-        let sections_of_debug = debug::sections::DebugSections::read(&file, debug.as_ref());
+        let sections_of_debug = debug::sections::DebugSections::read(
+            &file,
+            debug.as_ref(),
+            decoded.unwrap_or_default(),
+        );
         let declarations = debug::read(&sections_of_debug);
         let relocated = unwind::Relocated {
             placed: &placed,

@@ -140,27 +140,27 @@ impl<'d, 'a> Units<'d, 'a> {
     /// An entry's children, in order, with their tags.
     fn children(&self, die: Die) -> Vec<(Die, gimli::DwTag)> {
         let mut found = Vec::new();
-        let Some(unit) = self.units.get(die.unit) else {
-            return found;
-        };
-        let Ok(mut tree) = unit.entries_tree(Some(gimli::UnitOffset(die.offset))) else {
-            return found;
+        self.each_child(die, |child, tag| found.push((child, tag)));
+        found
+    }
+
+    /// `take` over an entry's children, in order: a unit may hold millions, so none is kept here.
+    fn each_child(&self, die: Die, mut take: impl FnMut(Die, gimli::DwTag)) {
+        let unit = self.units.get(die.unit);
+        let Some(Ok(mut tree)) =
+            unit.map(|unit| unit.entries_tree(Some(gimli::UnitOffset(die.offset))))
+        else {
+            return;
         };
         let Ok(root) = tree.root() else {
-            return found;
+            return;
         };
         let mut children = root.children();
         while let Ok(Some(child)) = children.next() {
-            let entry = child.entry();
-            found.push((
-                Die {
-                    unit: die.unit,
-                    offset: entry.offset().0,
-                },
-                entry.tag(),
-            ));
+            let offset = child.entry().offset().0;
+            let unit = die.unit;
+            take(Die { unit, offset }, child.entry().tag());
         }
-        found
     }
 
     fn string(&self, owner: Die, value: Value<'a>) -> Option<String> {
@@ -263,17 +263,16 @@ impl<'u, 'd, 'a> Reader<'u, 'd, 'a> {
         let root = self.units.units[unit].header.root_offset().0;
         let mut pending = vec![Die { unit, offset: root }];
         while let Some(scope) = pending.pop() {
-            for (die, tag) in self.units.children(scope) {
-                match tag {
-                    gimli::DW_TAG_subprogram | gimli::DW_TAG_variable => declared.push((die, tag)),
-                    gimli::DW_TAG_typedef => self.name_target(die),
-                    // A namespace or a class holds declarations of its own.
-                    gimli::DW_TAG_namespace
-                    | gimli::DW_TAG_structure_type
-                    | gimli::DW_TAG_class_type => pending.push(die),
-                    _ => {}
-                }
-            }
+            let units = self.units;
+            units.each_child(scope, |die, tag| match tag {
+                gimli::DW_TAG_subprogram | gimli::DW_TAG_variable => declared.push((die, tag)),
+                gimli::DW_TAG_typedef => self.name_target(die),
+                // A namespace or a class holds declarations of its own.
+                gimli::DW_TAG_namespace
+                | gimli::DW_TAG_structure_type
+                | gimli::DW_TAG_class_type => pending.push(die),
+                _ => {}
+            });
         }
     }
 }
@@ -1165,7 +1164,7 @@ mod units {
         .concat();
         let bytes = elf(&info, &abbreviations());
         let file = object::File::parse(&*bytes).expect("the assembled ELF parses");
-        let declarations = read(&DebugSections::read(&file, None));
+        let declarations = read(&DebugSections::read(&file, None, Vec::new()));
         let taken = |entry| {
             let prototype = declarations.function_at(entry).expect("declared");
             prototype.parameters[0].ty

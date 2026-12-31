@@ -77,24 +77,23 @@ pub(crate) fn attach(opening: &mut Opening, program: &Path, search: &Search) -> 
         found.refused.clear();
         return found;
     }
+    if wanted.relocatable {
+        let program = program.display().to_string();
+        found.refused.push((program, CompanionRefusal::Relocatable));
+        return found;
+    }
     if let Some(name) = program.file_name().and_then(|name| name.to_str()) {
         names.extend([format!("{name}.debug"), name.to_owned()]);
     }
     let itself = program.canonicalize().ok();
     let mut seen: Vec<PathBuf> = itself.iter().cloned().collect();
     for path in candidates(program, itself.as_deref(), wanted.build_id, &names, search) {
-        let Ok(real) = path.canonicalize() else {
-            continue;
-        };
-        if seen.contains(&real) || !real.is_file() {
-            continue;
-        }
-        seen.push(real);
-        let shown = path.display().to_string();
-        let file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) => {
-                (found.refused).push((shown, CompanionRefusal::Unread(error.to_string())));
+        let file = match openable(&path, &mut seen) {
+            None => continue,
+            Some(Ok(file)) => file,
+            Some(Err(why)) => {
+                let shown = path.display().to_string();
+                found.refused.push((shown, CompanionRefusal::Unread(why)));
                 continue;
             }
         };
@@ -104,10 +103,34 @@ pub(crate) fn attach(opening: &mut Opening, program: &Path, search: &Search) -> 
                 found.used = Some((path, proof));
                 break;
             }
-            Err(why) => found.refused.push((shown, why)),
+            Err(why) => found.refused.push((path.display().to_string(), why)),
         }
     }
     found
+}
+
+/// The file at `path` opened, or why it is not; `None` where nothing is there or it was `seen`. The
+/// type is judged first: opening a FIFO waits for its writer.
+fn openable(path: &Path, seen: &mut Vec<PathBuf>) -> Option<Result<std::fs::File, String>> {
+    let real = match path.canonicalize() {
+        Ok(real) => real,
+        Err(error) => {
+            let absent = [
+                std::io::ErrorKind::NotFound,
+                std::io::ErrorKind::NotADirectory,
+            ];
+            return (!absent.contains(&error.kind())).then(|| Err(error.to_string()));
+        }
+    };
+    if seen.contains(&real) {
+        return None;
+    }
+    let regular = real.is_file();
+    seen.push(real);
+    if !regular {
+        return Some(Err("it is no regular file".to_owned()));
+    }
+    Some(std::fs::File::open(path).map_err(|error| error.to_string()))
 }
 
 /// Every path to try, in GDB's order: the build ID under each root, each name beside the program

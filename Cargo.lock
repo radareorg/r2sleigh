@@ -1383,6 +1383,7 @@ dependencies = [
  "proptest",
  "r2abi",
  "rustc-hash 2.1.3",
+ "ruzstd",
  "thiserror",
  "xz4rust",
 ]

@@ -6,6 +6,8 @@ use std::fmt;
 
 use object::{Object as _, ObjectSection as _};
 
+use crate::debug::sections::{DebugSections, Decoded};
+
 /// What the program states about the debug file that completes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Wanted {
@@ -13,6 +15,8 @@ pub struct Wanted {
     pub build_id: Option<String>,
     /// `.gnu_debuglink`: the file's name, or why the section states none.
     pub link: Option<Result<DebugLink, String>>,
+    /// Whether the program is a relocatable file, for which no file is taken.
+    pub relocatable: bool,
 }
 
 /// `.gnu_debuglink`: one path component, and the CRC-32 of the whole file it names.
@@ -67,6 +71,10 @@ pub enum CompanionRefusal {
     },
     /// Nothing contradicts and nothing proves: only the name matches.
     NameOnly,
+    /// It holds neither DWARF nor a symbol, as a second stripped copy of the program.
+    Empty,
+    /// The program is a relocatable file, whose DWARF needs relocations applied.
+    Relocatable,
 }
 
 impl fmt::Display for CompanionRefusal {
@@ -75,6 +83,10 @@ impl fmt::Display for CompanionRefusal {
             Self::Unread(why) => return write!(f, "it does not read: {why}"),
             Self::Machine => return f.write_str("it is for another machine"),
             Self::NameOnly => return f.write_str("only its name matches"),
+            Self::Empty => return f.write_str("it holds neither .debug_info nor .symtab"),
+            Self::Relocatable => {
+                return f.write_str("the debug file of a relocatable file is not read");
+            }
             Self::BuildId { program, file } => {
                 return write!(f, "its build ID is {file}, the program's {program}");
             }
@@ -104,23 +116,30 @@ impl fmt::Display for CompanionRefusal {
     }
 }
 
-/// What `program` states about its debug file; `None` where it needs none (it holds DWARF) or
-/// can have none here: another format, or an object file, whose DWARF needs relocations applied.
+/// What `program` states about its debug file; `None` where it needs none (it holds DWARF), is of
+/// another format, or is a relocatable file that states nothing.
 pub(crate) fn wanted(program: &object::File<'_>) -> Option<Wanted> {
-    if program.format() != object::BinaryFormat::Elf
-        || program.kind() == object::ObjectKind::Relocatable
-        || program.section_by_name(".debug_info").is_some()
-    {
+    if program.format() != object::BinaryFormat::Elf || holds(program, ".debug_info") {
         return None;
     }
     let link = match program.gnu_debuglink() {
         Ok(link) => link.map(|(name, crc)| debug_link(name, crc)),
         Err(error) => Some(Err(error.to_string())),
     };
-    Some(Wanted {
-        build_id: build_id(program),
+    let relocatable = program.kind() == object::ObjectKind::Relocatable;
+    let build_id = build_id(program);
+    let stated = !relocatable || build_id.is_some() || link.is_some();
+    stated.then_some(Wanted {
+        build_id,
         link,
+        relocatable,
     })
+}
+
+/// Whether the section named `name` has bytes in the file.
+fn holds(file: &object::File<'_>, name: &str) -> bool {
+    let range = (file.section_by_name(name)).and_then(|section| section.file_range());
+    range.is_some_and(|(_, size)| size > 0)
 }
 
 /// The link as one path component: a program's bytes never name a directory to read from.
@@ -129,62 +148,119 @@ fn debug_link(name: &[u8], crc: u32) -> Result<DebugLink, String> {
     if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
         return Err(format!("{name:?} is no file name"));
     }
+    // It is printed as it stands, and a terminal acts on control characters.
+    if name.chars().any(char::is_control) {
+        return Err(format!("{name:?} holds a control character"));
+    }
     let name = name.to_owned();
     Ok(DebugLink { name, crc })
 }
 
-/// The build ID, where the file states one of at least one byte.
+/// The build ID, where the file states one that can tell builds apart: at least 8 bytes, the
+/// shortest a linker computes (lld's `fast`), and not one byte repeated.
 fn build_id(file: &object::File<'_>) -> Option<String> {
     use fmt::Write as _;
     let id = file.build_id().ok()??;
+    if id.len() < 8 || id.iter().all(|byte| *byte == id[0]) {
+        return None;
+    }
     let mut spelled = String::new();
     for byte in id {
         let _ = write!(spelled, "{byte:02x}");
     }
-    (!spelled.is_empty()).then_some(spelled)
+    Some(spelled)
 }
 
-/// Whether the file `bytes`, found under `name`, is `program`'s debug file, and what proves it.
-/// Every statement that can be compared must agree. O(file) where the link names it, since the CRC
-/// covers the whole file; O(sections log sections + shared section bytes) otherwise.
+/// What proves that `file`, found under `name`, is `program`'s debug file. Every statement both
+/// make must agree; one that differs refuses it (doc/adr-debug-files.md, "Proof" and "Costs").
 pub(crate) fn prove(
     program: &object::File<'_>,
     name: &str,
-    bytes: &[u8],
+    file: &object::File<'_>,
+    crc: impl FnOnce() -> std::io::Result<u32>,
 ) -> Result<CompanionProof, CompanionRefusal> {
-    let file = object::File::parse(bytes).map_err(|e| CompanionRefusal::Unread(e.to_string()))?;
     let machine = |of: &object::File<'_>| {
         let shape = (of.format(), of.architecture());
         (shape, of.is_64(), of.endianness())
     };
-    if machine(&file) != machine(program) {
+    if machine(file) != machine(program) {
         return Err(CompanionRefusal::Machine);
     }
-    let mut proof = None;
-    if let (Some(program), Some(file)) = (build_id(program), build_id(&file)) {
-        if program != file {
+    let by_id = match (build_id(program), build_id(file)) {
+        (Some(program), Some(file)) if program != file => {
             return Err(CompanionRefusal::BuildId { program, file });
         }
-        proof = Some(CompanionProof::BuildId);
-    }
+        (Some(_), Some(_)) => Some(CompanionProof::BuildId),
+        _ => None,
+    };
+    let same = same_sections(program, file, by_id)?.then_some(CompanionProof::SameBytes);
     // The CRC is of the file the link names; a twin found under another name is not spoken of.
-    if let Some(Ok(link)) = wanted(program).and_then(|wanted| wanted.link)
-        && link.name == name
-    {
-        let (stated, found) = (link.crc, crc32fast::hash(bytes));
-        if stated != found {
-            return Err(CompanionRefusal::DebugLink {
-                stated,
-                found,
-                despite: proof,
-            });
+    let linked = wanted(program).and_then(|wanted| wanted.link?.ok());
+    let by_link = match linked.filter(|link| link.name == name) {
+        None => None,
+        Some(DebugLink { crc: stated, .. }) => {
+            let found = crc().map_err(|error| CompanionRefusal::Unread(error.to_string()))?;
+            if stated != found {
+                let despite = by_id.or(same);
+                return Err(CompanionRefusal::DebugLink {
+                    stated,
+                    found,
+                    despite,
+                });
+            }
+            Some(CompanionProof::DebugLink)
         }
-        proof = proof.or(Some(CompanionProof::DebugLink));
+    };
+    (by_id.or(by_link).or(same)).ok_or(CompanionRefusal::NameOnly)
+}
+
+/// The largest debug file read. Its CRC takes about 2 s; a sparse file states any size for free.
+const LARGEST: u64 = 1 << 30;
+
+/// Whether `file` is one to read at all, by its type and size alone.
+pub(crate) fn readable(file: &std::fs::File) -> Result<(), CompanionRefusal> {
+    let unread = |why: String| Err(CompanionRefusal::Unread(why));
+    match file.metadata() {
+        Err(error) => unread(error.to_string()),
+        Ok(stated) if !stated.is_file() => unread("it is no regular file".to_owned()),
+        Ok(stated) if stated.len() > LARGEST => unread(format!(
+            "it is {} bytes, over the {LARGEST}-byte limit",
+            stated.len()
+        )),
+        Ok(_) => Ok(()),
     }
-    let same = same_sections(program, &file, proof)?;
-    proof
-        .or(same.then_some(CompanionProof::SameBytes))
-        .ok_or(CompanionRefusal::NameOnly)
+}
+
+/// The CRC-32 of the whole file, read in chunks so that it holds no memory.
+pub(crate) fn crc_of(mut file: &std::fs::File) -> std::io::Result<u32> {
+    use std::io::{Read as _, Seek as _};
+    file.rewind()?;
+    let mut crc = crc32fast::Hasher::new();
+    let mut chunk = vec![0; 64 << 10];
+    loop {
+        match file.read(&mut chunk)? {
+            0 => return Ok(crc.finalize()),
+            read => crc.update(&chunk[..read]),
+        }
+    }
+}
+
+/// The sections of a proved debug file, or why it completes nothing: a section that does not
+/// read, or neither DWARF nor a symbol. DWZ-completed DWARF states nothing, and symbols still count.
+pub(crate) fn sections_of(
+    program: &object::File<'_>,
+    file: &object::File<'_>,
+) -> Result<Vec<Decoded>, CompanionRefusal> {
+    let sections = DebugSections::read(program, Some(file), Vec::new());
+    if let Some((section, why)) = sections.damaged()
+        && file.section_by_name(section).is_some()
+    {
+        return Err(CompanionRefusal::Unread(format!("{section}: {why}")));
+    }
+    if !sections.states_dwarf() && file.symbols().next().is_none() {
+        return Err(CompanionRefusal::Empty);
+    }
+    Ok(sections.into_decoded())
 }
 
 /// An allocated section as both files must state it, and its bytes where the file holds them.
@@ -275,7 +351,9 @@ mod tests {
 
     fn proved(program: &[u8], name: &str, file: &[u8]) -> Result<CompanionProof, CompanionRefusal> {
         let program = object::File::parse(program).expect("the program parses");
-        prove(&program, name, file)
+        let unread = |error: object::Error| CompanionRefusal::Unread(error.to_string());
+        let parsed = object::File::parse(file).map_err(unread)?;
+        prove(&program, name, &parsed, || Ok(crc32fast::hash(file)))
     }
 
     /// `bytes` with one bit of the byte `offset` into `of` flipped.
@@ -306,7 +384,7 @@ mod tests {
         assert_eq!(of(TWIN), None, "it holds DWARF");
         assert_eq!(of(&no_id(STRIPPED)).expect("wants").build_id, None);
         let thumb = include_bytes!("../../../tests/fixtures/arm_thumb_movw_be.o");
-        assert_eq!(of(thumb), None, "an object file");
+        assert_eq!(of(thumb), None, "a relocatable file that states nothing");
     }
 
     #[test]
@@ -315,6 +393,8 @@ mod tests {
             assert!(debug_link(name.as_bytes(), 0).is_err(), "{name}");
         }
         assert!(debug_link(b"\xff", 0).is_err());
+        let escape = debug_link(b"\x1b[31mX", 0).expect_err("an escape");
+        assert_eq!(escape, "\"\\u{1b}[31mX\" holds a control character");
         assert_eq!(debug_link(b"..x", 7).map(|link| link.crc), Ok(7));
     }
 
@@ -346,6 +426,37 @@ mod tests {
         let nameless = no_id(DEBUG);
         let refused = proved(&no_id(STRIPPED), "struct_pointers_x64", &nameless);
         assert_eq!(refused, Err(CompanionRefusal::NameOnly));
+    }
+
+    /// An ID a linker did not compute is no statement: it neither proves nor contradicts.
+    #[test]
+    fn a_short_or_repeated_build_id_is_none() {
+        let with = |bytes: &[u8], id: &dyn Fn(usize) -> u8, size: u8| {
+            let old = self::id(bytes);
+            let at = bytes.windows(20).position(|window| window == old);
+            let at = at.expect("the ID");
+            let mut bytes = bytes.to_vec();
+            for (offset, byte) in bytes[at..at + 20].iter_mut().enumerate() {
+                *byte = id(offset);
+            }
+            // `n_descsz` is the second word of the note, 12 bytes before the ID.
+            bytes[at - 12] = size;
+            bytes
+        };
+        let count = |offset: usize| offset as u8;
+        for (id, size, proof) in [
+            (&(|_| 0_u8) as &dyn Fn(usize) -> u8, 20, None),
+            (&(|_| 0xab_u8), 20, None),
+            (&count, 7, None),
+            (&count, 8, Some(CompanionProof::BuildId)),
+        ] {
+            let (program, file) = (with(STRIPPED, id, size), with(DEBUG, id, size));
+            let answer = proved(&program, "t", &file);
+            assert_eq!(answer, proof.ok_or(CompanionRefusal::NameOnly), "{size}");
+        }
+        // The note is loaded, so its bytes still tell two builds apart.
+        let refused = proved(&with(STRIPPED, &|_| 0_u8, 20), "t", DEBUG);
+        assert!(matches!(refused, Err(CompanionRefusal::Bytes { .. })));
     }
 
     #[test]
@@ -434,7 +545,8 @@ mod tests {
             }
             damaged.truncate(cut);
             let _ = proved(STRIPPED, LINK, &damaged);
-            let _ = crate::Image::held(crate::held::Held::Owned(STRIPPED.to_vec()), Some(&damaged));
+            let debug = crate::held::Held::Owned(damaged);
+            let _ = crate::Image::held(crate::held::Held::Owned(STRIPPED.to_vec()), Some((debug, Vec::new())));
         }
     }
 }

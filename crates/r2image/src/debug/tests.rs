@@ -24,7 +24,7 @@ const ORDER: &[u8] = include_bytes!("../../../../tests/fixtures/typedef_order_cl
 
 fn declarations(bytes: &[u8]) -> Declarations {
     let file = object::File::parse(bytes).expect("the fixture parses");
-    read(&DebugSections::read(&file, None))
+    read(&DebugSections::read(&file, None, Vec::new()))
 }
 
 /// Where the symbol table puts a function, which is where its body begins.
@@ -484,7 +484,7 @@ fn an_unreadable_section_is_named_and_nothing_is_declared() {
     use object::{Object as _, ObjectSection as _};
     let refused = |bytes: &[u8]| {
         let file = object::File::parse(bytes).expect("the fixture parses");
-        let sections = DebugSections::read(&file, None);
+        let sections = DebugSections::read(&file, None, Vec::new());
         assert_eq!(read(&sections), Declarations::default());
         sections.into_refused()
     };
@@ -525,7 +525,7 @@ fn a_file_a_dwz_file_completes_declares_nothing() {
     let link = b".gnu_debugaltlink\0";
     bytes[at..at + link.len()].copy_from_slice(link);
     let file = object::File::parse(&*bytes).expect("still parses");
-    let sections = DebugSections::read(&file, None);
+    let sections = DebugSections::read(&file, None, Vec::new());
     assert_eq!(read(&sections), Declarations::default());
     let refused = sections.into_refused();
     assert_eq!(refused.len(), 1);

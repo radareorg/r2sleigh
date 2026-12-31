@@ -9,8 +9,9 @@ description = "Program image: binary format parsing and virtual address mapping"
 rustc-hash.workspace = true
 # `.gnu_debuglink` states a CRC-32 of the whole file; `flate2` already builds this crate.
 crc32fast = "1.5"
-# `object` ignores how a zlib stream ends, so a cut or corrupt one would read as whole.
+# Compressed debug sections. `object` allocates their stated size and ignores how zlib ends (D941).
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+ruzstd = "0.9"
 gimli = { version = "0.34.0", default-features = false, features = ["read", "std"] }
 memmap2 = "0.9.5"
 object.workspace = true
