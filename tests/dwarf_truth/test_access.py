@@ -217,6 +217,18 @@ class LocalTest(BothTest):
                 "sub sp, sp, #0x10; ldr x1, [sp, #8]; add x1, x1, #0x8; str x1, [sp, #8]; ldr w0, [x1]; ret")
         self.check((("the local itself", *text, None),), root=("local", -8), frame=self.frame(-8))
 
+    def test_a_local_that_takes_a_register_the_callee_saves_is_unknown(self) -> None:
+        # `register struct S *cpu asm("r12")`: the caller's pointer is read through both the register and the local.
+        self.check((("a global register variable", "mov %r12,-0x8(%rsp); mov 0x8(%r12),%eax; ret",
+                     "sub sp, sp, #0x10; str x27, [sp, #8]; ldr w0, [x27, #8]; add sp, sp, #0x10; ret", None),),
+                   root=("local", -8), frame=self.frame(-8))
+        spilled = ("push %r12; mov %rsi,-0x10(%rsp); mov %rdi,%r12; mov -0x10(%rsp),%rax; mov 0x8(%rax),%eax; pop %r12; ret",
+                   "sub sp, sp, #0x20; str x27, [sp, #24]; str x1, [sp, #8]; mov x27, x0; ldr x1, [sp, #8]; ldr w0, [x1, #8]; "
+                   "ldr x27, [sp, #24]; add sp, sp, #0x20; ret")
+        for x86, text, slot in ((True, spilled[0], -24), (False, spilled[1], -24)):
+            with self.subTest("the register spilled and restored", x86=x86):
+                self.assertEqual(behind(x86, text, ("local", slot), self.frame(slot)), span((8, 4)))
+
     def test_a_local_whose_address_leaves_is_unknown(self) -> None:
         self.check((("its address passed on", "lea -0x8(%rsp),%rdi; call 2000 <g>; xor %eax,%eax; ret",
                      "sub sp, sp, #0x10; add x0, sp, #0x8; bl 2000 <g>; mov w0, #0x0; ret", None),),

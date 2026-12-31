@@ -258,7 +258,7 @@ class Machine:
                     if (held := self.slots.get(at)) is not None and at + held[0] > offset:
                         self.slots[at] = held[0], widened(mixed(held[1]), self.found)
             if not small:
-                fixed = any(root[0] in ("frame", "fixed", "other", FORMED, PAGE) for root, _ in value)
+                fixed = any(root[0] in ("frame", "fixed", "other", "saved", FORMED, PAGE) for root, _ in value)
                 for at in range(offset - 7, offset + width):
                     if at in self.frame.pointers and (at != offset or width != 8 or not value or fixed):
                         self.escape(value | {(("local", at), 0)})

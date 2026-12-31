@@ -399,8 +399,8 @@ mnemonic with each combination of operand kinds and widths, on AArch64 every val
 must assemble a form and unicorn 2.1.4 must run it; a form that one of the two refuses has no row. One instruction runs with
 random registers and memory, and again with one register or one stack slot changed. A register or byte that changes with a
 value must carry that value in the model, a value the model states must be the one the machine has, and every byte accessed
-must be stated. 11,496 forms ran, 2,353 of x86-64 and 9,143 of AArch64. 11,199 were compared and none is wrong now; the other
-297 move the stack pointer by an amount the model does not take, so they always end the proof. The check found, for one, that
+must be stated. 11,499 forms ran, 2,356 of x86-64 and 9,143 of AArch64. 11,201 were compared and none is wrong now; the other
+298 move the stack pointer by an amount the model does not take, so they always end the proof. The check found, for one, that
 an 8-bit `mul` had been stated to write `rdx`.
 
 So AVX, SHA and `syscall` have no row on x86-64, and `svc`, SVE, authenticated calls and returns, `hvc`, `dc zva` and most
@@ -416,6 +416,7 @@ than on a processor; their widths were measured with the operand at the end of a
 | is copied in part, as two halves | the halves may be joined again: a part counts as the pointer |
 | lies in the outgoing stack area at a call that reads its arguments from there | an argument, whatever its neighbours' sizes |
 | is a local's value and may be one of several | which one the local holds is not known |
+| is a local's value and came in a register the callee saves | the register may be a global variable (`register struct S *cpu asm("r12")`), read beside the local |
 
 The whole function stays unproved where an instruction has no row, a jump goes through a register or a table, or the
 stack pointer moves by an amount the code does not state. An amount the code puts in a register is followed exactly: gcc

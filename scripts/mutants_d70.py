@@ -1061,6 +1061,7 @@ MUTANTS += [
     m("proof-copy-of-one-source", A, '        values = [self.get(source) for source in sources]', '        values = [self.get(source) for source in sources[:1]]', (DWARF_TRUTH,)),
     m("proof-number-not-added", A, '        if right in self.numbers:', '        if False:', (DWARF_TRUTH,)),
     m("proof-number-sign", A, 'self.do_add(to, left, sign * self.numbers[right])', 'self.do_add(to, left, self.numbers[right])', (DWARF_TRUTH,)),
+    m("proof-local-from-a-saved-register", A, '"other", "saved", FORMED, PAGE)', '"other", FORMED, PAGE)', (DWARF_TRUTH,)),
     m("proof-number-half-replaces", A, 'before & ~(0xFFFF << shift) | value << shift', 'value << shift', (DWARF_TRUTH,)),
     m("proof-number-half-unsigned", A, 'signed(before & ~(0xFFFF << shift) | value << shift)', 'before & ~(0xFFFF << shift) | value << shift', (DWARF_TRUTH,)),
     m("proof-number-unsigned", A, '        value = signed(value)\n', '', (DWARF_TRUTH,)),
