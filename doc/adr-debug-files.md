@@ -15,9 +15,8 @@ reader as they lie in the file: every type was lost and nothing said so.
 `r2s` alone knows files (`crates/r2s/src/debugfile.rs`). It looks when the
 program is an ELF without `.debug_info`. A relocatable file that names a debug
 file gets one line in `i` that it is not read: its DWARF needs relocations
-applied. `<root>` is
-each entry of `dir.debuglink`, separated by `:`, by default `/usr/lib/debug`.
-The first proved file is used:
+applied. `<root>` is each entry of `dir.debuglink`, separated by `:`, by default
+`/usr/lib/debug`. The first proved file is used:
 
 1. `<root>/.build-id/ab/cdef….debug`;
 2. each name beside the program, then in `.debug/` there; again in the directory
@@ -26,20 +25,19 @@ The first proved file is used:
 
 The names are the one `.gnu_debuglink` states, `<program>.debug` and
 `<program>`. A link that states a path or holds a control character names
-nothing, and `i` says so.
-Nothing is fetched. `bin.dbginfo=false` turns the search off. Both keys are
-radare2's, are read before the program opens, and are refused later in the
-session.
+nothing, and `i` says so. Nothing is fetched. `bin.dbginfo=false` turns the
+search off. Both keys are radare2's, are read before the program opens, and are
+refused later in the session.
 
 ## Proof
-
-`r2image` judges bytes (`crates/r2image/src/companion.rs`, `Opening::offer`).
-Every statement both files make is compared, and one that differs refuses the
-file whatever else is equal:
 
 A build ID counts only from 8 bytes on (lld's `fast` is the shortest a linker
 computes) and when it is not one byte repeated: `--build-id=0x00` gives every
 program the same one. Any other is as absent.
+
+`r2image` judges bytes (`crates/r2image/src/companion.rs`, `Opening::offer`).
+Every statement both files make is compared, and one that differs refuses the
+file whatever else is equal:
 
 | build ID | CRC of `.gnu_debuglink` | allocated sections | answer |
 |---|---|---|---|
@@ -57,6 +55,7 @@ program the same one. Any other is as absent.
   address, name and size and prove nothing.
 - Another machine, class or byte order is refused first. So is a file that is
   not regular, or is larger than 1 GiB: a sparse file states any size for free.
+- A file prelinked or moved to other addresses is refused; nothing is slid.
 - A proved file with a damaged section, or with neither DWARF nor a symbol (a
   second stripped copy), is refused too, and the search goes on.
 
@@ -68,8 +67,6 @@ What the proof cannot see:
   of functions or fields are equal there.
 - A program without a section table has no layout to compare; its ID or CRC
   decides alone.
-
-- A file prelinked or moved to other addresses is refused; nothing is slid.
 
 `i` prints `dbg_file` (radare2's key) with the path and the proof, and one
 `debug file refused:` line for each file rejected; `ij` has `bin.dbg_file`.
@@ -94,13 +91,18 @@ old `.zdebug_` form.
   4 MiB, or 32 times their compressed bytes, and never over 256 MiB; the
   sections that hold entries (all but `.debug_str`, `.debug_line_str` and
   `.debug_line`) 4 MiB or 8 times theirs. Of 60 real files, all that state more
-  than 4 MiB of entries compress them under 4 to 1. A larger file is refused with the
-  reason, a legal one too: a debug file with over 256 MiB of compressed DWARF
-  has to be decompressed first (`objcopy --decompress-debug-sections`).
+  than 4 MiB of entries compress them under 4 to 1. A larger file is refused
+  with the reason, a legal one too: a debug file whose compressed sections state
+  over 256 MiB has to be decompressed first
+  (`objcopy --decompress-debug-sections`).
+- The bound is on sections, not on what is built from them. A name shared by
+  many entries is copied for each: 1,000 functions that share one 1 MiB name
+  take about 1 GB, from a debug file of 8 KB. A plain program can state the
+  same.
 - Resident memory grows with the bytes decoded: the admitted size is allocated
-  zeroed, and the system backs a page when it is written. `object` ignores the
-  budget and how a zlib stream ends, so r2image decodes both forms itself, with
-  `flate2` and `ruzstd`. A stream must end at its stated size, with its
+  zeroed, and the system backs a page when it is written. `object` ignores how a
+  zlib stream ends, so r2image decodes both forms itself, with `flate2` and
+  `ruzstd`. A stream must end at its stated size, with its
   checksum where it has one; zstd may be many frames, as mold writes it.
 - `.debug_line` is decoded though no fact comes from it: gimli reads no unit
   whose line program header is missing.

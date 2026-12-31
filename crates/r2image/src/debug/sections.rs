@@ -5,8 +5,8 @@ use std::borrow::Cow;
 
 use object::{CompressionFormat, Object as _, ObjectSection as _};
 
-/// The most bytes compressed sections may state together. With the reader's own
-/// memory it stays under the 512 MB scripts/hostile_sweep.py allows.
+/// The most bytes compressed sections may state together. With the reader's own memory it stays
+/// under the 512 MB scripts/hostile_sweep.py allows.
 const CEILING: u64 = 256 << 20;
 /// What they may state together before the ratios count.
 const FLOOR: u64 = 4 << 20;
@@ -52,8 +52,7 @@ pub(crate) struct DebugSections<'a> {
 }
 
 impl<'a> DebugSections<'a> {
-    /// The sections of `companion` where there is one, which the program then lacks; the program's
-    /// own otherwise. O(section bytes), decompressed bytes included.
+    /// `companion`'s sections where there is one, else the program's own. O(decompressed bytes).
     /// `decoded` is what [`Self::into_decoded`] kept of an earlier read of the same files.
     pub(crate) fn read(
         program: &object::File<'a>,
