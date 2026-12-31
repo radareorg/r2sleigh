@@ -1902,6 +1902,7 @@ pub(crate) struct Handing {
     /// Each unread slot's entry values, with the slots each overlaps.
     entries: crate::dense::IdMap<crate::ValueId, IdSet<SlotId>>,
     marks: crate::dense::IdMap<crate::ValueId, IdSet<SlotId>>,
+    homes: Homes,
 }
 
 /// Each `pending` value's mark carried forward to every output it feeds, to a fixpoint: a mark
@@ -1954,11 +1955,16 @@ impl Handing {
         }
         let mut marks = entries.clone();
         spread_marks(graph, &mut marks, pending, registers.len());
-        Self { entries, marks }
+        let homes = Homes::of_registers(machine_context);
+        Self {
+            entries,
+            marks,
+            homes,
+        }
     }
 
-    /// Each `CallUse` in `reads` by the slot it fills, with the unread entry slots reaching a byte
-    /// it reads: the mark, confirmed by one closure where the body wrote it. O(reads × (V + E)).
+    /// Each `CallUse` in `reads` by the slots it fills, with the unread entry slots reaching a byte of
+    /// the slot: the mark, confirmed by a closure where the body wrote it. O(reads × R × (V + E)).
     pub(crate) fn at(
         &self,
         graph: &crate::graph::SsaGraph,
@@ -1973,11 +1979,11 @@ impl Handing {
             let Some(mark) = self.marks.get(*src).filter(|mark| !mark.is_empty()) else {
                 continue;
             };
-            let mut filled = (registers.iter().enumerate())
+            let filled = (registers.iter().enumerate())
                 .filter(|(_, (_, slot))| storage.overlaps(*slot))
-                .map(|(at, _)| at);
+                .map(|(at, (_, slot))| (at, *slot));
             // An entry handed as it came fills each slot it covers with that slot's (OR30).
-            let own = |at: usize| {
+            let own = |(at, _): (usize, CanonicalStorageId)| {
                 let mut fed = IdSet::new(registers.len());
                 let slot = SlotId::from_index(at);
                 _ = mark.contains(slot).then(|| fed.insert(slot));
@@ -1988,24 +1994,25 @@ impl Handing {
             };
             match graph.def_inst(*src) {
                 None => handed.extend(filled.map(own)),
-                Some(_) => {
-                    let entries = self.reached_from(graph, registers.len(), *src);
-                    handed.extend(filled.next().map(|slot| HandedEntry { slot, entries }));
-                }
+                Some(_) => handed.extend(filled.map(|(at, slot)| {
+                    let root = (*src, listed_bytes(*storage, slot, self.homes));
+                    let entries = self.reached_from(graph, registers.len(), root);
+                    HandedEntry { slot: at, entries }
+                })),
             }
         }
         handed.retain(|handed| !handed.entries.is_empty());
         handed.into_boxed_slice()
     }
 
-    /// The unread entry slots whose values one closure from `src` reaches a byte of. O(V + E).
+    /// The unread entry slots whose values one closure from `root`'s bytes reaches a byte of. O(V + E).
     fn reached_from(
         &self,
         graph: &crate::graph::SsaGraph,
         slots: usize,
-        src: crate::ValueId,
+        root: (crate::ValueId, crate::bytes::ByteMask),
     ) -> IdSet<SlotId> {
-        let root = (src, crate::bytes::ByteMask::All, crate::edge_fold::ALL);
+        let root = (root.0, root.1, crate::edge_fold::ALL);
         let closure = crate::bytes::closure_under(graph, [root]);
         let mut fed = IdSet::new(slots);
         let reached = (closure.bytes.iter()).filter(|(_, bytes)| !bytes.is_empty());

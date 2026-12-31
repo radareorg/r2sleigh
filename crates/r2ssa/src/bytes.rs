@@ -260,6 +260,62 @@ impl Rule {
             _ => return None,
         })
     }
+
+    /// The bytes of an output `width` bytes wide that read any of `read`, bytes of input `index`,
+    /// `size` bytes wide: `backward` turned round.
+    pub(crate) fn forward(self, index: usize, read: ByteMask, size: u32, width: u32) -> ByteMask {
+        // `All` less a lane stays `All`, so the input's own width bounds it first.
+        let read = read.intersection(ByteMask::whole(size));
+        if read.is_empty() {
+            return ByteMask::NONE;
+        }
+        let above = |from: u32| ByteMask::whole(width).without(ByteMask::whole(from));
+        let has = |byte: u32| {
+            !read
+                .intersection(ByteMask::Bytes(1).shifted_up(byte))
+                .is_empty()
+        };
+        let moved = match (self, index) {
+            (Self::Copy, 0) | (Self::Concat { .. }, 1) => read,
+            (Self::Extend { sign, from }, 0) => {
+                let kept = read.intersection(ByteMask::whole(from));
+                match sign && from > 0 && has(from - 1) {
+                    true => kept.union(above(from)),
+                    false => kept,
+                }
+            }
+            (Self::Slice { offset }, 0) => read.shifted_down(offset),
+            (Self::Concat { lo_bytes }, 0) => read.shifted_up(lo_bytes),
+            (Self::Insert { first, lane_bytes }, 0) => {
+                read.without(ByteMask::whole(lane_bytes).shifted_up(first))
+            }
+            (Self::Insert { first, lane_bytes }, 1) => read
+                .intersection(ByteMask::whole(lane_bytes))
+                .shifted_up(first),
+            (Self::Lanewise { cleared }, 0 | 1) => read.without(ByteMask::Bytes(cleared[index])),
+            (Self::LowClosed, 0 | 1) => match read {
+                ByteMask::Bytes(mask) => above(mask.trailing_zeros()),
+                ByteMask::All => ByteMask::All,
+            },
+            (Self::ShiftUp { bytes }, 0) => read.shifted_up(bytes),
+            (
+                Self::ShiftDown {
+                    bytes,
+                    sign,
+                    width: of,
+                },
+                0,
+            ) => {
+                let kept = read.shifted_down(bytes);
+                match sign && of > 0 && has(of - 1) {
+                    true => kept.union(above(of.saturating_sub(bytes))),
+                    false => kept,
+                }
+            }
+            _ => ByteMask::All,
+        };
+        moved.intersection(ByteMask::whole(width))
+    }
 }
 
 /// What a closure found: each value some root depends on, the bytes reached,
@@ -569,6 +625,83 @@ mod tests {
             2,
             &masked,
         );
+    }
+
+    /// `forward` names an output byte exactly where `backward` of that byte reads one of the bytes.
+    #[test]
+    fn a_rule_read_forward_is_the_rule_read_backward_turned_round() {
+        let shift = |bytes, sign| Rule::ShiftDown {
+            bytes,
+            sign,
+            width: 4,
+        };
+        let rules: &[(Rule, &[u32], u32)] = &[
+            (Rule::Copy, &[4], 4),
+            (
+                Rule::Extend {
+                    sign: false,
+                    from: 2,
+                },
+                &[2],
+                4,
+            ),
+            (
+                Rule::Extend {
+                    sign: true,
+                    from: 2,
+                },
+                &[2],
+                4,
+            ),
+            (Rule::Slice { offset: 1 }, &[4], 2),
+            (Rule::Concat { lo_bytes: 1 }, &[3, 1], 4),
+            (
+                Rule::Insert {
+                    first: 1,
+                    lane_bytes: 2,
+                },
+                &[4, 2, 1],
+                4,
+            ),
+            (
+                Rule::Lanewise {
+                    cleared: [0b10, 0b100],
+                },
+                &[4, 4],
+                4,
+            ),
+            (Rule::LowClosed, &[4, 4], 4),
+            (Rule::ShiftUp { bytes: 1 }, &[4, 1], 4),
+            (shift(1, false), &[4, 1], 4),
+            (shift(1, true), &[4, 1], 4),
+            (Rule::Whole, &[4, 4], 4),
+        ];
+        let each = (rules.iter()).flat_map(|(rule, inputs, width)| {
+            (inputs.iter().enumerate()).map(move |(index, size)| (rule, index, *size, *width))
+        });
+        for (rule, index, size, width) in each {
+            for mask in 0..1u64 << size {
+                let read = ByteMask::Bytes(mask);
+                let expected = turned_round(rule, index, read, width);
+                let found = rule.forward(index, read, size, width);
+                assert_eq!(found, expected, "{rule:?} {index} {mask:b}");
+            }
+            assert_eq!(
+                rule.forward(index, ByteMask::All, size, width),
+                rule.forward(index, ByteMask::whole(size), size, width),
+                "{rule:?} {index}"
+            );
+        }
+    }
+
+    /// The output bytes whose backward reading of input `index` meets `read`.
+    fn turned_round(rule: &Rule, index: usize, read: ByteMask, width: u32) -> ByteMask {
+        let reads = |byte: &u32| {
+            let of = rule.backward(index, ByteMask::Bytes(1 << byte));
+            !of.expect("an input").intersection(read).is_empty()
+        };
+        let bytes = (0..width).filter(reads);
+        ByteMask::Bytes(bytes.fold(0, |all, byte| all | 1 << byte))
     }
 
     /// A shift by a constant whole number of bytes (one, and none, of a two-byte value) reads only

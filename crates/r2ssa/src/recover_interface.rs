@@ -3419,8 +3419,41 @@ fn arity_skeleton(
 }
 
 /// What each value carries: the entry slots and argument-area feeds that flow into it.
-type Dependents =
-    crate::dense::IdVec<crate::ValueId, crate::dense::IdSet<crate::body_boundary::SlotId>>;
+type Dependents = crate::dense::IdVec<crate::ValueId, Fed>;
+
+/// The feeds one value carries, ascending, each with the bytes of the value that hold it.
+#[derive(Debug, Clone, Default)]
+struct Fed(Vec<(crate::body_boundary::SlotId, crate::bytes::ByteMask)>);
+
+impl Fed {
+    /// Whether `bytes` of `feed` are new here.
+    fn add(&mut self, feed: crate::body_boundary::SlotId, bytes: crate::bytes::ByteMask) -> bool {
+        if bytes.is_empty() {
+            return false;
+        }
+        match self.0.binary_search_by_key(&feed, |(held, _)| *held) {
+            Ok(at) => {
+                let before = self.0[at].1;
+                self.0[at].1 = before.union(bytes);
+                self.0[at].1 != before
+            }
+            Err(at) => {
+                self.0.insert(at, (feed, bytes));
+                true
+            }
+        }
+    }
+
+    /// The feeds held in a byte `read` keeps.
+    fn within(
+        &self,
+        read: impl Fn(crate::bytes::ByteMask) -> crate::bytes::ByteMask,
+    ) -> impl Iterator<Item = crate::body_boundary::SlotId> {
+        (self.0.iter())
+            .filter(move |(_, bytes)| !read(*bytes).is_empty())
+            .map(|(feed, _)| *feed)
+    }
+}
 
 /// What each call's column reads of the body around it (doc/adr-cold-closure.md §1): its walks'
 /// batch `walks`, the `arrivals` merges, and for a walked body's call each value's `dependents`.
@@ -3524,7 +3557,8 @@ fn written_to_memory(
             continue;
         }
         for value in graph.inputs(inst.id) {
-            for fed in dependents[*value].iter().filter(|fed| fed.index() < slots) {
+            for fed in (dependents[*value].within(|bytes| bytes)).filter(|fed| fed.index() < slots)
+            {
                 opaque.insert(fed);
             }
         }
@@ -3668,7 +3702,20 @@ fn feed_registers(
                     .filter(|entry| entry.overlaps(*slot))
                 {
                     Some(_) => _ = fed.insert(SlotId::from_index(at)),
-                    None => _ = fed.union_with(&dependents[value]),
+                    // A feed counts where the slot itself holds a byte of it.
+                    None => {
+                        let storage = graph.value(value).and_then(|value| value.canonical_storage);
+                        let held = |bytes| match storage.filter(|root| root.overlaps(*slot)) {
+                            Some(root) => crate::machine_context::slot_bytes_read(
+                                Some(context),
+                                root,
+                                bytes,
+                                *slot,
+                            ),
+                            None => bytes,
+                        };
+                        (dependents[value].within(held)).for_each(|feed| _ = fed.insert(feed));
+                    }
                 }
             }
         }
@@ -3699,7 +3746,9 @@ fn feed_stack(
     let home = |(offset, widths, values): (i64, _, Vec<_>)| {
         let mut feeds = IdSet::new(around.registers.len() + area_fed.len());
         for value in values {
-            feeds.union_with(&dependents[value]);
+            dependents[value]
+                .within(|bytes| bytes)
+                .for_each(|feed| _ = feeds.insert(feed));
         }
         let loaded = feeds.remove(around.memory());
         crate::arity::StackHome {
@@ -3766,27 +3815,28 @@ fn declared_variadic(
         })
 }
 
-/// Each value's feeding entry slots, none from a proven one (feed `R + j`: area read `area_fed[j]`)
-/// past all but constant folds; one worklist, each set rising at most `R + A` times: O((R+A)(V+E)).
+/// Each value's feeds with the bytes that carry them, none from a proven slot or past a constant
+/// fold; feed `R + j` is area read `area_fed[j]` (doc/adr-cold-closure.md, "D971 as built").
 fn dependents_of(
     graph: &SsaGraph,
     (registers, uses): (&[(SlotClass, CanonicalStorageId)], &[SlotUse]),
     area_fed: &[crate::ValueId],
-) -> crate::dense::IdVec<crate::ValueId, crate::dense::IdSet<crate::body_boundary::SlotId>> {
-    use crate::dense::{DenseId, IdSet};
-    let mut carried = crate::dense::IdVec::from_fn(graph.values.len(), |_| IdSet::new(0));
+) -> Dependents {
+    use crate::bytes::ByteMask;
+    use crate::dense::DenseId;
+    let mut carried = Dependents::from_fn(graph.values.len(), |_| Fed::default());
     let mut pending = Vec::new();
     for (at, ((_, slot), used)) in registers.iter().zip(uses).enumerate() {
         let entries = graph.entry_values_over(*slot);
         for value in entries.iter().filter(|_| !used.proves()) {
-            if carried[*value].insert(crate::body_boundary::SlotId::from_index(at)) {
+            if carried[*value].add(crate::body_boundary::SlotId::from_index(at), ByteMask::All) {
                 pending.push(*value);
             }
         }
     }
     for (j, value) in area_fed.iter().enumerate() {
         let fed = crate::body_boundary::SlotId::from_index(registers.len() + j);
-        if carried[*value].insert(fed) {
+        if carried[*value].add(fed, ByteMask::All) {
             pending.push(*value);
         }
     }
@@ -3795,28 +3845,46 @@ fn dependents_of(
     for inst in graph.insts.iter() {
         if let (crate::graph::InstPayload::Op(op), Some(output)) = (&inst.payload, inst.output)
             && from_memory(op)
-            && carried[output].insert(memory)
+            && carried[output].add(memory, ByteMask::All)
         {
             pending.push(output);
         }
     }
+    let facts = |value: &crate::ValueId| {
+        let var = graph.var(*value);
+        (var.size, var.constant_bits())
+    };
     while let Some(value) = pending.pop() {
-        let slots = carried[value].clone();
+        // A use whose output is `value` itself is a merge of it with itself, which adds nothing.
+        let feeds = std::mem::take(&mut carried[value]);
+        let size = graph.var(value).size;
         for site in graph.use_sites(value) {
-            let Some(inst) = graph.inst(site.inst) else {
+            let Some((inst, output)) = (graph.inst(site.inst))
+                .and_then(|inst| Some((inst, inst.output?)))
+                .filter(|(_, output)| *output != value)
+            else {
                 continue;
             };
-            if let crate::graph::InstPayload::Op(op) = &inst.payload
-                && folds_to_constant(graph, op)
-            {
-                continue;
+            let rule = match &inst.payload {
+                crate::graph::InstPayload::Op(op) if folds_to_constant(graph, op) => continue,
+                crate::graph::InstPayload::Op(op) => crate::bytes::rule(op, facts),
+                crate::graph::InstPayload::Phi { .. } => crate::bytes::Rule::Copy,
+            };
+            // Every arm of a merge is read as its input 0 is.
+            let index = match rule {
+                crate::bytes::Rule::Copy => 0,
+                _ => site.input_idx,
+            };
+            let width = graph.var(output).size;
+            let mut rose = false;
+            for (feed, bytes) in &feeds.0 {
+                rose |= carried[output].add(*feed, rule.forward(index, *bytes, size, width));
             }
-            if let Some(output) = inst.output
-                && carried[output].union_with(&slots)
-            {
+            if rose {
                 pending.push(output);
             }
         }
+        carried[value] = feeds;
     }
     carried
 }

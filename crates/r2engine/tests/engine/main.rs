@@ -22,6 +22,7 @@ mod declared_types;
 mod default_deny;
 mod degraded;
 mod discovery;
+mod entry_bytes;
 mod gaps;
 mod gs;
 mod handed;

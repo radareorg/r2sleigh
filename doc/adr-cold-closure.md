@@ -928,8 +928,10 @@ arity. It has two halves: what the body's own operations read, and what its call
   slot where the value of a read of it is.
 - **The hand-on witness** (`Column::handed`, `r2ssa::arity::Handing`). For every other call, each
   slot a `CallUse` fills, with the entry slots no own operation reads whose value reaches a byte of
-  it: a forward mark from those entry values, confirmed by one byte closure per marked value the body
-  wrote. A tail transfer and an untouched entry mint no `CallUse`; there the check reads recovery's
+  the slot: a forward mark from those entry values, confirmed by one byte closure per marked value the
+  body wrote and slot it fills. Since D971 the closure starts from the slot's own bytes
+  (`listed_bytes`, every byte where the register file does not place them): `unpcklpd xmm3, xmm0`
+  leaves the entry's double in the upper half of a 16-byte `CallUse`, which no callee's slot holds. A tail transfer and an untouched entry mint no `CallUse`; there the check reads recovery's
   column facts (`may`, `found`, `feeds`, `kept`, `opaque`, `loaded`).
 - **What is not a read**, each a fact some other owner states:
   1. a `CallUse` of a call whose callee's statement decides what it reads, alone: it is read at
@@ -1014,7 +1016,7 @@ home is loaded only for a callee that reads nothing), an `xor edx, edx` whose fo
 
 Cost: one `over_every_return` (history) per result lane and one closure round per framed object first read,
 `O(K × (V + E) + lanes × (B + E))` per recovery; the hand-on marks `O(R × (V + E))` and one closure
-per marked written `CallUse`; the check `O(calls × (R + stored) × R / 64)` per row. A root's own row is one more
+per marked written `CallUse` and slot it fills; the check `O(calls × (R + stored) × R / 64)` per row. A root's own row is one more
 `Arity` per analysed root, its callees' rows held: `arity.computed` +1 per timed root (+2 for vim's
 `afi; pdd`, +37 over the pumasim session's 50), no other count moved by it. A held alone read no
 longer drops the newest walk in `prepare_alone`, since it gathers nothing: the root's walk stays
@@ -2405,3 +2407,19 @@ area read behind two registers) and fills its section at `top`.
 `r2ssa::arity::tests::a_floor_an_unfull_section_gives_is_withdrawn_where_a_callee_fills_it`
 pins the non-monotone step; `an_area_floor_a_callee_withdraws_bounds_no_caller`
 pins that the brackets read on past it.
+
+## D971 as built (2026-12-31): a hand-on is a matter of bytes
+
+A callee's proven read of a register makes a parameter of the caller where the caller's entry value may still stand there (rule 1).
+`dependents_of` followed that entry value through whole values.
+Where a register was rebuilt in parts, a load of its low bytes and zeros above them, the chain of partial writes still named the entry value at its base, though no byte of it was left.
+`sqlite3AtoF` (external) in sqlite at O0 for AArch64 loads D0 and D1 before it calls `dekkerMul2` (external), and was given two `double` parameters for it, which its callers then handed on.
+
+- **Invariant.** A value carries a feed with the set of its bytes that may hold a byte of it.
+  A call's read of a slot is a read of the feed only where the slot's own bytes hold one.
+- **Owner.** The byte relation of [adr-byte-relation](adr-byte-relation.md): `Rule::forward` is `Rule::backward` turned round, and a unit test holds the two to each other for every rule.
+  `dependents_of` has no table of its own per operation.
+  An operation the relation reads whole passes every byte, so an entry value is dropped only where each of its bytes was written.
+- **Cost.** One worklist over the def-use edges.
+  Each of the `R + A` feeds rises at most 65 times at a value, so `O(65 (R + A)(V + E))`; before it was `O((R + A)(V + E))`.
+- **Left.** A register that one branch writes and a later, correlated branch reads is still a parameter: the walk joins paths and does not relate their conditions (`sqlite3AddColumn` (external) at O2, R9 and the flag in R11).
