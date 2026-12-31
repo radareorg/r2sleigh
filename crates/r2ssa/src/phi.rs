@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::call_writes::{CallRow, CallWrites, RootWrite};
 use crate::cfg::CFG;
 use crate::control::{SsaExecutionStopReason, SsaWorkControl};
+use crate::dense::{IdVec, Node};
 use crate::domtree::DomTree;
 use crate::function::{RegisterFamilyInfo, RegisterFamilySlot};
 use crate::naming::{RegisterNameMap, varnode_to_name};
@@ -95,18 +96,33 @@ fn is_temporary(identity: &RenameIdentity) -> bool {
     identity.storage.space == CanonicalStorageSpace::Unique
 }
 
-pub(crate) type DefinitionSitesByIdentity = BTreeMap<RenameIdentity, BTreeSet<u64>>;
+pub(crate) type DefinitionSitesByIdentity = BTreeMap<RenameIdentity, Vec<u64>>;
 
 /// Information about phi nodes to be placed in the CFG.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct PhiPlacement {
-    /// Phi nodes to place at each block, keyed internally by exact rename identity.
-    pub phis: FxHashMap<u64, Vec<PhiInfo>>,
+    /// The merges at each block, by its number in the graph (`CFG::number`).
+    merges: IdVec<Node, BlockMerges>,
+}
+
+/// The merges of one block.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BlockMerges {
+    /// Phi nodes to place, in identity order.
+    pub placed: Vec<PhiInfo>,
+    /// The places, among the definitions, of the identities whose merge was dropped as dead.
+    /// Only renaming's debug check reads them, so only a build with debug assertions fills them.
+    pub pruned: Vec<usize>,
 }
 
 /// Information about a single phi node.
 #[derive(Debug, Clone)]
 pub(crate) struct PhiInfo {
+    /// The identity's place among the definitions.
+    pub cell: usize,
+    /// The bytes no path on from the merge reads, counted from the least significant; `pruned`'s
+    /// fellow, empty without debug assertions.
+    pub dead: u64,
     /// Typed rename identity. The name inside it is retained for presentation.
     pub identity: RenameIdentity,
     /// The predecessor blocks that contribute values.
@@ -114,11 +130,6 @@ pub(crate) struct PhiInfo {
 }
 
 impl PhiPlacement {
-    /// Create a new empty phi placement.
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     /// Compute phi placement while polling dominance-frontier worklists.
     pub(crate) fn compute_with_storage_and_control<C: SsaWorkControl + ?Sized>(
         cfg: &CFG,
@@ -127,17 +138,16 @@ impl PhiPlacement {
         control: &C,
     ) -> Result<Self, SsaExecutionStopReason> {
         control.poll()?;
-        let mut placement = Self::new();
+        let blocks = cfg.graph().node_count();
+        let mut merges = IdVec::from_fn(blocks, |_| BlockMerges::default());
 
-        for (identity, def_blocks) in defs {
+        for (cell, (identity, def_blocks)) in defs.iter().enumerate() {
             control.poll()?;
             if is_temporary(identity) {
                 continue;
             }
-            let mut def_list: Vec<u64> = def_blocks.iter().copied().collect();
-            def_list.sort_unstable();
             let mut phi_blocks: Vec<u64> = domtree
-                .iterated_frontier_with_control(&def_list, control)?
+                .iterated_frontier_with_control(def_blocks, control)?
                 .into_iter()
                 .collect();
             phi_blocks.sort_unstable();
@@ -149,17 +159,20 @@ impl PhiPlacement {
                 let preds = cfg.predecessors(phi_block);
                 if preds.len() >= 2 {
                     let phi_info = PhiInfo {
+                        cell,
+                        dead: 0,
                         identity: identity.clone(),
                         predecessors: preds,
                     };
-                    placement.phis.entry(phi_block).or_default().push(phi_info);
+                    let block = cfg.number(phi_block).expect("a frontier block");
+                    merges[block].placed.push(phi_info);
                 }
             }
         }
 
-        for phis in placement.phis.values_mut() {
+        for block in cfg.block_addrs().filter_map(|addr| cfg.number(addr)) {
             control.poll()?;
-            phis.sort_unstable_by(|lhs, rhs| {
+            merges[block].placed.sort_unstable_by(|lhs, rhs| {
                 lhs.identity
                     .cmp(&rhs.identity)
                     .then(lhs.predecessors.cmp(&rhs.predecessors))
@@ -167,21 +180,49 @@ impl PhiPlacement {
         }
 
         control.poll()?;
-        Ok(placement)
+        Ok(Self { merges })
     }
 
     /// Keep only the merges whose identity is live on entry to their block.
-    pub(crate) fn retain_live(mut self, live_in: &LiveIn) -> Self {
-        for (block, phis) in &mut self.phis {
-            phis.retain(|phi| live_in.is_live(*block, &phi.identity));
+    pub(crate) fn retain_live(
+        mut self,
+        cfg: &CFG,
+        live_in: &LiveIn,
+        families: Option<&crate::function::RegisterFamilyInfo>,
+    ) -> Self {
+        for block in cfg.block_addrs() {
+            let BlockMerges { placed, pruned } = self.at_mut(cfg, block);
+            placed.retain(|phi| {
+                let live = live_in.is_live(block, &phi.identity);
+                pruned.extend((cfg!(debug_assertions) && !live).then_some(phi.cell));
+                live
+            });
+            for phi in placed.iter_mut().filter(|_| cfg!(debug_assertions)) {
+                phi.dead = live_in.dead_bytes(block, &phi.identity, families);
+            }
         }
-        self.phis.retain(|_, phis| !phis.is_empty());
         self
     }
 
+    /// The merges of the block at `block`, which the graph holds.
+    pub(crate) fn at_mut(&mut self, cfg: &CFG, block: u64) -> &mut BlockMerges {
+        &mut self.merges[cfg.number(block).expect("a block of the graph")]
+    }
+
+    fn at(&self, cfg: &CFG, block: u64) -> Option<&BlockMerges> {
+        self.merges.get(cfg.number(block)?)
+    }
+
     /// Get phi nodes for a specific block.
-    pub(crate) fn get_phis(&self, block: u64) -> &[PhiInfo] {
-        self.phis.get(&block).map(|v| v.as_slice()).unwrap_or(&[])
+    pub(crate) fn get_phis(&self, cfg: &CFG, block: u64) -> &[PhiInfo] {
+        self.at(cfg, block)
+            .map_or(&[], |merges| merges.placed.as_slice())
+    }
+
+    /// The identities whose merge at `block` was dropped as dead, by place among the definitions.
+    pub(crate) fn pruned(&self, cfg: &CFG, block: u64) -> &[usize] {
+        self.at(cfg, block)
+            .map_or(&[], |merges| merges.pruned.as_slice())
     }
 }
 
@@ -225,7 +266,9 @@ pub(crate) fn collect_defs_from_cfg_with_names_storage_and_control<C: SsaWorkCon
             if let Some(varnode) = op.output() {
                 let identity =
                     RenameIdentity::for_varnode(varnode, reg_names, families, instruction);
-                defs.entry(identity).or_default().insert(block.addr);
+                let sites = defs.entry(identity).or_default();
+                let first = sites.last() != Some(&addr);
+                sites.extend(first.then_some(addr));
             }
         }
     }
@@ -301,15 +344,17 @@ pub(crate) fn add_call_boundary_def_sites(
     calls: &CallWrites,
     defs: &mut DefinitionSitesByIdentity,
 ) {
-    for addr in cfg.block_addrs() {
-        let ops = cfg.get_block(addr).map_or(0, |block| block.ops.len());
-        for row in (0..ops).filter_map(|at| calls.row(addr, at)) {
-            for (identity, _) in calls.written(row) {
-                if let Some(sites) = defs.get_mut(identity) {
-                    sites.insert(addr);
-                }
+    for block in cfg.blocks() {
+        let rows = (0..block.ops.len()).filter_map(|at| calls.row(block.addr, at));
+        for (identity, _) in rows.flat_map(|row| calls.written(row)) {
+            if let Some(sites) = defs.get_mut(identity) {
+                sites.push(block.addr);
             }
         }
+    }
+    for sites in defs.values_mut() {
+        sites.sort_unstable();
+        sites.dedup();
     }
 }
 
@@ -500,6 +545,36 @@ impl LiveIn {
             &self.live[base..base + self.words],
             &self.bases[*number as usize],
         )
+    }
+
+    /// The bytes of a live `identity` no path on from `block`'s entry reads, counted from the
+    /// least significant.
+    fn dead_bytes(
+        &self,
+        block: u64,
+        identity: &RenameIdentity,
+        families: Option<&crate::function::RegisterFamilyInfo>,
+    ) -> u64 {
+        let (Some(index), Some(number)) = (self.position.get(&block), self.numbers.get(identity))
+        else {
+            return 0;
+        };
+        let live = &self.live[index * self.words..];
+        let bits = self.bases[*number as usize].clone();
+        let root = crate::function::RegisterFamilySlot {
+            family_id: 0,
+            offset: identity.storage.offset,
+            width: identity.size,
+        };
+        (bits.enumerate())
+            .filter(|(_, bit)| live[*bit as usize / 64] & (1 << (bit % 64)) == 0)
+            .map(|(byte, _)| match families {
+                Some(families) => families.lane_lsb_byte(root, root.offset + byte as u64, 1),
+                None => byte as u64,
+            })
+            .fold(0, |dead, byte| {
+                dead | 1u64.checked_shl(byte as u32).unwrap_or(0)
+            })
     }
 }
 

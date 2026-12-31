@@ -16,6 +16,7 @@ use crate::function::{RegisterFamilyInfo, RegisterFamilySlot};
 use crate::naming::RegisterNameMap;
 use crate::op::SSAOp;
 use crate::phi::{DefinitionSitesByIdentity, PhiPlacement, RenameIdentity, register_root_slot};
+use crate::rename_check::{ReadCheck, bytes};
 use crate::value_table::ValueTable;
 use crate::var::{CanonicalStorageId, CanonicalStorageSpace, SSAVar};
 
@@ -44,6 +45,8 @@ struct Versions {
     disambiguator: Option<u32>,
     /// Which of `RenameContext::counters` numbers its versions.
     counter: usize,
+    /// The identity's place among the initialized ones, the definitions first.
+    cell: usize,
 }
 
 /// Context for SSA renaming.
@@ -62,6 +65,7 @@ pub(crate) struct RenameContext {
     lanes: LaneState,
     /// The instruction the operation being renamed belongs to, whose temporaries it names.
     instruction: u64,
+    check: ReadCheck,
 }
 
 /// The lane temporaries of the instruction being renamed, and the operations
@@ -218,6 +222,7 @@ impl RenameContext {
             families,
             lanes: LaneState::default(),
             instruction: 0,
+            check: ReadCheck::default(),
         }
     }
 
@@ -288,9 +293,9 @@ impl RenameContext {
             return temp.clone();
         }
         let identity = RenameIdentity::for_root_slot(root, reg_names);
-        let root_value = self.read_var(&identity);
-        let temp = self.fresh_lane_temp(varnode.size);
         let offset = self.lane_lsb_byte(root, varnode);
+        let root_value = self.read_bytes(&identity, offset, varnode.size);
+        let temp = self.fresh_lane_temp(varnode.size);
         self.lanes.prefix.push(SSAOp::Subpiece {
             dst: temp.clone(),
             src: root_value.clone(),
@@ -328,11 +333,10 @@ impl RenameContext {
             return temp;
         }
         let identity = RenameIdentity::for_root_slot(root, reg_names);
-        let before = self.read_var(&identity);
-        let after = self.write_var(&identity);
+        let lsb_byte = self.lane_lsb_byte(root, varnode);
+        let (before, after) = self.write_bytes(&identity, lsb_byte, varnode.size);
         defined_vars.push(identity);
-        let position =
-            u32::try_from(self.lane_lsb_byte(root, varnode) * 8).expect("lane inside its root");
+        let position = u32::try_from(lsb_byte * 8).expect("lane inside its root");
         self.lanes
             .suffix
             .push(SSAOp::Insert(Box::new(crate::op::InsertOp {
@@ -373,6 +377,7 @@ impl RenameContext {
         }
         let projection = RenameProjection::from(&identity);
         let counter = self.counter_index(projection.clone());
+        let cell = self.states.len();
         let next = self.next_disambiguator.entry(projection).or_insert(0);
         let disambiguator = Some(*next);
         *next = next.checked_add(1).expect("rename discriminator exhausted");
@@ -384,6 +389,7 @@ impl RenameContext {
                     stack: vec![0],
                     disambiguator,
                     counter,
+                    cell,
                 };
                 self.states.insert(identity, state);
             }
@@ -408,6 +414,7 @@ impl RenameContext {
                 stack: Vec::new(),
                 disambiguator: None,
                 counter: self.counter_index(RenameProjection::from(identity)),
+                cell: self.states.len(),
             };
             self.states.insert(identity.clone(), state);
         }
@@ -415,18 +422,54 @@ impl RenameContext {
         let counter = &mut self.counters[state.counter];
         *counter += 1;
         state.stack.push(*counter);
+        self.check.define(state.cell);
         (*counter, state.disambiguator.unwrap_or(0))
     }
 
-    /// Pop a version from a variable's stack (when leaving a block's scope).
-    pub(crate) fn pop_version(&mut self, identity: &RenameIdentity) {
+    /// Pop a version from a variable's stack (when leaving a block's scope), made in `site`
+    /// where it is no merge's.
+    pub(crate) fn pop_version(&mut self, identity: &RenameIdentity, site: Option<u64>) {
         if let Some(state) = self.states.get_mut(identity) {
             state.stack.pop();
+            self.check.leave_definition(state.cell, site);
         }
     }
 
     /// Create an SSAVar for reading one exact rename identity.
     pub(crate) fn read_var(&self, identity: &RenameIdentity) -> SSAVar {
+        self.read_bytes(identity, 0, identity.size)
+    }
+
+    /// The value of `identity` for a read of the `size` bytes at `lsb_byte` alone.
+    fn read_bytes(&self, identity: &RenameIdentity, lsb_byte: u64, size: u32) -> SSAVar {
+        let read = self.current(identity);
+        if cfg!(debug_assertions)
+            && let Some(state) = self.states.get(identity)
+        {
+            self.check.read(state.cell, bytes(lsb_byte, size), &read);
+        }
+        read
+    }
+
+    /// The value of `identity` before and after a write of the `size` bytes at `lsb_byte` alone.
+    fn write_bytes(
+        &mut self,
+        identity: &RenameIdentity,
+        lsb_byte: u64,
+        size: u32,
+    ) -> (SSAVar, SSAVar) {
+        let before = self.current(identity);
+        let after = self.write_var(identity);
+        if cfg!(debug_assertions)
+            && let Some(state) = self.states.get(identity)
+        {
+            self.check.keep_outside(state.cell, lsb_byte, size);
+        }
+        (before, after)
+    }
+
+    /// The version standing for `identity`, which nothing reads yet.
+    fn current(&self, identity: &RenameIdentity) -> SSAVar {
         let state = self.states.get(identity);
         let version = state.and_then(|state| state.stack.last().copied());
         let disambiguator = state.and_then(|state| state.disambiguator);
@@ -546,15 +589,14 @@ pub(crate) fn rename_function<C: SsaWorkControl + ?Sized>(
     }
 
     // Also initialize variables from phi nodes
-    let mut phi_blocks: Vec<u64> = phi_placement.phis.keys().copied().collect();
-    phi_blocks.sort_unstable();
-    for block_addr in phi_blocks {
+    for block_addr in cfg.block_addrs() {
         control.poll()?;
-        for phi in phi_placement.get_phis(block_addr) {
+        for phi in phi_placement.get_phis(cfg, block_addr) {
             control.poll()?;
             ctx.init_identity(phi.identity.clone());
         }
     }
+    ctx.check = ReadCheck::of(definitions);
 
     // The convention names the carrier a call leaves alone; renaming needs the
     // identity that carrier was lifted as.
@@ -578,7 +620,7 @@ pub(crate) fn rename_function<C: SsaWorkControl + ?Sized>(
         control.poll()?;
         let block_ops = result.blocks.get_mut(&addr).expect("preinitialized block");
         let block_origins = result.origins.get_mut(&addr).expect("preinitialized block");
-        for phi in phi_placement.get_phis(addr) {
+        for phi in phi_placement.get_phis(cfg, addr) {
             control.poll()?;
             let sources: Vec<SSAVar> = phi
                 .predecessors
@@ -604,11 +646,6 @@ pub(crate) fn rename_function<C: SsaWorkControl + ?Sized>(
     )?;
 
     control.poll()?;
-    #[cfg(debug_assertions)]
-    if let Some(read) = crate::rename_check::misnamed_read(cfg, definitions, phi_placement, &result)
-    {
-        panic!("a register read names a definition that does not reach it: {read}");
-    }
     Ok(result)
 }
 
@@ -651,17 +688,23 @@ fn rename_block<C: SsaWorkControl + ?Sized>(
     while let Some((block_addr, exit_defs)) = stack.pop() {
         control.poll()?;
         if let Some(defined_vars) = exit_defs {
-            for var in defined_vars {
-                ctx.pop_version(&var);
+            // The merges come first; every other definition is one of the block's own.
+            let merges = phi_placement.get_phis(cfg, block_addr).len();
+            for (at, var) in defined_vars.iter().enumerate() {
+                ctx.pop_version(var, (at >= merges).then_some(block_addr));
             }
+            ctx.check
+                .leave_pruned(phi_placement.pruned(cfg, block_addr));
             continue;
         }
+        ctx.check
+            .enter_pruned(phi_placement.pruned(cfg, block_addr));
 
         // Track variables defined in this block for cleanup.
         let mut defined_vars: Vec<RenameIdentity> = Vec::new();
 
         // 1. Rename phi node destinations.
-        let phis = phi_placement.get_phis(block_addr);
+        let phis = phi_placement.get_phis(cfg, block_addr);
         let block_ops = result
             .blocks
             .get_mut(&block_addr)
@@ -669,6 +712,7 @@ fn rename_block<C: SsaWorkControl + ?Sized>(
         for (phi_idx, phi) in phis.iter().enumerate() {
             control.poll()?;
             let dst = ctx.write_var(&phi.identity);
+            ctx.check.merge(phi.cell, phi.dead);
             result.storage.record_storage(&dst, phi.identity.storage);
             defined_vars.push(phi.identity.clone());
 
@@ -721,7 +765,7 @@ fn rename_block<C: SsaWorkControl + ?Sized>(
                     && op_addr != instruction_addr
                 {
                     instruction_addr = op_addr;
-                    carrier_entering_instruction = Some(ctx.read_var(identity));
+                    carrier_entering_instruction = Some(ctx.current(identity));
                 }
                 // An op without an instruction address is an instruction of
                 // its own for the lane temporaries.
@@ -771,7 +815,7 @@ fn rename_block<C: SsaWorkControl + ?Sized>(
                         stack_pointer_identity,
                         carrier_entering_instruction.as_ref(),
                     )
-                    && ctx.read_var(identity) != *entering
+                    && ctx.current(identity) != *entering
                 {
                     // Only where this instruction moved the carrier. An
                     // AArch64 `bl` writes the link register and leaves the
@@ -816,7 +860,8 @@ fn rename_block<C: SsaWorkControl + ?Sized>(
         // 3. Fill in phi sources in successor blocks.
         for succ_addr in cfg.successors(block_addr) {
             control.poll()?;
-            fill_phi_sources(block_addr, succ_addr, phi_placement, ctx, result);
+            let phis = phi_placement.get_phis(cfg, succ_addr);
+            fill_phi_sources(block_addr, succ_addr, phis, ctx, result);
         }
 
         // 4. Rename dominated children before leaving this block's scope.
@@ -960,19 +1005,17 @@ fn append_written_lane_inserts(
 ) -> Vec<(SSAVar, CanonicalStorageId)> {
     let mut retained = Vec::new();
     for (identity, lanes) in written_lanes {
-        let mut root = ctx.read_var(&identity);
-        retained.push((root.clone(), identity.storage));
+        retained.push((ctx.current(&identity), identity.storage));
         for (lane, position) in lanes {
-            let after = ctx.write_var(&identity);
+            let (before, after) = ctx.write_bytes(&identity, position / 8, lane.size);
             defined_vars.push(identity.clone());
             block_ops.push(SSAOp::Insert(Box::new(crate::op::InsertOp {
                 dst: after.clone(),
-                src: root,
+                src: before,
                 value: lane,
                 position: SSAVar::constant(position, 4),
             })));
-            retained.push((after.clone(), identity.storage));
-            root = after;
+            retained.push((after, identity.storage));
         }
     }
     retained
@@ -1015,11 +1058,10 @@ fn append_call_boundary_reads(
 fn fill_phi_sources(
     pred_addr: u64,
     succ_addr: u64,
-    phi_placement: &PhiPlacement,
+    phis: &[crate::phi::PhiInfo],
     ctx: &RenameContext,
     result: &mut RenamedFunction,
 ) {
-    let phis = phi_placement.get_phis(succ_addr);
     if phis.is_empty() {
         return;
     }
@@ -1036,7 +1078,9 @@ fn fill_phi_sources(
     let incoming = phis
         .iter()
         .map(|phi| {
-            let source = ctx.read_var(&phi.identity);
+            let source = ctx.current(&phi.identity);
+            let live = bytes(0, phi.identity.size) & !phi.dead;
+            ctx.check.read(phi.cell, live, &source);
             let storage = phi.identity.storage;
             if storage.size == source.size {
                 result.storage.record_storage(&source, storage);
@@ -1968,6 +2012,28 @@ mod tests {
             offset,
             size,
         }
+    }
+
+    /// A convention that keeps a register says so of a callee nothing is known about, and this
+    /// one returns its result in it; a body that proves it kept says so of the value itself.
+    #[test]
+    fn a_result_register_is_kept_by_the_callees_body_alone() {
+        let carrier = CanonicalStorageId::from_varnode(&make_reg(0, 8));
+        let convention = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+            .preserved([carrier])
+            .build();
+        let stated = CalleeBoundary {
+            convention: Some(&convention),
+            ..CalleeBoundary::default()
+        };
+        assert!(stated.leaves(carrier, false));
+        assert!(!stated.leaves(carrier, true));
+        let kept = BTreeSet::from([carrier]);
+        let proven = CalleeBoundary {
+            preserved: Some(&kept),
+            ..CalleeBoundary::default()
+        };
+        assert!(proven.leaves(carrier, true));
     }
 
     /// D477: a variable the lift recorded with two storages states none, and a later record of

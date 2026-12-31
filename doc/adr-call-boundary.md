@@ -1738,5 +1738,14 @@ A callee with no proof keeps nothing the convention lets it change, so the read 
 Building costs O(calls x log callees + distinct callees x clobbered registers).
 Liveness visits the row of a call, which is no longer than the list it walked before.
 
-In a debug build `rename_check` walks the renamed blocks forward and panics where a register read names a version other than the one that reaches it.
-That holds for every function a debug build prepares, in tests and by hand.
+In a build with debug assertions `rename_check` checks every read while renaming runs, and panics where it names a definition that does not reach it.
+Renaming names a read after the nearest definition that dominates it.
+With a merge at every block of the iterated dominance frontier, that definition is the one that reaches the read (Cytron et al. 1991).
+Two things can break this, and the check asserts both: a merge dropped as dead whose identity is read after all, and a definition in a block that merge placement was not told of.
+It trusts the dominator tree and the frontier.
+The rule is about bytes of the register, within its width: a read asks for the bytes it reads, and a merge's source for the bytes liveness finds read past the merge.
+A whole write answers for every byte, a write of part for its own bytes and for those the value before it answered for, a merge for the bytes liveness finds read past it, and a dropped merge for none.
+A read of a byte its version does not answer for is an error.
+Two tests hold this for every lane of a register of up to 8 bytes, in both byte orders, at a join and in a loop, and a dropped merge is found against a plain model of the bytes for every lane up to 4 bytes.
+The check keeps one entry for each definition and each dropped merge that is open on the dominator path, so it adds O(1) to each step of renaming and needs no pass of its own.
+It holds for every function such a build prepares, in tests, in the CI gates and by hand; a release build has none of it.

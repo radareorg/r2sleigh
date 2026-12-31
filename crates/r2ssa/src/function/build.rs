@@ -517,7 +517,7 @@ impl SSAFunction {
             let live_in =
                 crate::phi::live_in_by_block(&cfg, calls, &boundary.return_regs, naming, &defs);
             PhiPlacement::compute_with_storage_and_control(&cfg, &domtree, &defs, control)?
-                .retain_live(&live_in)
+                .retain_live(&cfg, &live_in, naming.families)
         } else {
             // Without a convention nothing says what a return observes, so
             // every merge a definition reaches is kept.
@@ -579,7 +579,7 @@ impl SSAFunction {
                     .map(|(var, pred)| (pred, var))
                     .collect();
                 let canonical_storage = phi_placement
-                    .get_phis(addr)
+                    .get_phis(&cfg, addr)
                     .get(phi_idx)
                     .map(|phi| phi.identity.storage);
                 phis.push(PhiNode {

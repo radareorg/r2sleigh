@@ -64,6 +64,34 @@ const KEPT_LOOP_R11: &[u8] = &[
     0xc3, // 102f ret
 ];
 
+/// [`KEPT_LOOP`] after a call to `g`, which zeroes R10.
+const KEPT_AFTER_WRITTEN: &[u8] = &[
+    0x89, 0xf8, // 1000 mov eax, edi
+    0xc3, // 1002 ret
+    0x90, // 1003 nop
+    0x90, // 1004 nop
+    0x90, // 1005 nop
+    0x90, // 1006 nop
+    0x90, // 1007 nop
+    0x45, 0x31, 0xd2, // 1008 xor r10d, r10d
+    0xc3, // 100b ret
+    0x90, // 100c nop
+    0x90, // 100d nop
+    0x90, // 100e nop
+    0x90, // 100f nop
+    0x45, 0x31, 0xc9, // 1010 xor r9d, r9d
+    0xe8, 0xf0, 0xff, 0xff, 0xff, // 1013 call 0x1008
+    0x45, 0x31, 0xd2, // 1018 xor r10d, r10d
+    0xbf, 0x02, 0x00, 0x00, 0x00, // 101b mov edi, 0x2
+    0x41, 0x83, 0xc1, 0x01, // 1020 add r9d, 0x1
+    0xe8, 0xd7, 0xff, 0xff, 0xff, // 1024 call 0x1000
+    0x49, 0x01, 0xc2, // 1029 add r10, rax
+    0x44, 0x39, 0xce, // 102c cmp esi, r9d
+    0x75, 0xea, // 102f jne 0x101b
+    0x4c, 0x89, 0xd0, // 1031 mov rax, r10
+    0xc3, // 1034 ret
+];
+
 /// [`KEPT_LOOP`] with an `f` that zeroes R10.
 const WRITTEN_LOOP: &[u8] = &[
     0x89, 0xf8, // 1000 mov eax, edi
@@ -317,6 +345,21 @@ fn a_register_the_callee_keeps_carries_its_value_round_the_loop() {
     assert!(adds_up(&text, "r11", "rax"), "{text}");
     let text = plain(caller(KEPT_LOOP_A64).in_aarch64(), BASE + 0x10);
     assert!(adds_up(&text, "x9", "x0"), "{text}");
+}
+
+/// Each call is asked for its own callee: `g` writes R10 before the loop, `f` keeps it inside.
+#[test]
+fn a_call_that_writes_a_register_says_nothing_of_another_call() {
+    let code = KEPT_AFTER_WRITTEN;
+    let size = code.len() as u64 - 0x10;
+    let functions = [
+        ("f", BASE, 0x03),
+        ("g", BASE + 0x08, 0x04),
+        ("caller", BASE + 0x10, size),
+    ];
+    let text = plain(Literal::of_code(code, &functions), BASE + 0x10);
+    let text = text.replace("r10_3", "r10_2").replace("rax_3", "rax_2");
+    assert!(adds_up(&text, "r10", "rax"), "{text}");
 }
 
 /// `f` enters `g` by a jump, so what `g` keeps `f` keeps.

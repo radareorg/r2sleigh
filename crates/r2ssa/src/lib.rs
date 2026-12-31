@@ -81,7 +81,6 @@ pub(crate) mod read_only;
 pub mod recover_interface;
 mod reload;
 pub(crate) mod rename;
-#[cfg(debug_assertions)]
 mod rename_check;
 pub(crate) mod save_area;
 pub(crate) mod saved_register;

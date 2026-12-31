@@ -820,6 +820,12 @@ impl CFG {
         self.addr_to_node.get(&addr).copied()
     }
 
+    /// The dense number of the block at `addr`; it stands until a block is removed.
+    pub(crate) fn number(&self, addr: u64) -> Option<crate::dense::Node> {
+        let node = self.get_node(addr)?.index();
+        Some(crate::dense::Node(u32::try_from(node).ok()?))
+    }
+
     /// Get all block addresses in the CFG.
     pub fn block_addrs(&self) -> impl Iterator<Item = u64> + '_ {
         let mut addrs: Vec<u64> = self.addr_to_node.keys().copied().collect();
