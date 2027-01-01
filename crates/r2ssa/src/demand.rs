@@ -104,6 +104,21 @@ pub(crate) fn exits_are_named_beside(
 pub struct DemandedBytes {
     /// Per value, bit `b` for byte `b`; `u64::MAX` for every byte however wide.
     bytes: Vec<u64>,
+    /// Values only a printed return reads, where `bytes` rests on no call reading the result.
+    printed: crate::dense::IdSet<ValueId>,
+}
+
+/// What the exits of a function read beside the values `ReturnReach` names.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ExitReads<'a> {
+    /// The bytes of its register a return hands back.
+    pub(crate) result: Option<CanonicalStorageId>,
+    /// Whether no call reads `result`, an assumption: only the text's own returns then read it.
+    pub(crate) unread: bool,
+    /// What the callees of tails read.
+    pub(crate) tails: &'a [(ValueId, ByteMask)],
+    /// What a tail whose callee may leave `result` alone hands back.
+    pub(crate) passed: &'a [(ValueId, ByteMask)],
 }
 
 impl DemandedBytes {
@@ -112,26 +127,31 @@ impl DemandedBytes {
         live_out: &ReturnReach,
         context: Option<&crate::SourceMachineContext>,
     ) -> Self {
-        Self::of_returning(graph, live_out, (None, &[]), (&BTreeSet::new(), context))
+        Self::of_returning(
+            graph,
+            live_out,
+            ExitReads::default(),
+            (&BTreeSet::new(), context),
+        )
     }
 
-    /// The same, where a return reads its interface's `result` bytes, a tail exit the `tails` bytes,
-    /// no `ignored` read counts, and a call an argument at its callee's held lane (D366).
+    /// The same, where the exits read `exits`, no `ignored` read counts, and a call reads an argument
+    /// at its callee's held lane (D366). One walk: the printed returns grow it last.
     pub(crate) fn of_returning(
         graph: &SsaGraph,
         live_out: &ReturnReach,
-        (result, tails): (Option<CanonicalStorageId>, &[(ValueId, ByteMask)]),
+        exits: ExitReads<'_>,
         (ignored, context): (&BTreeSet<UseSite>, Option<&crate::SourceMachineContext>),
     ) -> Self {
-        let returned = live_out.iter().map(|value| {
-            let storage = graph.value(value).and_then(|value| value.canonical_storage);
-            let mask = match (storage, result) {
-                (Some(storage), Some(result)) if storage.location() == result.location() => {
-                    ByteMask::whole(result.size.min(storage.size))
-                }
-                _ => ByteMask::All,
-            };
-            (value, mask)
+        let hands_back = |value: ValueId| {
+            let storage = graph.value(value)?.canonical_storage?;
+            let result = exits.result?;
+            (storage.location() == result.location())
+                .then(|| ByteMask::whole(result.size.min(storage.size)))
+        };
+        let returned = live_out.iter().filter_map(|value| match hands_back(value) {
+            Some(_) if exits.unread => None,
+            mask => Some((value, mask.unwrap_or(ByteMask::All))),
         });
         let effects = graph
             .insts
@@ -155,10 +175,15 @@ impl DemandedBytes {
                     .filter(read)
                     .map(move |(_, input)| (*input, mask))
             });
-        let roots = returned.chain(tails.iter().copied()).chain(effects);
-        let closure = crate::bytes::closure_of(graph, roots).bytes;
+        let whole = |(value, mask)| (value, mask, crate::edge_fold::ALL);
+        let passed = exits.passed.iter().copied();
+        let mut walk = crate::bytes::Walk::new(graph, None);
+        let roots = (returned.chain(exits.tails.iter().copied()))
+            .chain(passed.clone().filter(|_| !exits.unread))
+            .chain(effects);
+        walk.grow(roots.map(whole));
         let mut bytes = vec![0; graph.values.len()];
-        for (value, mask) in closure.iter() {
+        for (value, mask) in walk.bytes().iter() {
             if let Some(slot) = bytes.get_mut(value.0 as usize) {
                 *slot = match mask {
                     ByteMask::Bytes(bytes) => *bytes,
@@ -166,12 +191,26 @@ impl DemandedBytes {
                 };
             }
         }
-        Self { bytes }
+        let mut printed = crate::dense::IdSet::default();
+        if exits.unread {
+            let returned = live_out
+                .iter()
+                .filter_map(|value| Some((value, hands_back(value)?)));
+            walk.grow(returned.chain(passed).map(whole));
+            let unread = |value: &ValueId| bytes.get(value.0 as usize) == Some(&0);
+            printed.extend(walk.bytes().keys().filter(unread));
+        }
+        Self { bytes, printed }
     }
 
     /// The bytes of `value` something reads, bit `b` for byte `b`.
     pub fn bytes(&self, value: ValueId) -> u64 {
         self.bytes.get(value.0 as usize).copied().unwrap_or(0)
+    }
+
+    /// Whether `value` was measured and nothing reads a byte of it, a printed return included.
+    pub fn is_unread(&self, value: ValueId) -> bool {
+        self.bytes.get(value.0 as usize) == Some(&0) && !self.printed.contains(value)
     }
 }
 
@@ -313,6 +352,165 @@ mod tests {
         assert!(released(R2ILOp::Return {
             target: reg(0x288, 8),
         }));
+    }
+
+    /// `movzx rax, cl; mov rsi, rdx; ret`: under the assumption that no call reads RAX both RCX and RDX
+    /// are unread; with the printed return a read, RDX alone still is.
+    #[test]
+    fn a_printed_return_is_a_read_beside_an_assumed_unread_result() {
+        let block = R2ILBlock {
+            addr: 0x1000,
+            size: 4,
+            ops: vec![
+                R2ILOp::IntZExt {
+                    dst: reg(0, 8),
+                    src: reg(0x8, 1),
+                },
+                R2ILOp::Copy {
+                    dst: reg(0x30, 8),
+                    src: reg(0x10, 8),
+                },
+                R2ILOp::Return {
+                    target: reg(0x288, 8),
+                },
+            ],
+            ..R2ILBlock::default()
+        };
+        let function = SSAFunction::from_blocks_raw(&[block], Some(&x86_64_arch())).expect("ssa");
+        let graph = SsaGraph::from_function(&function);
+        let rax = |size| crate::CanonicalStorageId {
+            space: crate::CanonicalStorageSpace::Register,
+            offset: 0,
+            size,
+        };
+        let live_out = ReturnReach::over(&function, &graph, &[rax(8)]);
+        let none = BTreeSet::new();
+        let demand = |unread, passed| {
+            let exits = ExitReads {
+                result: Some(rax(8)),
+                unread,
+                passed,
+                ..ExitReads::default()
+            };
+            DemandedBytes::of_returning(&graph, &live_out, exits, (&none, None))
+        };
+        let inputs = |index: usize| graph.inputs(graph.insts[index].id)[0];
+        let ops = (graph.insts.iter())
+            .enumerate()
+            .filter_map(|(at, inst)| match graph.op(inst.id) {
+                Some(SSAOp::IntZExt { .. } | SSAOp::Copy { .. }) => Some(inputs(at)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [returned, kept] = ops[..] else {
+            panic!("two operations: {ops:?}")
+        };
+        let assumed = demand(true, &[]);
+        assert!(!assumed.is_unread(returned) && assumed.is_unread(kept));
+        assert_eq!(assumed.bytes(returned), 0, "no call reads it");
+        let read = demand(false, &[]);
+        assert!(!read.is_unread(returned) && read.is_unread(kept));
+        assert_eq!(read.bytes(returned), 1, "a call may read it");
+        // What a tail hands back is read as a returned value is: by a call, or by the text alone.
+        let passed = [(kept, ByteMask::whole(4))];
+        for (unread, bytes) in [(false, 0xf), (true, 0)] {
+            let demand = demand(unread, &passed);
+            assert_eq!((demand.bytes(kept), demand.is_unread(kept)), (bytes, false));
+        }
+    }
+
+    /// A walk grown by one root after another reaches what one walk of both does.
+    #[test]
+    fn a_walk_grown_twice_reads_what_one_walk_of_both_reads() {
+        let block = R2ILBlock {
+            addr: 0x1000,
+            size: 4,
+            ops: vec![
+                R2ILOp::IntAdd {
+                    dst: reg(0, 8),
+                    a: reg(0x8, 8),
+                    b: reg(0x10, 8),
+                },
+                R2ILOp::Return {
+                    target: reg(0x288, 8),
+                },
+            ],
+            ..R2ILBlock::default()
+        };
+        let function = SSAFunction::from_blocks_raw(&[block], Some(&x86_64_arch())).expect("ssa");
+        let graph = SsaGraph::from_function(&function);
+        let add = (graph.insts.iter())
+            .find(|inst| matches!(graph.op(inst.id), Some(SSAOp::IntAdd { .. })))
+            .expect("the sum");
+        let (sum, term) = (add.output.expect("a value"), graph.inputs(add.id)[0]);
+        let root = |mask| [(sum, ByteMask::Bytes(mask), crate::edge_fold::ALL)];
+        let read = |walk: &crate::bytes::Walk<'_, '_>| {
+            (
+                walk.bytes().get(sum).copied(),
+                walk.bytes().get(term).copied(),
+            )
+        };
+        let mut grown = crate::bytes::Walk::new(&graph, None);
+        grown.grow(root(0x1));
+        let low = Some(ByteMask::Bytes(0x1));
+        assert_eq!(read(&grown), (low, low));
+        grown.grow(root(0x8));
+        let mut once = crate::bytes::Walk::new(&graph, None);
+        once.grow(root(0x9));
+        assert_eq!(read(&grown), read(&once));
+        assert_eq!(
+            read(&grown).1,
+            Some(ByteMask::Bytes(0xf)),
+            "a carry reads every byte below"
+        );
+    }
+
+    /// A merge read again under one more in-edge, none of its bytes new, reads that edge's input too.
+    #[test]
+    fn a_walk_grown_by_an_in_edge_alone_reads_that_edge_s_input() {
+        let arm = |addr, from| {
+            let mut block = R2ILBlock::new(addr, 4);
+            block.push(R2ILOp::Copy {
+                dst: reg(0, 8),
+                src: reg(from, 8),
+            });
+            block.push(R2ILOp::Branch {
+                target: Varnode::constant(0x100c, 8),
+            });
+            block
+        };
+        let mut entry = R2ILBlock::new(0x1000, 4);
+        entry.push(R2ILOp::CBranch {
+            target: Varnode::constant(0x1008, 8),
+            cond: reg(0x200, 1),
+        });
+        let mut merge = R2ILBlock::new(0x100c, 4);
+        merge.push(R2ILOp::Return {
+            target: reg(0x288, 8),
+        });
+        let blocks = [entry, arm(0x1004, 0x8), arm(0x1008, 0x10), merge];
+        let function = SSAFunction::from_blocks_raw(&blocks, Some(&x86_64_arch())).expect("ssa");
+        let graph = SsaGraph::from_function(&function);
+        let phi = (graph.insts.iter())
+            .find(|inst| {
+                matches!(inst.payload, crate::graph::InstPayload::Phi { .. })
+                    && inst.output.is_some_and(|value| graph.var(value).size == 8)
+            })
+            .expect("rax merges");
+        let (merged, inputs) = (phi.output.expect("a value"), graph.inputs(phi.id));
+        let mut folds = crate::edge_fold::EdgeFolds::new(&graph);
+        let mut walk = crate::bytes::Walk::new(&graph, Some(&mut folds));
+        // A root of no byte, or read under no in-edge, is no read.
+        walk.grow([(merged, ByteMask::NONE, 0b01), (merged, ByteMask::All, 0)]);
+        assert!(walk.bytes().get(merged).is_none());
+        walk.grow([(merged, ByteMask::All, 0b01)]);
+        let read = |walk: &crate::bytes::Walk<'_, '_>| {
+            [inputs[0], inputs[1]].map(|input| walk.bytes().get(input).is_some())
+        };
+        assert_eq!(read(&walk), [true, false]);
+        walk.grow([(merged, ByteMask::All, 0b11)]);
+        assert_eq!(read(&walk), [true, true]);
+        assert_eq!(walk.closure().under.get(merged), Some(&0b11));
     }
 
     /// A call that ends the body names its exit only where a statement proves its "never": none,

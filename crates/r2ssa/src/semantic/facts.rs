@@ -947,12 +947,15 @@ pub struct SourceCallBoundaryFact {
     /// Why nothing decides this call comes back, where the walk kept the code after it anyway (D797).
     pub may_not_return: Option<r2source::ReturnUnknown>,
     pub result_kind: Option<SourceCallResult>,
+    /// How many low bytes of `result_kind`'s one register the callee's own header fills
+    /// (`SourceFunctionInterface::fills`, D1007); none where no callee's interface says.
+    pub callee_fills: Option<u32>,
     /// Result lanes the call may change that no contract states (S36), or that a minted contract leaves
     /// `Unproven` (D212): what the call leaves there is a result no one states, never no value.
     pub unstated_lanes: Box<[crate::CanonicalStorageId]>,
     /// The carrier an unstated result is spelled in: the callee header's, else the convention's
     /// integer lane (D201). None where no lane is unstated.
-    pub unstated_carrier: Option<r2source::SourceResultSeed>,
+    pub unstated_carrier: Option<r2source::ResultPlace>,
     pub arguments: Vec<SourceCallArgumentFact>,
     /// The positions the callee's interface or statement says it ignores (holes, D165): each is
     /// passed as a typed residual, so the value reaching it is no read and holds nothing live.

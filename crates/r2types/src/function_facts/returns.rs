@@ -235,9 +235,9 @@ impl ReturnTypeFact {
         let context = source.machine_context();
         let unproven = (context.function_interface())
             .and_then(r2ssa::SourceFunctionInterface::unproven_result);
-        let seed = unproven
-            .and_then(r2ssa::SourceUnprovenResult::seed)
-            .map(|seed| seed.bits);
+        let seed = (context.function_interface())
+            .and_then(r2ssa::SourceFunctionInterface::header_place)
+            .map(|place| place.bits);
         let cause = unproven.and_then(|result| UnprovenCause::of(result.causes()));
         Self::unproven_at(source, seed, cause, false)
     }
@@ -426,13 +426,12 @@ fn written_bits(interface: &r2ssa::SourceFunctionInterface) -> Option<u32> {
 
 /// The width a register result's returns write: its logical value's, within the storage word.
 fn written_width(interface: &r2ssa::SourceFunctionInterface) -> Option<u32> {
-    let r2ssa::SourceFunctionReturn::Register { storage } = interface.return_kind() else {
-        return None;
-    };
-    let whole = storage.size.saturating_mul(8);
-    let logical = (interface.return_logical_value())
-        .and_then(|value| u32::try_from(value.carrier().size_bits()).ok());
-    Some(logical.map_or(whole, |bits| bits.min(whole)))
+    matches!(
+        interface.return_kind(),
+        r2ssa::SourceFunctionReturn::Register { .. }
+    )
+    .then(|| interface.result_place().map(|place| place.bits))
+    .flatten()
 }
 
 /// The width a read integer result is decided at (R3, D721): the body's written width, exact for a

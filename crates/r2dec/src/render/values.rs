@@ -1576,6 +1576,13 @@ impl<'a> Values<'a> {
 
     /// An entry register no parameter admits, which C cannot read, as r2ssa states what it holds.
     fn entry_read(&self, value: ValueId, ty: &MachineType) -> Option<CExpr> {
+        // No byte of it is demanded: a lane write's base, whose bytes no reader can tell apart.
+        let demanded = self.artifact.facts().demanded.as_ref();
+        if demanded.is_some_and(|demanded| demanded.is_unread(value))
+            && let Some(zero) = terms::zero(ty)
+        {
+            return Some(zero);
+        }
         let (residual, cause) = entry_causes(self.artifact.entry_register_supply(value)?);
         let read = crate::prelude::residual(&terms::c_type(ty)?, residual)?;
         self.unassigned_read(value, cause, ty);
@@ -2353,7 +2360,7 @@ impl<'a> Values<'a> {
             (r2source::SourceFunctionReturn::Register { storage }, Some((carried, class)))
                 if storage == *carried =>
             {
-                let carrier = r2types::storage_class(self.artifact, storage);
+                let carrier = r2types::result_class(self.artifact, storage);
                 let own = match decided {
                     Some(CType::Void) => return None,
                     Some(decided) => r2types::agreed_class(
@@ -2365,6 +2372,12 @@ impl<'a> Values<'a> {
                         _ => return None,
                     },
                 };
+                // A tail whose callee's header fills less than this function's place is no return of it.
+                let place = (self.artifact.machine_context().function_interface())
+                    .and_then(r2source::SourceFunctionInterface::result_place)?;
+                if plan.fills.is_some_and(|bytes| bytes * 8 < place.bits) {
+                    return None;
+                }
                 let call = self.call_expr(inst, plan).ok()?;
                 // The function's caller reads the bytes r2ssa says its declared result occupies.
                 let demanded = (self.artifact.machine_context().function_interface())
@@ -2428,6 +2441,17 @@ impl<'a> Values<'a> {
             }
             return Some(vec![CStmt::Expr(call)]);
         };
+        // The callee's header names another register: the call fills no byte this value reads.
+        if plan.fills == Some(0) {
+            let ty = terms::c_type(held)?;
+            let unfilled =
+                crate::prelude::residual(&ty, crate::prelude::ResidualCause::UnspecifiedAbove)?;
+            (self.graph.def_inst(*result))
+                .into_iter()
+                .for_each(|def| self.mark(def));
+            self.defines(*result);
+            return Some(vec![CStmt::Expr(call), assign(*name, unfilled)]);
+        }
         let demanded = (self.artifact.facts().demanded.as_ref())
             .map_or(u64::MAX, |demanded| demanded.bytes(*result));
         let value = fit(
@@ -2435,6 +2459,16 @@ impl<'a> Values<'a> {
             class,
             held,
         )?;
+        let unproven = (plan.declared.as_ref())
+            .and_then(|declared| declared.ret.as_ref()?.prelude())
+            == Some(r2types::PreludeTypedef::ResultCarrier);
+        let filled = class
+            .width_bits()
+            .min(plan.fills.map_or(u32::MAX, |bytes| bytes * 8));
+        let value = match unproven && demanded.checked_shr(filled / 8) > Some(0) {
+            true => calls::unfilled_above(value, filled, held)?,
+            false => value,
+        };
         if let Some(def) = self.graph.def_inst(*result) {
             self.mark(def);
         }
@@ -2732,8 +2766,14 @@ impl<'a> Values<'a> {
         inputs.len() >= 2 && told.len() == inputs.len() && !inputs.contains(value)
     }
 
-    /// What the return ending `addr` hands back as `ty`: `None` where the facts do not state it.
-    pub(super) fn returned(&self, addr: u64, ty: Option<&CType>) -> Option<Option<CExpr>> {
+    /// What the return ending `addr` hands back as `ty`, an unproven result as its `place` bits:
+    /// `None` where the facts do not state it.
+    pub(super) fn returned(
+        &self,
+        addr: u64,
+        ty: Option<&CType>,
+        place: Option<u32>,
+    ) -> Option<Option<CExpr>> {
         self.attempt();
         let (inst, op) = self.terminator(addr)?;
         if !matches!(op, SSAOp::Return { .. }) {
@@ -2763,19 +2803,23 @@ impl<'a> Values<'a> {
                     SemanticObligationComponent::RegisterSlot { storage, .. }
                         if o.id.kind == SemanticObligationKind::ReturnValue =>
                     {
-                        r2types::storage_class(self.artifact, storage)
+                        r2types::result_class(self.artifact, storage)
                     }
                     _ => None,
                 });
+        // An unproven result leaves the float register as its bits, never as a number (D1007).
+        let float = matches!(carrier, Some(MachineType::Float { .. }));
+        let as_bits = place.filter(|_| float);
         // The C return type says which register C returns in: a decided type, else the machine
         // word, which is right only where the convention returns the value in a general register.
-        let (ty, class) = match ty {
-            Some(CType::Void) => return Some(None),
-            Some(ty) => (
+        let (ty, class) = match (ty, as_bits) {
+            (Some(CType::Void), _) => return Some(None),
+            (Some(ty), Some(bits)) => (ty.clone(), r2types::passed_class(ty, bits)?),
+            (Some(ty), None) => (
                 ty.clone(),
                 r2types::agreed_class(r2types::passed_class(ty, held.width_bits()), carrier)?,
             ),
-            None => match carrier? {
+            (None, _) => match carrier? {
                 class @ MachineType::Integer { .. } => (super::word_type(self.ptr_bits), class),
                 _ => return None,
             },

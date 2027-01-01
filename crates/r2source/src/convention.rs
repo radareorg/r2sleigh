@@ -515,6 +515,17 @@ impl ConventionModel {
         self.index.results
     }
 
+    /// The whole register the float lane is the low part of, as a call kills it: `xmm0` for a lane
+    /// of 8 bytes. The lane itself where the convention kills no wider one. O(killed).
+    pub fn float_register(&self) -> Option<CanonicalStorageId> {
+        let float = self.results().float?;
+        let whole = (self.killed.iter())
+            .map(LaneSet::narrowed)
+            .filter(|held| held.space == float.space && held.offset == float.offset)
+            .filter(|held| held.size <= 16);
+        whole.chain([float]).max_by_key(|held| held.size)
+    }
+
     /// The integer result register, where the convention names one.
     pub const fn result(&self) -> Option<CanonicalStorageId> {
         self.index.results.integer
@@ -940,6 +951,27 @@ mod tests {
         assert_eq!(model.clobbered(), Some(&clobbered[..]));
         assert_eq!(model.call_reads(), Some(&clobbered[1..]));
         assert_eq!(model.result_reads(), Some(&[register(0, 8)][..]));
+    }
+
+    /// The float register is the widest killed one, of at most 16 bytes, the lane is the low part of.
+    #[test]
+    fn the_float_register_is_the_killed_one_its_lane_is_the_low_part_of() {
+        let lane = register(0x1200, 8);
+        let held = |killed: &[CanonicalStorageId]| {
+            let model = testing::model(ConventionId::SysVAmd64).result(SlotClass::Float, lane);
+            model
+                .killed(killed.iter().copied())
+                .build()
+                .float_register()
+        };
+        let (whole, beside) = (register(0x1200, 16), register(0x1240, 16));
+        assert_eq!(held(&[whole, beside]), Some(whole));
+        assert_eq!(held(&[beside]), Some(lane), "another register's");
+        assert_eq!(held(&[register(0x1200, 4)]), Some(lane), "a narrower one");
+        assert_eq!(held(&[lane]), Some(lane), "the lane itself");
+        assert_eq!(held(&[register(0x1200, 32)]), Some(lane), "past 16 bytes");
+        let none = ConventionModel::new(parts(&[0x38], &[], &[])).expect("a model");
+        assert_eq!(none.float_register(), None);
     }
 
     /// Ambiguous positions refuse the model. A contradictory effect refuses only the effect, so

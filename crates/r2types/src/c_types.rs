@@ -15,7 +15,7 @@ mod formals;
 pub(crate) use formals::integer;
 pub use formals::{
     FormalClass, FormalClasses, ResultHeader, agreed_class, argument_class, held_as, passed_class,
-    storage_class,
+    result_class, storage_class,
 };
 
 /// One entry of [`CTypeFacts`], by its position.

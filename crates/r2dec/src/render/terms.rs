@@ -589,6 +589,17 @@ fn flag(op: MachineArithmeticFlagOp, bits: u32, left: CExpr, right: CExpr) -> Op
     Some(Helper::flag(op, bits)?.call(vec![cast(ty.clone(), left), cast(ty, right)]))
 }
 
+/// An integer zero of class `ty`; none for a float.
+pub(super) fn zero(ty: &MachineType) -> Option<CExpr> {
+    let MachineType::Integer { width_bits, .. } = ty else {
+        return None;
+    };
+    match wide(*width_bits) {
+        true => wide_zero_extend(64, *width_bits, CExpr::UIntLit(0)),
+        false => Some(cast(integer(*width_bits)?, CExpr::UIntLit(0))),
+    }
+}
+
 /// A cast of a value of `from` to `to`.
 fn convert(
     kind: MachineCastKind,
@@ -1300,6 +1311,27 @@ mod tests {
                 right: by,
             },
         )
+    }
+
+    /// A zero is spelled at its own width, past C's integers by the helper that widens; a float has
+    /// none.
+    #[test]
+    fn a_zero_is_an_integer_s_at_its_own_width() {
+        let integer = |width_bits| MachineType::Integer {
+            width_bits,
+            signedness: r2ssa::MachineSignedness::Unsigned,
+        };
+        let low = super::cast(
+            super::integer(64).expect("a C type"),
+            crate::ast::CExpr::UIntLit(0),
+        );
+        assert_eq!(super::zero(&integer(64)), Some(low));
+        assert_eq!(
+            super::zero(&integer(256)),
+            super::wide_zero_extend(64, 256, crate::ast::CExpr::UIntLit(0))
+        );
+        assert!(super::zero(&integer(256)).is_some());
+        assert_eq!(super::zero(&MachineType::Float { width_bits: 64 }), None);
     }
 
     #[test]

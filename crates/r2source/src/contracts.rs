@@ -546,10 +546,10 @@ pub enum SourceResultCause {
     Unstated,
 }
 
-/// What the direct paths of a body prove of an unproven result: the convention's carrier at the
-/// width those paths write; the start of a cycle's fixpoint. It states no C sign (RULING 1.7).
+/// Where a result is: its register, the low bits the body fills there and what stands above them
+/// (doc/adr-result-side.md, "The place of a result"). It states no C sign (RULING 1.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-pub struct SourceResultSeed {
+pub struct ResultPlace {
     pub slot: CanonicalStorageId,
     pub bits: u32,
     /// What every such path leaves above `bits`.
@@ -560,14 +560,14 @@ pub struct SourceResultSeed {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct SourceUnprovenResult {
     causes: Box<[SourceResultCause]>,
-    seed: Option<SourceResultSeed>,
+    seed: Option<ResultPlace>,
 }
 
 impl SourceUnprovenResult {
     /// The result those causes leave unproven, or `None` where there are none.
     pub fn of(
         causes: impl IntoIterator<Item = SourceResultCause>,
-        seed: Option<SourceResultSeed>,
+        seed: Option<ResultPlace>,
     ) -> Option<Self> {
         let causes: BTreeSet<_> = causes.into_iter().collect();
         (!causes.is_empty()).then(|| Self {
@@ -580,7 +580,7 @@ impl SourceUnprovenResult {
         &self.causes
     }
 
-    pub const fn seed(&self) -> Option<SourceResultSeed> {
+    pub const fn seed(&self) -> Option<ResultPlace> {
         self.seed
     }
 }
@@ -2313,7 +2313,7 @@ impl SourceFunctionInterface {
     /// What a cycle's fixpoint assumes of a member: its parameters as stated, and the result
     /// `seed` states or none (doc/adr-resolved-bodies.md, "A cycle's results").
     #[must_use]
-    pub fn assumed(mut self, seed: Option<SourceResultSeed>) -> Self {
+    pub fn assumed(mut self, seed: Option<ResultPlace>) -> Self {
         self.unproven_result = None;
         self.return_kind = SourceFunctionReturn::Unproven;
         self.return_logical_value = None;
@@ -2327,30 +2327,63 @@ impl SourceFunctionInterface {
         self
     }
 
-    /// The integer result this interface states, as a seed would: its carrier and width.
-    pub fn stated_result(&self) -> Option<SourceResultSeed> {
+    /// The one place of a result in one register: the register a return names at its value's width,
+    /// else what the direct paths of an unproven one fill. O(1).
+    pub fn result_place(&self) -> Option<ResultPlace> {
         let SourceFunctionReturn::Register { storage } = self.return_kind else {
-            return None;
+            return self.unproven_result.as_ref()?.seed();
         };
-        let logical = self.return_logical_value?;
-        let held = self
-            .type_graph
-            .as_ref()?
-            .types()
-            .get(usize::try_from(logical.type_id()).ok()?)?;
-        if !held.kind().is_integer() {
-            return None;
-        }
-        Some(SourceResultSeed {
+        let whole = storage.size.saturating_mul(8);
+        let logical = (self.return_logical_value)
+            .and_then(|value| u32::try_from(value.carrier().size_bits()).ok());
+        Some(ResultPlace {
             slot: storage,
-            bits: u32::try_from(held.size_bits()).ok()?,
+            bits: logical.map_or(whole, |bits| bits.min(whole)),
             above: self.result_above,
         })
     }
 
+    /// The place this function's header is spelled in: its result's, else the integer carrier of an
+    /// unproven one, which states no byte of another register.
+    pub fn header_place(&self) -> Option<ResultPlace> {
+        self.result_place().or_else(|| {
+            let carriers = (self.result_carriers())
+                .filter(|_| self.return_kind == SourceFunctionReturn::Unproven)?;
+            Some(ResultPlace {
+                slot: carriers.integer,
+                bits: carriers.integer.size.saturating_mul(8),
+                above: SourceAbove::Undefined,
+            })
+        })
+    }
+
+    /// The low bytes of `storage` this function's header fills: none of another register.
+    pub fn fills(&self, storage: CanonicalStorageId) -> Option<u32> {
+        let place = self.header_place()?;
+        Some(
+            match (place.slot.location() == storage.location(), place.above) {
+                (false, _) => 0,
+                (true, SourceAbove::Undefined) => storage.size.min(place.bits / 8),
+                (true, _) => storage.size.min(place.slot.size),
+            },
+        )
+    }
+
+    /// The place of the integer result this interface states; none for a float or an unproven one.
+    pub fn stated_result(&self) -> Option<ResultPlace> {
+        let SourceFunctionReturn::Register { .. } = self.return_kind else {
+            return None;
+        };
+        let logical = usize::try_from(self.return_logical_value?.type_id()).ok()?;
+        let held = self.type_graph.as_ref()?.types().get(logical)?;
+        (held.kind().is_integer())
+            .then(|| self.result_place())
+            .flatten()
+    }
+
     /// Return `seed.slot`, read at its `bits`: an integer the graph names at that width, else an
     /// unsigned one it gains (RULING 1.7: r2types owns the sign). A seed its slot cannot hold is none.
-    fn state_result(&mut self, seed: SourceResultSeed) {
+    fn state_result(&mut self, seed: ResultPlace) {
         let kind = SourceTypeKind::UnsignedInteger;
         let bits = u64::from(seed.bits);
         let graph = self.type_graph.as_ref();
@@ -3565,6 +3598,62 @@ mod tests {
         assert_eq!(row.may_read_past_with(None), None);
     }
 
+    /// A result has one place: a stated one its register at its value's width, an unproven one its
+    /// seed, and only a header spells the integer carrier where neither is known (D1007).
+    #[test]
+    fn a_result_has_one_place_and_a_header_fills_its_bytes() {
+        let (rax, xmm0) = (register_storage(0, 8), register_storage(0x1200, 16));
+        let void = exact_return_interface(b"place", ConventionId::SysVAmd64, []);
+        let place = |above| ResultPlace {
+            slot: rax,
+            bits: 32,
+            above,
+        };
+        let stated = |above| void.clone().assumed(Some(place(above)));
+        let open = stated(SourceAbove::Undefined);
+        assert_eq!(open.result_place(), Some(place(SourceAbove::Undefined)));
+        assert_eq!(open.stated_result(), open.result_place());
+        assert_eq!(open.header_place(), open.result_place());
+        assert_eq!(open.fills(rax), Some(4));
+        assert_eq!(open.fills(register_storage(0, 2)), Some(2));
+        assert_eq!(open.fills(xmm0), Some(0), "another register");
+        assert_eq!(stated(SourceAbove::Zero).fills(rax), Some(8));
+
+        let carriers = SourceResultCarriers {
+            integer: rax,
+            float: Some(xmm0),
+            second: None,
+            integer_undefined: false,
+            float_second: None,
+            float_unwritten: false,
+        };
+        let unproven = void.clone().assumed(None).with_result_carriers(carriers);
+        assert_eq!(unproven.result_place(), None);
+        let header = unproven.header_place().expect("the integer carrier");
+        assert_eq!((header.slot, header.bits), (rax, 64));
+        assert_eq!(
+            (unproven.fills(rax), unproven.fills(xmm0)),
+            (Some(8), Some(0))
+        );
+        let seed = ResultPlace {
+            slot: xmm0,
+            bits: 128,
+            above: SourceAbove::Undefined,
+        };
+        let cause = SourceUnprovenResult::of([SourceResultCause::Unstated], Some(seed));
+        let seeded = unproven.with_unproven_result(cause.expect("a cause"));
+        assert_eq!(seeded.header_place(), Some(seed));
+        assert_eq!((seeded.fills(rax), seeded.fills(xmm0)), (Some(0), Some(16)));
+        assert_eq!(
+            seeded.stated_result(),
+            None,
+            "an unproven result states none"
+        );
+
+        let void = void.with_result_carriers(carriers);
+        assert_eq!((void.header_place(), void.fills(rax)), (None, None));
+    }
+
     fn exact_return_interface(
         revision: &[u8],
         convention: ConventionId,
@@ -3660,7 +3749,7 @@ mod tests {
         let slot = register_storage(0, 4);
         let assumed = |bits| {
             let above = SourceAbove::Undefined;
-            let seed = SourceResultSeed { slot, bits, above };
+            let seed = ResultPlace { slot, bits, above };
             let member = exact_return_interface(b"member", ConventionId::SysVAmd64, []);
             (member.assumed(Some(seed)), seed)
         };

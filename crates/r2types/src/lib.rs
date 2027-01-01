@@ -27,7 +27,7 @@ pub(crate) use facts::{SignatureCertificate, is_generic_signature_type};
 pub use c_types::{
     CTypeBasis, CTypeEntry, CTypeFacts, CTypeSeeds, ClassAtWidthCause, EntryId, FormalClass,
     FormalClasses, ResultHeader, agreed_class, argument_class, class_type, held_as, passed_class,
-    storage_class,
+    result_class, storage_class,
 };
 pub use callee::{
     CalleeClass, CalleeIdentity, CalleeIdentityContext, CalleeIdentityKey, CalleeResolutionFacts,

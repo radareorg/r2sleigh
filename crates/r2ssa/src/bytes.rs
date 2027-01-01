@@ -410,76 +410,122 @@ pub(crate) fn closure_under(
 
 /// The closure's walk; with no `folds` every input is read however its block is entered, which
 /// over-reads and never under-reads.
-fn walk(
-    graph: &SsaGraph,
+fn walk<'g>(
+    graph: &'g SsaGraph,
     roots: impl IntoIterator<Item = (ValueId, ByteMask, crate::edge_fold::Edges)>,
-    mut folds: Option<&mut crate::edge_fold::EdgeFolds<'_>>,
+    folds: Option<&mut crate::edge_fold::EdgeFolds<'g>>,
 ) -> Closure {
-    let width = |value: ValueId| {
-        graph
-            .value(value)
-            .map_or(ByteMask::All, |value| ByteMask::whole(value.var.size))
-    };
-    let mut bytes: crate::dense::IdMap<ValueId, ByteMask> = crate::dense::IdMap::default();
-    let mut under: crate::dense::IdMap<ValueId, crate::edge_fold::Edges> =
-        crate::dense::IdMap::default();
-    let mut parents = crate::dense::IdMap::default();
-    let mut pending = VecDeque::new();
-    for (value, mask, read) in roots {
-        let mask = mask.intersection(width(value));
-        if mask.is_empty() || read == 0 {
-            continue;
-        }
-        let entry = bytes.get_or_insert_with(value, || ByteMask::NONE);
-        let before = *entry;
-        *entry = before.union(mask);
-        let edges = under.get_or_insert_with(value, || 0);
-        let grown = *edges | read;
-        if *entry != before || grown != *edges {
-            *edges = grown;
-            pending.push_back(value);
+    let mut walk = Walk::new(graph, folds);
+    walk.grow(roots);
+    walk.closure()
+}
+
+/// A closure being walked: more roots grow it from where it stands, so one reached twice costs
+/// only the bytes it gains.
+pub(crate) struct Walk<'f, 'g> {
+    graph: &'g SsaGraph,
+    folds: Option<&'f mut crate::edge_fold::EdgeFolds<'g>>,
+    bytes: crate::dense::IdMap<ValueId, ByteMask>,
+    under: crate::dense::IdMap<ValueId, crate::edge_fold::Edges>,
+    parents: crate::dense::IdMap<ValueId, ValueId>,
+}
+
+impl<'f, 'g> Walk<'f, 'g> {
+    pub(crate) fn new(
+        graph: &'g SsaGraph,
+        folds: Option<&'f mut crate::edge_fold::EdgeFolds<'g>>,
+    ) -> Self {
+        Self {
+            graph,
+            folds,
+            bytes: crate::dense::IdMap::default(),
+            under: crate::dense::IdMap::default(),
+            parents: crate::dense::IdMap::default(),
         }
     }
-    while let Some(value) = pending.pop_front() {
-        let observed = bytes.get(value).copied().unwrap_or(ByteMask::NONE);
-        let read_under = under.get(value).copied().unwrap_or(crate::edge_fold::ALL);
+
+    /// The bytes reached so far.
+    pub(crate) const fn bytes(&self) -> &crate::dense::IdMap<ValueId, ByteMask> {
+        &self.bytes
+    }
+
+    pub(crate) fn closure(self) -> Closure {
+        Closure {
+            values: self.bytes.keys().collect(),
+            bytes: self.bytes,
+            parents: self.parents,
+            under: self.under,
+        }
+    }
+
+    /// `mask` without the bytes `value` is too narrow to hold.
+    fn held(&self, value: ValueId, mask: ByteMask) -> ByteMask {
+        (self.graph.value(value)).map_or(mask, |value| {
+            mask.intersection(ByteMask::whole(value.var.size))
+        })
+    }
+
+    /// Joins `mask` of `value`, and the in-edges it is read under where they are held, `from` being
+    /// the value that reads it first; whether either grew.
+    fn join(
+        &mut self,
+        value: ValueId,
+        mask: ByteMask,
+        edges: Option<crate::edge_fold::Edges>,
+        from: Option<ValueId>,
+    ) -> bool {
+        let entry = self.bytes.get_or_insert_with(value, || ByteMask::NONE);
+        let before = *entry;
+        *entry = before.union(mask);
+        let grew = *entry != before;
+        if let Some(from) = from.filter(|_| before.is_empty()) {
+            self.parents.insert(value, from);
+        }
+        let rose = edges.is_some_and(|read| {
+            let edges = self.under.get_or_insert_with(value, || 0);
+            let grown = *edges | read;
+            std::mem::replace(edges, grown) != grown
+        });
+        grew || rose
+    }
+
+    /// Reads each root and what it depends on.
+    pub(crate) fn grow(
+        &mut self,
+        roots: impl IntoIterator<Item = (ValueId, ByteMask, crate::edge_fold::Edges)>,
+    ) {
+        let mut pending = VecDeque::new();
+        for (value, mask, read) in roots {
+            let mask = self.held(value, mask);
+            if !mask.is_empty() && read != 0 && self.join(value, mask, Some(read), None) {
+                pending.push_back(value);
+            }
+        }
+        while let Some(value) = pending.pop_front() {
+            self.read_inputs(value, &mut pending);
+        }
+    }
+
+    /// Joins what `value`'s definition reads of each input; an input that grew is pending again.
+    fn read_inputs(&mut self, value: ValueId, pending: &mut VecDeque<ValueId>) {
+        let graph = self.graph;
+        let observed = self.bytes.get(value).copied().unwrap_or(ByteMask::NONE);
+        let under = (self.under.get(value).copied()).unwrap_or(crate::edge_fold::ALL);
         let Some(inst) = graph.def_inst(value).and_then(|inst| graph.inst(inst)) else {
-            continue;
+            return;
         };
         for (index, input, mask) in observed_input_bytes(graph, inst, observed) {
-            let mask = mask.intersection(width(input));
+            let mask = self.held(input, mask);
             if mask.is_empty() {
                 continue;
             }
-            let read = match folds.as_deref_mut() {
-                Some(folds) => folds.read_under(inst, index, input, read_under),
-                None => crate::edge_fold::ALL,
-            };
-            if read == 0 {
-                continue;
-            }
-            let entry = bytes.get_or_insert_with(input, || ByteMask::NONE);
-            let before = *entry;
-            *entry = before.union(mask);
-            if before.is_empty() {
-                parents.insert(input, value);
-            }
             // With no folds every read is under every in-edge: no set is held.
-            let rose = folds.is_some() && {
-                let edges = under.get_or_insert_with(input, || 0);
-                let grown = *edges | read;
-                std::mem::replace(edges, grown) != grown
-            };
-            if *entry != before || rose {
+            let read = (self.folds.as_deref_mut())
+                .map(|folds| folds.read_under(inst, index, input, under));
+            if read != Some(0) && self.join(input, mask, read, Some(value)) {
                 pending.push_back(input);
             }
         }
-    }
-    Closure {
-        values: bytes.keys().collect(),
-        bytes,
-        parents,
-        under,
     }
 }
 

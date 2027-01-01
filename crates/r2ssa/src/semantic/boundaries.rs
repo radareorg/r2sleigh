@@ -1766,7 +1766,7 @@ fn state_unstated_result(
     let integer = model
         .typed_results()
         .integer
-        .map(|slot| r2source::SourceResultSeed {
+        .map(|slot| r2source::ResultPlace {
             slot,
             bits: slot.size.saturating_mul(8),
             above: r2source::SourceAbove::Undefined,
@@ -1897,6 +1897,7 @@ pub(crate) fn collect_source_boundary_facts(
                 .and_then(|identity| function.assumed_exits().unknown_at(identity.instruction())),
             result_kind: None,
             unstated_lanes: Box::default(),
+            callee_fills: None,
             unstated_carrier: None,
             arguments: Vec::new(),
             ignored: Box::default(),
@@ -1923,12 +1924,24 @@ pub(crate) fn collect_source_boundary_facts(
             boundary.convention = Some(interface.convention());
             boundary.variadic = Some(interface.is_variadic());
             boundary.result_kind = Some(interface.result());
+            // In the integer register a narrower result is C's own conversion (D161).
+            let integer = (machine_context.convention()).and_then(|model| model.result());
+            boundary.callee_fills = match interface.result() {
+                SourceCallResult::Register { storage, .. } => interface
+                    .exact_callee_interface()
+                    .and_then(|callee| callee.fills(storage))
+                    .filter(|bytes| {
+                        *bytes == 0
+                            || integer.is_none_or(|slot| slot.location() != storage.location())
+                    }),
+                _ => None,
+            };
             boundary.unstated_lanes = unproven_lanes(machine_context, call_site, interface);
             // The contract states no result: none here, and every killed lane unstated (D330).
             if let SourceCallResult::Unstated { carrier } = interface.result() {
                 boundary.result_kind = None;
                 state_unstated_result(&mut boundary, machine_context, None);
-                let seeded = |seed: r2source::SourceResultSeed| r2source::SourceResultSeed {
+                let seeded = |seed: r2source::ResultPlace| r2source::ResultPlace {
                     slot: carrier,
                     bits: carrier.size.saturating_mul(8),
                     ..seed
@@ -3700,6 +3713,27 @@ mod tests {
             },
         )
         .expect("an artifact")
+    }
+
+    /// A callee nothing states leaves every result lane the call kills unstated, carried in the
+    /// integer register at its whole width.
+    #[test]
+    fn a_call_nothing_states_leaves_its_result_lanes_unstated() {
+        let ops = vec![
+            call(0x2000),
+            R2ILOp::Return {
+                target: Varnode::constant(0, 8),
+            },
+        ];
+        let boundary = floor_call(vec![(0x1000, ops)], false, None);
+        let lanes = boundary.unstated_lanes.iter().copied();
+        assert_eq!(
+            lanes.collect::<BTreeSet<_>>(),
+            BTreeSet::from([reg(RAX), reg(XMM0)])
+        );
+        let carrier = boundary.unstated_carrier.expect("a carrier");
+        assert_eq!((carrier.slot, carrier.bits), (reg(RAX), 64));
+        assert_eq!(carrier.above, r2source::SourceAbove::Undefined);
     }
 
     /// A floor handed on through an indirect call, reading `past` beyond it where it is given.

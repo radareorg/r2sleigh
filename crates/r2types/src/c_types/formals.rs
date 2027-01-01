@@ -61,6 +61,7 @@ pub fn passed_class(ty: &CTypeLike, width_bits: u32) -> Option<MachineType> {
         {
             Some(MachineType::Float { width_bits: *bits })
         }
+        CTypeLike::Int { bits: 128, .. } if width_bits == 128 => Some(integer(128)),
         CTypeLike::Int { .. }
         | CTypeLike::Bool
         | CTypeLike::Pointer(_)
@@ -81,6 +82,21 @@ pub fn storage_class(
     storage: r2source::CanonicalStorageId,
 ) -> Option<MachineType> {
     convention_class(artifact, storage, storage.size * 8)
+}
+
+/// [`storage_class`] of a result's place: a whole vector register is its 128 bits (ROADMAP D1007).
+pub fn result_class(
+    artifact: &r2ssa::SsaArtifact,
+    place: r2source::CanonicalStorageId,
+) -> Option<MachineType> {
+    use r2source::convention::SlotClass;
+    if place.size != 16 {
+        return storage_class(artifact, place);
+    }
+    // The convention's own lane may be the register's low half (`XMM0_Qa`).
+    let lane = r2source::CanonicalStorageId { size: 8, ..place };
+    let class = artifact.machine_context().convention()?.class_of(lane)?;
+    (class == SlotClass::Float).then_some(integer(128))
 }
 
 /// The class a call passes `value` in: its register's, or an outgoing stack slot's integer bits.
@@ -211,7 +227,7 @@ impl SourceOwnedFunctionFacts {
         match declared {
             Some(declared @ CTypeLike::Int { bits, .. })
                 if fact.is_some_and(|fact| fact.decided().is_none())
-                    && matches!(bits, 8 | 16 | 32 | 64) =>
+                    && matches!(bits, 8 | 16 | 32 | 64 | 128) =>
             {
                 ResultHeader::Carrier {
                     declared,
@@ -242,6 +258,9 @@ mod tests {
         let pointer = CTypeLike::Pointer(Box::new(CTypeLike::Void));
         assert_eq!(passed_class(&pointer, 64), Some(integer(64)));
         assert_eq!(passed_class(&CTypeLike::int(32), 128), None);
+        let wide = CTypeLike::int(128);
+        assert_eq!(passed_class(&wide, 128), Some(integer(128)));
+        assert_eq!(passed_class(&wide, 64), Some(integer(64)));
         assert_eq!(passed_class(&CTypeLike::Void, 64), None);
     }
 
@@ -284,6 +303,14 @@ mod tests {
         assert_eq!(class(0x28, 64), None);
         assert_eq!(storage_class(&artifact, register(0x10)), Some(integer(64)));
         assert_eq!(storage_class(&artifact, register(0x20)), Some(DOUBLE));
+        // A whole vector register is its 128 bits; a general one has no such class (D1007).
+        let whole = |offset| r2source::CanonicalStorageId {
+            size: 16,
+            ..register(offset)
+        };
+        assert_eq!(result_class(&artifact, whole(0x20)), Some(integer(128)));
+        assert_eq!(result_class(&artifact, whole(0x10)), None);
+        assert_eq!(result_class(&artifact, register(0x20)), Some(DOUBLE));
     }
 
     #[test]

@@ -620,6 +620,7 @@ fn exact_tail_return_requires_a_complete_matching_source_boundary() {
         may_not_return: None,
         result_kind: Some(r2ssa::SourceCallResult::register(storage)),
         unstated_lanes: Box::default(),
+        callee_fills: None,
         unstated_carrier: None,
         ignored: Box::default(),
         reads_bound: None,
@@ -2614,7 +2615,7 @@ fn low_half_parameters_reading_the_first(unstated: bool) -> Arc<r2ssa::SsaArtifa
     .and_then(|interface| interface.with_return_address_storage(register(0x30)))
     .and_then(|interface| interface.with_stack_pointer_storage(register(0x28)))
     .expect("an exact interface");
-    let seed = r2source::SourceResultSeed {
+    let seed = r2source::ResultPlace {
         slot: register(0x00),
         bits: 64,
         above: r2source::SourceAbove::Undefined,
@@ -2743,7 +2744,7 @@ fn calls_to_an_unstated_callee(
         .collect::<Vec<_>>();
     let prepared = match sites.iter().all(Option::is_none) {
         true => x86_stack_home_prepared(&blocks),
-        false => prepared_at_site_interfaces(&blocks, sites, &signature, callee),
+        false => prepared_at_site_interfaces(&blocks, sites, &signature.interface, callee),
     };
     let mut facts = FunctionFacts::default();
     facts.attach_prepared_decompile_evidence(&prepared);
@@ -2774,7 +2775,7 @@ fn unstated_callee_signature(variadic: bool) -> SourceOwnedCalleeSignature {
 fn prepared_at_site_interfaces(
     blocks: &[R2ILBlock],
     sites: &[Option<r2ssa::SourceCallResult>],
-    signature: &SourceOwnedCalleeSignature,
+    interface: &r2ssa::SourceFunctionInterface,
     callee: UnstatedCallee,
 ) -> r2ssa::SsaArtifact {
     let UnstatedCallee { signed, exact, .. } = callee;
@@ -2817,7 +2818,7 @@ fn prepared_at_site_interfaces(
                 result,
             )
             .and_then(|call| match exact {
-                true => call.with_exact_callee_interface(signature.interface.clone()),
+                true => call.with_exact_callee_interface(interface.clone()),
                 false => Ok(call),
             })
             .expect("the call's interface")
@@ -2858,6 +2859,74 @@ fn every_call_declares_an_unstated_result_as_its_header_does() {
         declared_result_of_an_unstated_callee(Some(unstated), false),
         Some(crate::unproven_result(64))
     );
+}
+
+/// A call whose site states its callee's unproven place, and no signature, declares that place
+/// where it reads the place's register. A read of another register states no width of it (D1007).
+#[test]
+fn an_unsigned_call_declares_the_place_its_callee_fills_in_the_register_it_reads() {
+    let (rax, xmm0) = (register_storage(0x00, 8), register_storage(0x1200, 8));
+    let place = r2source::ResultPlace {
+        slot: rax,
+        bits: 32,
+        above: r2source::SourceAbove::Undefined,
+    };
+    let unproven =
+        r2source::SourceUnprovenResult::of([r2source::SourceResultCause::Unstated], Some(place))
+            .expect("an unproven result");
+    let callee = r2ssa::SourceFunctionInterface::new_exact(
+        b"callee".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [],
+        r2ssa::SourceFunctionReturn::Unproven,
+        [],
+    )
+    .expect("the callee's interface")
+    .with_result_carriers(r2source::SourceResultCarriers {
+        integer: rax,
+        float: Some(xmm0),
+        second: None,
+        integer_undefined: false,
+        float_unwritten: false,
+        float_second: None,
+    })
+    .with_unproven_result(unproven);
+    let mut block = R2ILBlock::new(0x401000, 5);
+    block.stamp_instruction(0, 0x401000);
+    block.push(R2ILOp::Call {
+        target: Varnode::constant(0x402000, 8),
+    });
+    let declared = |storage| {
+        let width = r2source::SourceResultWidth::whole(storage);
+        let prepared = prepared_at_site_interfaces(
+            std::slice::from_ref(&block),
+            &[Some(r2ssa::SourceCallResult::Register { storage, width })],
+            &callee,
+            UnstatedCallee {
+                exact: true,
+                ..UnstatedCallee::signed(false)
+            },
+        );
+        let mut facts = FunctionFacts::default();
+        facts.attach_prepared_decompile_evidence(&prepared);
+        FunctionFacts::apply_callsite_callee_signatures(
+            &prepared,
+            &mut facts.callsites,
+            &BTreeMap::new(),
+            &CalleeResolutionFacts::default(),
+        );
+        let callsite = inst_at(&prepared, 0x401000, 0);
+        let declared = (facts.callsites()).and_then(|facts| facts.declaration(callsite));
+        declared.map(|declared| {
+            (
+                declared.signature.return_type.clone(),
+                declared.unproven_bits,
+            )
+        })
+    };
+    assert_eq!(declared(rax), Some((crate::unproven_result(32), Some(32))));
+    // The fixture's convention names no float result, so that read alone declares nothing.
+    assert_eq!(declared(xmm0), None);
 }
 
 /// One declaration per callee (D350): two calls to an unsigned callee reading different carriers
@@ -3095,7 +3164,7 @@ fn a_declared_import_states_its_signature_only_where_its_interface_agrees() {
         None
     );
     // A result the declaration does not state is the carrier the interface seeds (D330).
-    let seed = r2source::SourceResultSeed {
+    let seed = r2source::ResultPlace {
         slot: rax,
         bits: 64,
         above: r2source::SourceAbove::Undefined,
