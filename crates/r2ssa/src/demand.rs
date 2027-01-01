@@ -191,7 +191,7 @@ pub(crate) fn held_at_exits(graph: &SsaGraph, exits: &[u64]) -> Option<Vec<(Valu
     // The registers an exit past the block's end may read the block's last value of.
     let mut read = IdVec::<BlockId, IdSet<Extent>>::filled(blocks, IdSet::new(extents.len()));
     // The list hands back its least id, so a block waits there under its index from the end.
-    let from_end = |block: BlockId| BlockId::from_index(blocks - 1 - block.index());
+    let from_end = |block: BlockId| BlockId::from_index(blocks - block.index());
     let mut pending = crate::dense::IdWorklist::default();
     for exit in exits {
         let block = graph.block_id_for_addr(*exit)?;
@@ -412,6 +412,14 @@ mod tests {
         Varnode::new(SpaceId::Register, offset, size)
     }
 
+    fn register(offset: u64, size: u32) -> CanonicalStorageId {
+        CanonicalStorageId {
+            space: crate::CanonicalStorageSpace::Register,
+            offset,
+            size,
+        }
+    }
+
     fn x86_64_arch() -> crate::Arch {
         crate::Arch::new(x86_64_arch_spec())
     }
@@ -503,12 +511,7 @@ mod tests {
 
     /// Whether an INSERT gives up its base where a return hands back the 8 bytes at `result`.
     fn releases(function: &SSAFunction, graph: &SsaGraph, result: u64) -> bool {
-        let result = crate::CanonicalStorageId {
-            space: crate::CanonicalStorageSpace::Register,
-            offset: result,
-            size: 8,
-        };
-        let live_out = ReturnReach::over(function, graph, &[result]);
+        let live_out = ReturnReach::over(function, graph, &[register(result, 8)]);
         if !returns_are_named(function, &live_out) {
             return false;
         }
@@ -799,6 +802,66 @@ mod tests {
         assert_eq!(named(exit), (Some(exits), false));
         let falls = BlockTerminator::Fallthrough { next: 0x1004 };
         assert_eq!(named(vec![R2ILOp::Nop]), (Some(falls), true));
+    }
+
+    /// A return register the body never writes has no stated value, so no base is released.
+    #[test]
+    fn a_return_whose_value_is_not_named_releases_nothing() {
+        let returns = R2ILOp::Return {
+            target: reg(0x288, 8),
+        };
+        let (function, graph) = lane_write(vec![returns], None);
+        assert!(releases(&function, &graph, 0));
+        assert!(!releases(&function, &graph, 0x40));
+    }
+
+    /// The prepare stage's own step plans the release its demand allows.
+    #[test]
+    fn the_prepare_stage_releases_a_base_nothing_reads() {
+        let returns = R2ILOp::Return {
+            target: reg(0x288, 8),
+        };
+        let (function, graph) = lane_write(vec![returns], None);
+        let interface = crate::SourceFunctionInterface::new_exact(
+            b"lane-write".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            [],
+            crate::SourceFunctionReturn::Register {
+                storage: register(0, 8),
+            },
+            [],
+        )
+        .expect("an exact interface");
+        let context = crate::SourceMachineContext::from_blocks_with_interfaces(
+            &[],
+            Some(&x86_64_arch()),
+            Some(interface),
+            r2source::SourceMachineRoles::default(),
+            None,
+            Vec::new(),
+        );
+        assert!(!crate::function::release_undemanded_bytes(&function, &context, &graph).is_empty());
+    }
+
+    /// A lane written inside a wider register belongs to that register's extent.
+    #[test]
+    fn a_register_extent_covers_every_lane_of_it() {
+        let copy = |dst: Varnode, src: Varnode| R2ILOp::Copy { dst, src };
+        let (_, graph) = lane_write(
+            vec![
+                copy(reg(0x100, 16), reg(0x200, 16)),
+                copy(reg(0x104, 4), reg(0x204, 4)),
+                R2ILOp::Return {
+                    target: reg(0x288, 8),
+                },
+            ],
+            None,
+        );
+        let extents = register_extents(&graph);
+        for offset in [0x100, 0x200] {
+            let over = (extents.iter()).filter(|extent| extent.overlaps(register(offset + 4, 4)));
+            assert_eq!(over.collect::<Vec<_>>(), [&register(offset, 16)]);
+        }
     }
 
     /// The target of a jump out of the body may take RDX as an argument, and
