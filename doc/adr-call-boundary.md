@@ -1436,7 +1436,7 @@ One "never comes back" fact, with its proof, from `ComesBack` to the C (D379, D3
 
 - r2source. `Never { proof, premises }` and `NeverProof { Declared, Composed, Uncited, NoReturnReached }` live beside `Premise`; `proves()` holds for `Declared` and `Composed` only. The four `noreturn` channels nothing set are deleted.
 - r2engine. `declared_return` grades an uncited row's noreturn `Uncited`; `composed` counts only a proving callee. The walk records each closed call's `Never` and whether it is the callee's or only the site's (a halting argument, an `int 0x29`); `Program::exit_through` replaces `returns_through` (history). `assemble` places each still-closed call in its block, `O(c log b)`.
-- r2ssa. `AssumedExits.sites` is the one list; `assumed()`, `bounded_by(proof)` and `premises()` derive the ledger's counts. `SourceCallBoundaryFact.never` is the site's entry where the call is its block's last. `exits_are_named` names a closed call's exit only for a proven site.
+- r2ssa. `AssumedExits.sites` is the one list; `assumed()`, `bounded_by(proof)` and `premises()` derive the ledger's counts. `SourceCallBoundaryFact.never` is the site's entry where the call is its block's last. `exits_are_named_beside` names a closed call's exit only for a proven site.
 - r2dec. `CallPlan.ends` (the site's proof) ends control; `CallPlan.noreturn` (the callee's proof) is the declaration's attribute. Structuring reads a set of proven call instructions, never a callee's name.
 - `afi` prints `noreturn: true` only for a proof and spells a bound as `noreturn: unproven (…)`.
 
