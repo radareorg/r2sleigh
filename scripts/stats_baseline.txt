@@ -525,23 +525,23 @@ pumasim pdd @ 0x004baf30 | analysed.recomputed | 0
 pumasim pdd @ 0x004baf30 | analysed.reused | 1
 pumasim pdd @ 0x004baf30 | arity.computed | 132
 pumasim pdd @ 0x004baf30 | arity.recomputed | 0
-pumasim pdd @ 0x004baf30 | arity.reused | 1250
-pumasim pdd @ 0x004baf30 | arity_contained | 354
+pumasim pdd @ 0x004baf30 | arity.reused | 1251
+pumasim pdd @ 0x004baf30 | arity_contained | 360
 pumasim pdd @ 0x004baf30 | arity_unchecked | 0
 pumasim pdd @ 0x004baf30 | arity_uncontained | 0
 pumasim pdd @ 0x004baf30 | arity_unwitnessed | 0
-pumasim pdd @ 0x004baf30 | arity_vacuous | 173
+pumasim pdd @ 0x004baf30 | arity_vacuous | 176
 pumasim pdd @ 0x004baf30 | call_boundaries.computed | 547
 pumasim pdd @ 0x004baf30 | call_boundaries.recomputed | 0
 pumasim pdd @ 0x004baf30 | call_boundaries.reused | 11757
-pumasim pdd @ 0x004baf30 | callee_reads.computed | 425
+pumasim pdd @ 0x004baf30 | callee_reads.computed | 435
 pumasim pdd @ 0x004baf30 | callee_reads.recomputed | 0
-pumasim pdd @ 0x004baf30 | callee_reads.reused | 1668
+pumasim pdd @ 0x004baf30 | callee_reads.reused | 1678
 pumasim pdd @ 0x004baf30 | defects | 0
 pumasim pdd @ 0x004baf30 | direct_sites.computed | 4681
 pumasim pdd @ 0x004baf30 | direct_sites.recomputed | 0
 pumasim pdd @ 0x004baf30 | direct_sites.reused | 9362
-pumasim pdd @ 0x004baf30 | frames_built | 532
+pumasim pdd @ 0x004baf30 | frames_built | 542
 pumasim pdd @ 0x004baf30 | rebuilt | 3
 pumasim pdd @ 0x004baf30 | references.computed | 0
 pumasim pdd @ 0x004baf30 | references.recomputed | 0
@@ -564,31 +564,31 @@ pumasim pdd @ 0x004baf30 | survey.recomputed | 0
 pumasim pdd @ 0x004baf30 | survey.reused | 4746
 pumasim pdd @ 0x004baf30 | table_seals | 878
 pumasim pdd @ 0x004baf30 | unwalked | 0
-pumasim pdd @ 0x004baf30 | walked.computed | 8375
+pumasim pdd @ 0x004baf30 | walked.computed | 8386
 pumasim pdd @ 0x004baf30 | walked.recomputed | 0
 pumasim pdd @ 0x004baf30 | walked.reused | 35
 pumasim session: pdd of 50 functions | analysed.computed | 50
 pumasim session: pdd of 50 functions | analysed.recomputed | 0
 pumasim session: pdd of 50 functions | analysed.reused | 50
-pumasim session: pdd of 50 functions | arity.computed | 549
+pumasim session: pdd of 50 functions | arity.computed | 550
 pumasim session: pdd of 50 functions | arity.recomputed | 0
-pumasim session: pdd of 50 functions | arity.reused | 7087
-pumasim session: pdd of 50 functions | arity_contained | 1440
+pumasim session: pdd of 50 functions | arity.reused | 7109
+pumasim session: pdd of 50 functions | arity_contained | 1446
 pumasim session: pdd of 50 functions | arity_unchecked | 1
 pumasim session: pdd of 50 functions | arity_uncontained | 0
 pumasim session: pdd of 50 functions | arity_unwitnessed | 0
-pumasim session: pdd of 50 functions | arity_vacuous | 706
+pumasim session: pdd of 50 functions | arity_vacuous | 709
 pumasim session: pdd of 50 functions | call_boundaries.computed | 1167
 pumasim session: pdd of 50 functions | call_boundaries.recomputed | 0
 pumasim session: pdd of 50 functions | call_boundaries.reused | 16656
-pumasim session: pdd of 50 functions | callee_reads.computed | 1623
+pumasim session: pdd of 50 functions | callee_reads.computed | 1632
 pumasim session: pdd of 50 functions | callee_reads.recomputed | 0
-pumasim session: pdd of 50 functions | callee_reads.reused | 8201
+pumasim session: pdd of 50 functions | callee_reads.reused | 8220
 pumasim session: pdd of 50 functions | defects | 0
 pumasim session: pdd of 50 functions | direct_sites.computed | 6707
 pumasim session: pdd of 50 functions | direct_sites.recomputed | 0
 pumasim session: pdd of 50 functions | direct_sites.reused | 13410
-pumasim session: pdd of 50 functions | frames_built | 2270
+pumasim session: pdd of 50 functions | frames_built | 2279
 pumasim session: pdd of 50 functions | rebuilt | 28
 pumasim session: pdd of 50 functions | references.computed | 1
 pumasim session: pdd of 50 functions | references.recomputed | 0
@@ -611,7 +611,7 @@ pumasim session: pdd of 50 functions | survey.recomputed | 0
 pumasim session: pdd of 50 functions | survey.reused | 7075
 pumasim session: pdd of 50 functions | table_seals | 878
 pumasim session: pdd of 50 functions | unwalked | 0
-pumasim session: pdd of 50 functions | walked.computed | 11368
+pumasim session: pdd of 50 functions | walked.computed | 11378
 pumasim session: pdd of 50 functions | walked.recomputed | 0
 pumasim session: pdd of 50 functions | walked.reused | 145
 vim afb @ 0x1d52a0 | analysed.computed | 0
