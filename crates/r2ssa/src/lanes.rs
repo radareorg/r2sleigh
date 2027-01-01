@@ -63,6 +63,9 @@ pub enum Fill {
 /// path in every case that matters, and the bound keeps the lattice short.
 pub const MOST_WAYS: usize = 4;
 
+/// How many times a byte can rise: to each way it is filled, then to data.
+pub(crate) const HEIGHT: usize = MOST_WAYS + 1;
+
 /// One byte of a value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Byte {
@@ -156,6 +159,20 @@ impl Record {
 /// Two values' bytes on either of two paths, byte by byte.
 pub fn join(a: &[Byte], b: &[Byte]) -> Bytes {
     a.iter().zip(b).map(|(a, b)| a.join(b)).collect()
+}
+
+/// The bytes of a value no path has reached yet: the join's identity.
+pub(crate) fn unreached(size: usize) -> Bytes {
+    vec![Byte::NONE; size]
+}
+
+/// `bytes` once the solve has ended, at `size`: one no path reached is undefined, so never filled.
+pub(crate) fn reached(mut bytes: Bytes, size: usize) -> Bytes {
+    bytes.resize(size, Byte::NONE);
+    for byte in bytes.iter_mut().filter(|byte| **byte == Byte::NONE) {
+        *byte = Byte::fill(Fill::Undefined);
+    }
+    bytes
 }
 
 /// What every operation and phi of a function wrote, by id, as lifted.
@@ -510,6 +527,21 @@ pub fn written_width(bytes: &[Byte], storage: CanonicalStorageId) -> Option<u32>
     Some(width.min(storage.size))
 }
 
+/// How many low bytes of `storage` every way fills: written, or cleared by the instruction. A byte
+/// left from entry is not filled (doc/adr-result-side.md, "The place of a result"). O(bytes).
+pub(crate) fn filled_run(bytes: &[Byte], storage: CanonicalStorageId) -> u32 {
+    let own = |at: usize| home(Some(storage), at as u64);
+    let filled = (bytes.iter().enumerate()).take_while(|(at, byte)| match byte {
+        Byte::Data | Byte::Widened { .. } => true,
+        Byte::Filled(ways) => ways.iter().all(|way| match way {
+            Fill::Zero | Fill::Sign => true,
+            Fill::Undefined => false,
+            Fill::Entry(from) => Some(*from) != own(*at),
+        }),
+    });
+    u32::try_from(filled.count()).unwrap_or(storage.size)
+}
+
 /// Whether no byte holds what a C expression of the function defines: each is undefined, a machine
 /// fill, or, where `entry` is set, `storage`'s own entry byte (doc/adr-scratch-result.md, case 1).
 pub fn defines_nothing(bytes: &[Byte], storage: CanonicalStorageId, entry: bool) -> bool {
@@ -653,6 +685,26 @@ mod tests {
         // A stated extension joined with data on another path is data.
         assert_eq!(widened(true).join(&Byte::Data), Byte::Data);
         assert_eq!(widened(true).join(&widened(false)), Byte::Data);
+    }
+
+    /// The filled bytes run up to the first byte a way leaves undefined or as the caller left it.
+    #[test]
+    fn a_run_of_filled_bytes_ends_at_one_left_from_entry() {
+        let run = |last: Byte| {
+            let low = [
+                Byte::Data,
+                Byte::Widened { sign: false },
+                Byte::fill(Fill::Zero),
+                Byte::fill(at(0x3b)),
+            ];
+            let bytes = (low.into_iter().chain([last])).chain(vec![Byte::Data; 3]);
+            filled_run(&bytes.collect::<Vec<_>>(), rax())
+        };
+        assert_eq!(run(Byte::Data), 8);
+        assert_eq!(run(Byte::fill(at(4))), 4, "its own entry byte");
+        assert_eq!(run(Byte::fill(Fill::Undefined)), 4);
+        let one_way = Byte::fill(Fill::Zero).join(&Byte::fill(at(4)));
+        assert_eq!(run(one_way), 4, "left from entry on one path");
     }
 
     #[test]

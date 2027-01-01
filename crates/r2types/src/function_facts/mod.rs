@@ -790,6 +790,18 @@ fn join_unsigned_declarations(
     }
 }
 
+/// The bits of `storage` the unproven result of `site`'s callee fills, where its interface states
+/// them: a call reading more bytes reads some the callee never defined (D1007).
+fn unproven_place(
+    source: &r2ssa::SsaArtifact,
+    site: r2ssa::CallSiteId,
+    storage: r2ssa::CanonicalStorageId,
+) -> Option<u32> {
+    let callee = source.call_site_interface(site)?.exact_callee_interface()?;
+    let place = callee.unproven_result()?.seed()?;
+    (place.slot.location() == storage.location()).then_some(place.bits)
+}
+
 /// The declaration one call states of a callee no signature states: each argument and its result
 /// at the carrier r2ssa states, as the header of a body nobody typed spells it (D265, D307).
 fn site_declaration(
@@ -818,7 +830,10 @@ fn site_declaration(
     let (return_type, unproven_bits) = match result {
         r2ssa::SourceCallResult::Void => (CTypeLike::Void, None),
         r2ssa::SourceCallResult::Register { storage, .. } => {
-            (carrier(crate::storage_class(source, storage)?)?, None)
+            match unproven_place(source, site, storage) {
+                Some(bits) => (crate::unproven_result(bits), Some(bits)),
+                None => (carrier(crate::result_class(source, storage)?)?, None),
+            }
         }
         r2ssa::SourceCallResult::Pair { low, high } => {
             let bits = (low.size + high.size) * 8;
@@ -981,8 +996,9 @@ impl SourceOwnedCalleeSignature {
         }
         // A result the declaration does not state is the carrier its interface seeds (D330).
         let unstated = signature.return_type == CTypeLike::Unknown;
-        let seed = (interface.unproven_result()).and_then(r2ssa::SourceUnprovenResult::seed);
-        let unproven_bits = seed.filter(|_| unstated).map(|seed| seed.bits);
+        let unproven_bits = (interface.result_place())
+            .filter(|_| unstated)
+            .map(|place| place.bits);
         Some(Self {
             address,
             interface,

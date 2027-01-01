@@ -542,7 +542,8 @@ impl PreparedFunctionFacts {
     }
 }
 
-/// What `DemandedBytes` says of `body`, where every exit is named.
+/// What `DemandedBytes` says of `body`, where every exit is named. An integer result no call reads is
+/// an assumption: the text's own returns read it, no caller does (ROADMAP D1007).
 fn demanded(
     body: Body<'_>,
     calls: (&CallSiteFacts, &SourceBoundaryFacts),
@@ -550,7 +551,7 @@ fn demanded(
     ignored: &BTreeSet<crate::graph::UseSite>,
 ) -> Option<crate::demand::DemandedBytes> {
     let interface = (body.machine_context).and_then(SourceMachineContext::function_interface);
-    let result = interface.and_then(returned_bytes);
+    let result = interface.and_then(printed_bytes);
     // Such a return reads no register, so no return block is left unnamed.
     let unread = interface.is_some_and(returns_no_register);
     // A return a written result leaves undefined (case 1) reads no register either.
@@ -574,20 +575,30 @@ fn demanded(
             interface.return_kind().storages().map(read).collect()
         }),
     };
-    let (tails, reads) = tail_reads(body, calls, ours.as_deref());
+    let (tails, reads, passed) = tail_reads(body, calls, ours.as_deref());
     crate::demand::exits_are_named_beside(body.function, live_out.reach(), &tails).then(|| {
-        let reads = (result, reads.as_slice());
+        let exits = crate::demand::ExitReads {
+            result,
+            unread: result.is_some() && interface.is_some_and(|it| it.integer_result_unread()),
+            tails: &reads,
+            passed: &passed,
+        };
         crate::demand::DemandedBytes::of_returning(
             body.graph,
             live_out.reach(),
-            reads,
+            exits,
             (ignored, body.machine_context),
         )
     })
 }
 
-/// Blocks that leave by a tail transfer, and the bytes of each value their callees read.
-type TailReads = (BTreeSet<u64>, Vec<(ValueId, crate::bytes::ByteMask)>);
+/// Blocks that leave by a tail transfer, the bytes of each value their callees read, and those a
+/// callee that leaves our result alone hands back.
+type TailReads = (
+    BTreeSet<u64>,
+    Vec<(ValueId, ByteMask)>,
+    Vec<(ValueId, ByteMask)>,
+);
 
 /// The low `bytes` of `storage` where `value` holds it from its first byte; else every byte.
 fn lane_of(graph: &SsaGraph, value: ValueId, storage: CanonicalStorageId, bytes: u32) -> ByteMask {
@@ -613,7 +624,7 @@ fn tail_reads(
     ours: Option<&[(CanonicalStorageId, u32)]>,
 ) -> TailReads {
     let mut tails = BTreeSet::new();
-    let mut reads = Vec::new();
+    let (mut reads, mut passed) = (Vec::new(), Vec::new());
     let mut walker = crate::liveout::Reaching::new(body.function, body.graph);
     let tail_calls =
         (call_sites.by_id.values()).filter(|call| call.transfer == CallSiteTransfer::TailCall);
@@ -683,12 +694,12 @@ fn tail_reads(
             None => {
                 for (storage, bytes) in ours.into_iter().flatten() {
                     let mask = ByteMask::whole(*bytes);
-                    reads.extend(reaching(*storage).into_iter().map(|value| (value, mask)));
+                    passed.extend(reaching(*storage).into_iter().map(|value| (value, mask)));
                 }
             }
         }
     }
-    (tails, reads)
+    (tails, reads, passed)
 }
 
 /// The registers an unfixed tail reads: what its site's model says a call reads unnamed, less what a
@@ -721,14 +732,21 @@ pub(crate) fn returns_no_register(interface: &r2source::SourceFunctionInterface)
 }
 
 /// The bytes of its result register a function's caller reads: none where no call reads the integer
-/// register (D440), the low bytes the declared type occupies there (an `int` in RAX), else all.
+/// register (D440), else what its return hands back.
 pub fn returned_bytes(interface: &r2source::SourceFunctionInterface) -> Option<CanonicalStorageId> {
+    let printed = printed_bytes(interface)?;
+    Some(match interface.integer_result_unread() {
+        true => CanonicalStorageId { size: 0, ..printed },
+        false => printed,
+    })
+}
+
+/// The bytes of its result register a function's return hands back: the low bytes the declared type
+/// occupies there (an `int` in RAX), else all.
+fn printed_bytes(interface: &r2source::SourceFunctionInterface) -> Option<CanonicalStorageId> {
     let r2source::SourceFunctionReturn::Register { storage } = interface.return_kind() else {
         return None;
     };
-    if interface.integer_result_unread() {
-        return Some(CanonicalStorageId { size: 0, ..storage });
-    }
     let declared = (interface.return_logical_value())
         .map(|value| value.carrier())
         .filter(|carrier| carrier.offset_bits() == 0 && carrier.size_bits() % 8 == 0)

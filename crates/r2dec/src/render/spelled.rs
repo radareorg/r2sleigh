@@ -333,7 +333,7 @@ impl<'i> Spelling<'_, 'i> {
         let carried = self.carried.map(|_| &self.ty);
         let spelled = self.values.and_then(|values| {
             Some((
-                values.returned(addr, self.decided.as_ref().or(carried))?,
+                values.returned(addr, self.decided.as_ref().or(carried), self.carried)?,
                 values,
             ))
         });

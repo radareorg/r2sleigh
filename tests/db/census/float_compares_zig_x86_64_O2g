@@ -94,18 +94,18 @@ double floor_at(double x, double lo)
     r2sleigh_unproven_u64 tmp_lane_1001591_3_1_1;
     r2sleigh_unproven_u128 xmm2_5;
 
-    /* r2dec proof: 3 constructs are marked below, no applied declaration states the types of 12 locals, and the source local count is unknown; 25 source obligations: 16 rendered, 6 elided, 0 refused, 3 residual; 13 statements rendered; 2 held from entry, read as residuals (XMM0_0, XMM1_0) */
+    /* r2dec proof: no applied declaration states the types of 12 locals, and the source local count is unknown; 25 source obligations: 19 rendered, 6 elided, 0 refused; 13 statements rendered */
     {
-        tmp_lane_1001584_1_0_1 = (uint64_t)((__uint128_t)r2sleigh_residual_u128(1) >> 64U);
+        tmp_lane_1001584_1_0_1 = (uint64_t)((__uint128_t)0U >> 64U);
         xmmtmp1_qa_2 = (uint64_t)((uint64_t)(uint8_t)(lo <= x) * (uint64_t)-0x1);
         tmp_lane_100158d_0_2_1 = (uint64_t)((uint64_t)r2sleigh_float_to_bits_64(x) & (uint64_t)xmmtmp1_qa_2);
         xmm0_1 = (__uint128_t)(((__uint128_t)0U & (__uint128_t)((__uint128_t)0xffffffffffffffffULL << 64U | (__uint128_t)0U)) | ((__uint128_t)tmp_lane_100158d_0_2_1 & (__uint128_t)((__uint128_t)0U << 64U | (__uint128_t)0xffffffffffffffffULL)) << 0U);
-        tmp_lane_100158d_1_0_1 = (uint64_t)((__uint128_t)r2sleigh_residual_u128(2) >> 64U);
+        tmp_lane_100158d_1_0_1 = (uint64_t)((__uint128_t)0U >> 64U);
         tmp_lane_100158d_1_2_1 = (uint64_t)((uint64_t)tmp_lane_100158d_1_0_1 & (uint64_t)tmp_lane_1001584_1_0_1);
         xmm0_2 = (__uint128_t)(((__uint128_t)xmm0_1 & (__uint128_t)((__uint128_t)0U << 64U | (__uint128_t)0xffffffffffffffffULL)) | ((__uint128_t)tmp_lane_100158d_1_2_1 & (__uint128_t)((__uint128_t)0U << 64U | (__uint128_t)0xffffffffffffffffULL)) << 64U);
         tmp_lane_1001591_1_1_1 = (uint64_t)((uint64_t)~(uint64_t)xmmtmp1_qa_2 & (uint64_t)r2sleigh_float_to_bits_64(lo));
         xmm2_4 = (__uint128_t)(((__uint128_t)0U & (__uint128_t)((__uint128_t)0xffffffffffffffffULL << 64U | (__uint128_t)0U)) | ((__uint128_t)tmp_lane_1001591_1_1_1 & (__uint128_t)((__uint128_t)0U << 64U | (__uint128_t)0xffffffffffffffffULL)) << 0U);
-        tmp_lane_1001591_3_0_1 = (uint64_t)((__uint128_t)r2sleigh_residual_u128(3) >> 64U);
+        tmp_lane_1001591_3_0_1 = (uint64_t)((__uint128_t)0U >> 64U);
         tmp_lane_1001591_3_1_1 = (uint64_t)((uint64_t)~(uint64_t)tmp_lane_1001584_1_0_1 & (uint64_t)tmp_lane_1001591_3_0_1);
         xmm2_5 = (__uint128_t)(((__uint128_t)xmm2_4 & (__uint128_t)((__uint128_t)0U << 64U | (__uint128_t)0xffffffffffffffffULL)) | ((__uint128_t)tmp_lane_1001591_3_1_1 & (__uint128_t)((__uint128_t)0U << 64U | (__uint128_t)0xffffffffffffffffULL)) << 64U);
         return (double)r2sleigh_float_from_bits_64((uint64_t)((__uint128_t)xmm0_2 | (__uint128_t)xmm2_5));

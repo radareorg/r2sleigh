@@ -620,6 +620,7 @@ fn exact_tail_return_requires_a_complete_matching_source_boundary() {
         may_not_return: None,
         result_kind: Some(r2ssa::SourceCallResult::register(storage)),
         unstated_lanes: Box::default(),
+        callee_fills: None,
         unstated_carrier: None,
         ignored: Box::default(),
         reads_bound: None,
@@ -2614,7 +2615,7 @@ fn low_half_parameters_reading_the_first(unstated: bool) -> Arc<r2ssa::SsaArtifa
     .and_then(|interface| interface.with_return_address_storage(register(0x30)))
     .and_then(|interface| interface.with_stack_pointer_storage(register(0x28)))
     .expect("an exact interface");
-    let seed = r2source::SourceResultSeed {
+    let seed = r2source::ResultPlace {
         slot: register(0x00),
         bits: 64,
         above: r2source::SourceAbove::Undefined,
@@ -3095,7 +3096,7 @@ fn a_declared_import_states_its_signature_only_where_its_interface_agrees() {
         None
     );
     // A result the declaration does not state is the carrier the interface seeds (D330).
-    let seed = r2source::SourceResultSeed {
+    let seed = r2source::ResultPlace {
         slot: rax,
         bits: 64,
         above: r2source::SourceAbove::Undefined,

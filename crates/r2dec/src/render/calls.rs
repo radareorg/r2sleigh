@@ -38,6 +38,8 @@ pub(super) struct CallPlan {
     pub(super) result: Option<CallResult>,
     /// How many low bytes of its one result register r2ssa states the callee's value fills.
     pub(super) width: Option<SourceResultWidth>,
+    /// How many low bytes of that register r2ssa states the callee's own header fills (D1007).
+    pub(super) fills: Option<u32>,
     /// The carrier's bits where the call reads no result and its boundary does not state `void`:
     /// a result no contract states is still one (S36), so its extern is never `void`.
     pub(super) unread: Option<u32>,
@@ -314,6 +316,15 @@ fn at_width(
     let target = super::terms::c_type(class)?;
     // The unstated word is read as its integer (D265).
     let ty = ty.map_or(&target, super::terms::word_free);
+    // A float register an integer carrier states is its bits: C's cast would convert the number.
+    if let (MachineType::Float { width_bits }, CType::Int { .. }) = (class, ty.unaliased()) {
+        let bits = MachineType::Integer {
+            width_bits: *width_bits,
+            signedness: r2ssa::MachineSignedness::Unsigned,
+        };
+        let held = at_width(value, Some(ty), width, &bits, demanded)?;
+        return Some(crate::prelude::Helper::float_from_bits(*width_bits)?.call(vec![held]));
+    }
     // An unproven result's carrier typedef is its integer: assigning it converts nothing.
     let same = *ty == target
         || (crate::prelude::result_typedef(ty).is_some() && *ty.unaliased() == target);
@@ -358,6 +369,23 @@ fn at_width(
     let above = crate::prelude::residual(&target, ResidualCause::UnspecifiedAbove)?;
     let above = CExpr::binary(BinaryOp::Shl, above, CExpr::IntLit(i64::from(bits)));
     Some(CExpr::binary(BinaryOp::BitOr, low, above))
+}
+
+/// `value`, a call's unproven place of `bits` held in the wider register `held`: a residual above
+/// the bytes the place fills (doc/adr-result-side.md, "The place of a result").
+pub(super) fn unfilled_above(value: CExpr, bits: u32, held: &MachineType) -> Option<CExpr> {
+    if held.width_bits() <= bits {
+        return Some(value);
+    }
+    if super::terms::wide(held.width_bits()) {
+        return None;
+    }
+    let above = crate::prelude::residual(
+        &super::terms::c_type(held)?,
+        ResidualCause::UnspecifiedAbove,
+    )?;
+    let above = CExpr::binary(BinaryOp::Shl, above, CExpr::IntLit(i64::from(bits)));
+    Some(CExpr::binary(BinaryOp::BitOr, value, above))
 }
 
 /// `ty` as C spells it: a scalar, `void`, a tag `names` admits, or a pointer to or function of such;
@@ -625,6 +653,7 @@ fn planned(
         unread: unread_result(artifact, *site, result.is_none()),
         result,
         width,
+        fills: boundary.callee_fills,
         // C may drop what follows a call it believes never returns, so only a proof says so.
         ends: never.is_some(),
         noreturn: never.is_some_and(|never| never.callee),
@@ -670,7 +699,7 @@ fn tail_result(
     let Some(r2source::SourceCallResult::Register { storage, .. }) = boundary.result_kind else {
         return None;
     };
-    let carrier = r2types::storage_class(artifact, storage);
+    let carrier = r2types::result_class(artifact, storage);
     let declared = match declared {
         Some(r2types::CTypeLike::Void) => return None,
         Some(ty) => Some(r2types::passed_class(ty, storage.size * 8)?),
@@ -863,7 +892,7 @@ fn result_class(
         .and_then(|boundary| boundary.result_kind)
     {
         Some(r2source::SourceCallResult::Register { storage, .. }) => {
-            r2types::storage_class(artifact, storage)
+            r2types::result_class(artifact, storage)
         }
         // Undescribed: the slot the result obligation names, at its own width.
         _ => inventory
@@ -872,7 +901,7 @@ fn result_class(
                 r2ssa::SemanticObligationComponent::RegisterSlot { storage, .. }
                     if o.id.kind == SemanticObligationKind::CallResult =>
                 {
-                    r2types::storage_class(artifact, storage)
+                    r2types::result_class(artifact, storage)
                 }
                 _ => None,
             }),
@@ -909,6 +938,27 @@ mod tests {
             spellable(&pointer(word.clone()), &names),
             Some(pointer(word))
         );
+    }
+
+    /// A place narrower than the register holding it has a residual above its bits, and none where it
+    /// fills the register; no C integer shifts one wider than 128 bits (D1007).
+    #[test]
+    fn a_place_is_unproven_above_the_bits_it_fills() {
+        let held = |width_bits| MachineType::Integer {
+            width_bits,
+            signedness: r2ssa::MachineSignedness::Unsigned,
+        };
+        let value = || CExpr::StringLit("result".to_owned());
+        assert_eq!(unfilled_above(value(), 64, &held(64)), Some(value()));
+        let above = unfilled_above(value(), 32, &held(64)).expect("a residual above");
+        let CExpr::Binary { op, left, right } = above else {
+            panic!("the place or'ed with what is above it: {above:?}")
+        };
+        assert_eq!((op, *left), (BinaryOp::BitOr, value()));
+        let CExpr::Binary { op, right, .. } = *right else {
+            panic!("a residual moved up")
+        };
+        assert_eq!((op, *right), (BinaryOp::Shl, CExpr::IntLit(32)));
     }
 
     /// A callee's hole stays the hole its own header prints, and a value passed there is converted
@@ -1012,6 +1062,7 @@ mod tests {
             variadic: true,
             result: None,
             width: None,
+            fills: None,
             unread: None,
             carrier: None,
             ends: false,
