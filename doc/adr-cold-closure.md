@@ -2428,9 +2428,9 @@ Where a register was rebuilt in parts, a load of its low bytes and zeros above t
   `sc_both(double x, double *p)` (external) hands `x` on in the upper half of XMM0 to a callee that reads both halves: its list says "at least".
   At a call, A1 refuses the list where neither the slot nor that floor is there.
 - **Limit above the slot.** There is no floor where the caller writes only the slot's 8 bytes, since the upper half is then no value, nor where the callee reads the upper half alone, since its row lists no slot. Both are older than D971.
-  At a tail transfer two more shapes get none (D973), on the base as well. It mints no `CallUse`, so its registers are rebuilt by a walk from the widest value the body has of each.
+  At a tail transfer two more shapes get none (D973), on the base as well. It mints no `CallUse`, so its registers are rebuilt by a walk back to the last writes over each slot. The writes over the slots are listed per block once, O(ops × R), and each tail transfer walks those lists, O(R × (blocks + writes)): a made-up body with 800 tail calls costs 56.0 billion instructions against 50.3 on the base, 1.11.
   That walk starts again at each tail transfer, O(T × (blocks + ops)) for T of them, which a call's `CallUse` does not need.
-  A body that writes XMM0 in halves and never whole (`movlhps xmm0, xmm1; movsd xmm1, [rdi]; jmp g`) has no wider value than the slot, and the upper half is not asked for.
+  A body that writes XMM0 in halves and never whole (`movlhps xmm0, xmm1; movsd xmm1, [rdi]; jmp g`) has no wider register than the slot, and the upper half is not asked for.
   A body whose callee disagrees with its declaration at the jump may print `void` although it hands on untouched registers.
   A register that still holds its own entry value adds nothing above its slot: all its bytes belong to that slot's one parameter, which the slot's feed states where the callee reads the slot.
 - **The witness by the same bytes.** A1 (D730) follows a result lane by the bytes `handed_back_roots` leaves, as recovery does.

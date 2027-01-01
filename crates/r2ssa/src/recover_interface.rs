@@ -3466,8 +3466,8 @@ struct Around<'a> {
     walks: crate::semantic::ReachingWalks,
     arrivals: Option<crate::dense::IdSet<crate::ValueId>>,
     dependents: Option<Dependents>,
-    /// Where a call reaches a walked body, the register this body names each slot's bytes under.
-    roots: Vec<CanonicalStorageId>,
+    /// Where a tail transfer's registers are rebuilt from these, each block's writes over the slots.
+    writes: crate::dense::IdVec<crate::graph::BlockId, Vec<SlotWrite>>,
     /// What a transfer spends of the stack, and each argument-area read a value may carry.
     area: (i64, &'a [crate::ValueId]),
 }
@@ -3488,20 +3488,22 @@ impl<'a> Around<'a> {
             |target: u64| (body.machine_context).is_some_and(|context| context.walks(target));
         let calls_a_body =
             (facts.call_sites.by_id.values()).any(|site| site.direct_target.is_some_and(walked));
+        let mut sites = (facts.call_sites.by_id.values()).filter(|_| calls_a_body);
+        let tail = sites.any(|site| site.transfer == crate::semantic::CallSiteTransfer::TailCall);
         Self {
             body,
             facts,
             registers,
             uses,
+            writes: if tail {
+                slot_writes(body.graph, registers)
+            } else {
+                crate::dense::IdVec::filled(0, Vec::new())
+            },
             // The skeleton's walks share what no path changes (doc/adr-cold-closure.md, Reaching walks).
             walks: crate::semantic::ReachingWalks::default(),
             arrivals: calls_a_body.then(|| crate::semantic::arrival_merges(body.graph)),
             dependents: calls_a_body.then(|| dependents_of(body.graph, (registers, uses), area.1)),
-            roots: if calls_a_body {
-                roots_of(body.graph, registers)
-            } else {
-                Vec::new()
-            },
             area,
         }
     }
@@ -3516,27 +3518,6 @@ impl<'a> Around<'a> {
         use crate::dense::DenseId;
         crate::body_boundary::SlotId::from_index(self.registers.len() + self.area.1.len())
     }
-}
-
-/// The widest register a value of the body has over each slot: the root renaming gives the family
-/// (doc/adr-register-identity.md). O(values × R).
-fn roots_of(
-    graph: &SsaGraph,
-    registers: &[(SlotClass, CanonicalStorageId)],
-) -> Vec<CanonicalStorageId> {
-    let mut roots = registers.iter().map(|(_, slot)| *slot).collect::<Vec<_>>();
-    for storage in graph
-        .values
-        .iter()
-        .filter_map(|value| value.canonical_storage)
-    {
-        for root in &mut roots {
-            if storage.size > root.size && storage.overlaps(*root) {
-                *root = storage;
-            }
-        }
-    }
-    roots
 }
 
 /// The slots a caller-supplied value moved past merges overlaps: each stays reachable by any call.
@@ -3768,11 +3749,7 @@ fn taken_registers(
 ) -> Vec<(crate::ValueId, CanonicalStorageId)> {
     let graph = around.body.graph;
     if tail {
-        let mut roots = around.roots.clone();
-        roots.sort_unstable();
-        roots.dedup();
-        let reaching = |roots| definitions_reaching(graph, roots, at);
-        return roots.chunks(32).flat_map(reaching).collect();
+        return definitions_reaching(graph, around.registers, &around.writes, at);
     }
     let reads = graph.call_boundary_reads(at).into_iter();
     let taken = reads.filter_map(|read| match graph.op(read) {
@@ -3782,52 +3759,80 @@ fn taken_registers(
     taken.collect()
 }
 
-/// Every definition of the at most 32 `roots`, a call's clobber included, that reaches `at` on some
-/// path, and each narrower one on the way: a merge nothing reads keeps no phi. One walk, O(R × ops).
+/// A write over a slot: its place among the block's operations, where a merge has none, its value
+/// and its register.
+type SlotWrite = (Option<usize>, crate::ValueId, CanonicalStorageId);
+
+/// Each block's writes over a slot of `registers`, the last one first. O(ops × R).
+fn slot_writes(
+    graph: &SsaGraph,
+    registers: &[(SlotClass, CanonicalStorageId)],
+) -> crate::dense::IdVec<crate::graph::BlockId, Vec<SlotWrite>> {
+    crate::dense::IdVec::from_fn(graph.blocks.len(), |block| {
+        let ops = graph.op_insts(block).iter().enumerate().rev();
+        let ops = ops.map(|(at, inst)| (Some(at), inst));
+        let phis = graph.phi_insts(block).iter().rev().map(|inst| (None, inst));
+        let written = ops.chain(phis).filter_map(|(at, inst)| {
+            let inst = graph.inst(*inst)?;
+            Some((at, inst.output?, graph.written_storage(inst)?))
+        });
+        let over = |(_, _, storage): &SlotWrite| {
+            (registers.iter()).any(|(_, slot)| storage.overlaps(*slot))
+        };
+        written.filter(over).collect()
+    })
+}
+
+/// Every definition over a slot of `registers` that reaches `at` on some path, a call's clobber and
+/// each narrower one included: a merge nothing reads keeps no phi. O(R × (blocks + writes)).
 fn definitions_reaching(
     graph: &SsaGraph,
-    roots: &[CanonicalStorageId],
+    registers: &[(SlotClass, CanonicalStorageId)],
+    writes: &crate::dense::IdVec<crate::graph::BlockId, Vec<SlotWrite>>,
     at: crate::InstId,
 ) -> Vec<(crate::ValueId, CanonicalStorageId)> {
+    use crate::body_boundary::SlotId;
+    use crate::dense::{DenseId, IdSet};
     let mut found = Vec::new();
     let (Some(from), Some((_, ordinal))) =
         (graph.inst(at).map(|inst| inst.block), graph.walk_start(at))
     else {
         return found;
     };
-    // A bit for each root still looked for; a block is walked again only for roots new to it, and
-    // the jump's own block whole where a loop comes back to it.
-    let all = (roots.iter().enumerate()).fold(0u32, |all, (bit, _)| all | 1 << bit);
-    let mut entered = crate::dense::IdVec::filled(graph.blocks.len(), 0u32);
-    let insts = graph.op_insts(from).get(..ordinal).unwrap_or_default();
-    let mut pending = vec![(from, insts, all)];
-    while let Some((block, insts, mut open)) = pending.pop() {
-        let phis = graph.phi_insts(block).iter().rev();
-        let written = (insts.iter().rev().chain(phis))
-            .filter_map(|inst| graph.inst(*inst))
-            .filter_map(|inst| Some((inst.output?, graph.written_storage(inst)?)));
-        for (value, storage) in written {
-            let over = (roots.iter().enumerate())
-                .filter(|(bit, root)| open >> bit & 1 == 1 && storage.overlaps(**root));
-            let (mut met, mut whole) = (false, 0);
-            over.for_each(|(bit, root)| {
-                met = true;
-                whole |= u32::from(storage.size >= root.size) << bit;
-            });
-            if met {
-                found.push((value, storage));
+    let slots = || (registers.iter().enumerate()).map(|(at, row)| (SlotId::from_index(at), row.1));
+    // A block is walked again only for slots new to it, and the jump's own block whole where a loop
+    // comes back to it.
+    let mut entered = vec![IdSet::new(graph.blocks.len()); registers.len()];
+    let all = slots().map(|(slot, _)| slot).collect::<IdSet<_>>();
+    let mut pending = vec![(from, Some(ordinal), all)];
+    while let Some((block, end, mut open)) = pending.pop() {
+        let before_end = |place: &Option<usize>| end.is_none_or(|end| *place < Some(end));
+        let written = writes[block].iter().filter(|(place, ..)| before_end(place));
+        for (_, value, storage) in written {
+            let mut met = false;
+            for (slot, register) in slots() {
+                if open.contains(slot) && storage.overlaps(register) {
+                    met = true;
+                    if crate::semantic::storage_contains(*storage, register) {
+                        open.remove(slot);
+                    }
+                }
             }
-            open &= !whole;
-            if open == 0 {
+            if met {
+                found.push((*value, *storage));
+            }
+            if open.is_empty() {
                 break;
             }
         }
-        let before = graph.block(block).filter(|_| open != 0);
+        let before = graph.block(block).filter(|_| !open.is_empty());
         for predecessor in before.map_or(&[][..], |block| &block.predecessors) {
-            let new = open & !entered[*predecessor];
-            if new != 0 {
-                entered[*predecessor] |= new;
-                pending.push((*predecessor, graph.op_insts(*predecessor), new));
+            let new = slots()
+                .map(|(slot, _)| slot)
+                .filter(|slot| open.contains(*slot) && entered[slot.index()].insert(*predecessor));
+            let new = new.collect::<IdSet<_>>();
+            if !new.is_empty() {
+                pending.push((*predecessor, None, new));
             }
         }
     }
@@ -3843,7 +3848,7 @@ fn feed_above(
     context: &crate::SourceMachineContext,
     at: crate::InstId,
 ) {
-    use crate::dense::{DenseId, IdSet};
+    use crate::dense::IdSet;
     let Some(dependents) = &around.dependents else {
         return;
     };
@@ -3857,9 +3862,8 @@ fn feed_above(
         let rest = covered.fold(whole, |rest, (_, slot)| {
             rest.without(crate::arity::listed_bytes(storage, *slot, homes))
         });
-        let mut over = IdSet::new(around.memory().index() + 1);
         let standing = dependents[value].within(|bytes| bytes.intersection(rest));
-        standing.for_each(|feed| _ = over.insert(feed));
+        let mut over = standing.collect::<IdSet<_>>();
         if over.remove(around.memory()) {
             over.union_with(opaque);
         }
@@ -5902,6 +5906,10 @@ mod tests {
     const TAIL_ABOVE: &[u8] = &[
         0xf2, 0x0f, 0x10, 0x0f, 0x0f, 0x16, 0xc8, 0x0f, 0x28, 0xc1, 0xe9, 0xf1, 0x0f, 0x00, 0x00,
     ];
+    /// `movlhps xmm1, xmm0; movaps xmm0, xmm1; movlpd xmm0, [rdi]; jmp g`: the slot is written last.
+    const TAIL_LOW_LAST: &[u8] = &[
+        0x0f, 0x16, 0xc8, 0x0f, 0x28, 0xc1, 0x66, 0x0f, 0x12, 0x07, 0xe9, 0xf1, 0x0f, 0x00, 0x00,
+    ];
     /// `movsd xmm0, [rdi]; jmp g`.
     const TAIL_LOADED: &[u8] = &[0xf2, 0x0f, 0x10, 0x07, 0xe9, 0xf7, 0x0f, 0x00, 0x00];
 
@@ -5950,11 +5958,167 @@ mod tests {
         }
     }
 
+    /// xmm0's entry stands above the slot of xmm0, and a callee that reads xmm1 alone never meets it.
+    #[test]
+    fn bytes_above_a_slot_the_callee_does_not_read_are_no_floor() {
+        let skeleton = calling_a_walked_body(MOVED_ABOVE);
+        assert_eq!(slots(&skeleton.columns[0].above[3]), [3]);
+        for (slot, floor) in [(3, true), (4, false)] {
+            let callee = reading_one(skeleton.uses.len(), slot);
+            let settled = crate::arity::settle(&skeleton, &|_| Some(callee.clone()));
+            assert_eq!(read_and_above(&settled).1, floor, "{slot}");
+        }
+    }
+
+    /// A program of one to six blocks: each writes up to three registers, whole, in part or across
+    /// two slots, or calls, and ends in a conditional branch; `seed` decides all of it.
+    fn drawn_graph(seed: u64) -> SsaGraph {
+        const WRITES: [(u64, u32); 10] = [
+            (0x00, 16),
+            (0x00, 8),
+            (0x00, 4),
+            (0x08, 8),
+            (0x04, 8),
+            (0x20, 8),
+            (0x20, 2),
+            (0x40, 8),
+            (0x48, 8),
+            (0x40, 16),
+        ];
+        let mut state = seed;
+        let mut draw = |below: u64| {
+            state = (state.wrapping_mul(6_364_136_223_846_793_005))
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % below
+        };
+        let write = |(offset, size): &(u64, u32)| R2ILOp::Copy {
+            dst: Varnode::register(*offset, *size),
+            src: Varnode::constant(seed, *size),
+        };
+        let target = Varnode::ram(0x5000, 8);
+        let call = R2ILOp::Call { target };
+        let step = |choice: u64| WRITES.get(choice as usize).map_or(call.clone(), write);
+        let count = 1 + draw(6);
+        let at = |block: u64| 0x1000 + 4 * block;
+        let blocks = (0..count).map(|index| {
+            let mut block = R2ILBlock::new(at(index), 4);
+            (0..draw(4)).for_each(|_| block.push(step(draw(WRITES.len() as u64 + 1))));
+            let target = Varnode::ram(at(draw(count)), 8);
+            block.push(R2ILOp::CBranch {
+                target,
+                cond: Varnode::register(0x200, 1),
+            });
+            block
+        });
+        let mut blocks = blocks.collect::<Vec<_>>();
+        let mut last = R2ILBlock::new(at(count), 4);
+        last.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        blocks.push(last);
+        let boundary = crate::rename::CallBoundaryConfig {
+            clobbered: vec![register(0x00, 16), register(0x20, 8)],
+            ..Default::default()
+        };
+        let function = SSAFunction::from_blocks_raw_with_policy_and_control(
+            crate::cfg::CFG::from_blocks(&blocks).expect("a graph"),
+            None,
+            Some(&boundary),
+            &[],
+            &crate::control::UncheckedSsaWorkControl,
+        );
+        SsaGraph::from_function(&function.expect("raw SSA"))
+    }
+
+    /// The definition itself: some path runs on from `write` to `at`, and no write on it covers `slot`.
+    fn runs_on_to(
+        graph: &SsaGraph,
+        write: crate::InstId,
+        at: crate::InstId,
+        slot: CanonicalStorageId,
+    ) -> bool {
+        let covers = |inst: &crate::InstId| {
+            let written = graph.written_storage(graph.inst(*inst).expect("an instruction"));
+            let end = |storage: CanonicalStorageId| storage.offset + u64::from(storage.size);
+            written.is_some_and(|over| over.offset <= slot.offset && end(slot) <= end(over))
+        };
+        let home = &graph.blocks[graph.inst(write).expect("a write").block.0 as usize];
+        let after = home.insts.iter().position(|inst| *inst == write);
+        let mut entered = BTreeSet::new();
+        let mut paths = vec![(home, after.expect("its place") + 1)];
+        while let Some((block, from)) = paths.pop() {
+            let mut rest = block.insts[from..].iter();
+            let Some(end) = rest.find(|inst| **inst == at || covers(inst)) else {
+                let next = block.successors.iter();
+                let next = next.filter(|next| entered.insert(**next));
+                paths.extend(next.map(|next| (&graph.blocks[next.0 as usize], 0)));
+                continue;
+            };
+            if *end == at {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The instructions whose write over one of `registers` the definition lets reach `at`.
+    fn writes_reaching(
+        graph: &SsaGraph,
+        registers: &[(SlotClass, CanonicalStorageId)],
+        at: crate::InstId,
+    ) -> Vec<crate::InstId> {
+        let insts = (graph.blocks.iter()).flat_map(|block| block.insts.iter().copied());
+        let reaches = |write: &crate::InstId| {
+            let storage = graph
+                .inst(*write)
+                .and_then(|inst| graph.written_storage(inst));
+            let mut over = (registers.iter().map(|(_, slot)| *slot))
+                .filter(|slot| storage.is_some_and(|storage| storage.overlaps(*slot)));
+            over.any(|slot| runs_on_to(graph, *write, at, slot))
+        };
+        insts.filter(reaches).collect()
+    }
+
+    /// The backward walk finds the writes the definition names, at every instruction of 400 drawn graphs.
+    #[test]
+    fn the_walk_back_finds_every_write_a_path_leads_on_from() {
+        let registers = [0x00, 0x20, 0x44].map(|offset| (SlotClass::Integer, register(offset, 8)));
+        let (mut parts, mut clobbers, mut round) = (0, 0, 0);
+        let graphs = (0..400).map(|seed| {
+            let graph = drawn_graph(seed);
+            let writes = super::slot_writes(&graph, &registers);
+            (graph, writes)
+        });
+        let graphs = graphs.collect::<Vec<_>>();
+        let ends = graphs.iter().flat_map(|(graph, writes)| {
+            let ops = (graph.blocks.iter()).flat_map(|block| graph.op_insts(block.id));
+            ops.map(move |at| (graph, writes, *at))
+        });
+        for (graph, writes, at) in ends {
+            let mut named = BTreeSet::new();
+            for write in writes_reaching(graph, &registers, at) {
+                let inst = graph.inst(write).expect("a write");
+                let storage = graph.written_storage(inst).expect("its register");
+                named.insert((inst.output.expect("its value"), storage));
+                parts += usize::from(storage.size < 8);
+                round += usize::from(write == at);
+                let op = graph.op(write);
+                clobbers += usize::from(matches!(op, Some(crate::SSAOp::CallDefine { .. })));
+            }
+            let found = super::definitions_reaching(graph, &registers, writes, at);
+            let found = found.into_iter().collect::<BTreeSet<_>>();
+            assert_eq!(found, named, "at {at:?} of {:?}", graph.blocks);
+        }
+        let seen = [parts, clobbers, round];
+        assert!(seen.iter().all(|seen| *seen > 100), "{seen:?}");
+    }
+
     /// A tail transfer mints no `CallUse`, and still states what stands above a slot as a call does.
     #[test]
     fn a_tail_transfer_hands_on_what_stands_above_its_slot() {
         for (name, code, over) in [
             ("above", TAIL_ABOVE, vec![3]),
+            ("low half last", TAIL_LOW_LAST, vec![3]),
             ("loaded", TAIL_LOADED, vec![]),
         ] {
             let skeleton = calling_a_walked_body(code);

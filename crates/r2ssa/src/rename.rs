@@ -2036,6 +2036,104 @@ mod tests {
         assert!(proven.leaves(carrier, true));
     }
 
+    /// A call's upper half put into a register whose version names no byte rightly: the check then
+    /// takes a read of that half, and still refuses one of the lower.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_lane_a_call_wrote_clears_the_read_check_in_its_own_bytes_alone() {
+        let identity = RenameIdentity::synthetic("v", 16);
+        let mut ctx = RenameContext::with_families(None);
+        ctx.init_identity(identity.clone());
+        ctx.check = ReadCheck::of(&[(identity.clone(), vec![0x1000])].into_iter().collect());
+        ctx.write_var(&identity);
+        ctx.check.merge(0, bytes(0, 16));
+        let lane = (SSAVar::new("lane", 1, 8), 64);
+        let lanes = vec![(identity.clone(), vec![lane])];
+        append_written_lane_inserts(&mut Vec::new(), &mut ctx, &mut Vec::new(), lanes);
+        let refused = |at| {
+            let read = || ctx.read_bytes(&identity, at, 8);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).is_err()
+        };
+        assert_eq!([refused(0), refused(8)], [true, false]);
+    }
+
+    /// One arm writes the upper half of `v`, and then a call does, which keeps the lower: past the
+    /// call the lower half is the one from before it and the upper half the call's own.
+    #[test]
+    fn a_call_that_writes_the_upper_half_of_a_register_keeps_the_lower() {
+        let mut arch = ArchSpec::new("half-kept");
+        arch.add_register(RegisterDef::new("v", 0x100, 16));
+        let arch = crate::Arch::from(arch);
+        let set = |offset, size| R2ILOp::Copy {
+            dst: make_reg(offset, size),
+            src: make_const(1, size),
+        };
+        let store = |offset| R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: make_const(0x9000, 8),
+            val: make_reg(offset, 8),
+            ordering: r2il::AccessOrdering::Plain,
+        };
+        let past = R2ILOp::CBranch {
+            target: make_const(0x1008, 8),
+            cond: make_reg(0x200, 1),
+        };
+        let call = R2ILOp::Call {
+            target: Varnode::ram(0x5000, 8),
+        };
+        let end = R2ILOp::Return {
+            target: make_const(0, 8),
+        };
+        let blocks = [
+            (0x1000, vec![set(0x100, 16), past]),
+            (0x1004, vec![set(0x108, 8)]),
+            (0x1008, vec![call, store(0x100), store(0x108), end]),
+        ]
+        .map(|(at, ops)| {
+            let mut block = R2ILBlock::new(at, 4);
+            ops.into_iter().for_each(|op| block.push(op));
+            block
+        });
+        let boundary = CallBoundaryConfig {
+            clobbered: vec![CanonicalStorageId::from_varnode(&make_reg(0x100, 16))],
+            preserved: vec![CanonicalStorageId::from_varnode(&make_reg(0x100, 8))],
+            ..CallBoundaryConfig::default()
+        };
+        let function = crate::function::SSAFunction::from_blocks_raw_with_policy_and_control(
+            CFG::from_blocks(&blocks).expect("a graph"),
+            Some(&arch),
+            Some(&boundary),
+            &[],
+            &crate::control::UncheckedSsaWorkControl,
+        )
+        .expect("raw SSA");
+        let block = function.named_block(0x1008).expect("the join");
+        let merges = block.phis();
+        let [merge] = merges else {
+            panic!("one merge: {merges:?}");
+        };
+        let ops = block.ops();
+        let written = ops.iter().find_map(|op| match op {
+            SSAOp::CallDefine { dst } => Some(dst),
+            _ => None,
+        });
+        let written = written.expect("the call's own half");
+        assert_eq!(written.size, 8);
+        let inserted = ops.iter().find_map(|op| match op {
+            SSAOp::Insert(insert) => Some(insert),
+            _ => None,
+        });
+        let inserted = inserted.expect("the half in its register");
+        assert_eq!((&inserted.src, &inserted.value), (&merge.dst, written));
+        assert_eq!(inserted.position, SSAVar::constant(64, 4));
+        let read = ops.iter().filter_map(|op| match op {
+            SSAOp::Subpiece { src, offset, .. } => Some((src, *offset)),
+            _ => None,
+        });
+        let after = &inserted.dst;
+        assert_eq!(read.collect::<Vec<_>>(), [(after, 0), (after, 8)]);
+    }
+
     /// D477: a variable the lift recorded with two storages states none, and a later record of
     /// either does not revive it; the table lists only variables with one stated storage.
     #[test]
