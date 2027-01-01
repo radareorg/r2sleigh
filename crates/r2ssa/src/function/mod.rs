@@ -1069,9 +1069,9 @@ pub struct DecompileInputs<'a> {
 
 /// Release the base of every INSERT whose demanded bytes lie in its lane.
 ///
-/// The demand is rooted at what leaves through the return registers, so it
-/// is computed over the graph of the function as prepared. Only a function
-/// with an INSERT into a value that is not a constant can release anything,
+/// The demand is rooted at what leaves through the return registers and, at any other exit, at
+/// what every register holds there, so it is computed over the graph of the function as prepared.
+/// Only a function with an INSERT into a value that is not a constant can release anything,
 /// and only one pays for the pass.
 pub(crate) fn release_undemanded_bytes(
     function: &SSAFunction,
@@ -1101,14 +1101,17 @@ pub(crate) fn release_undemanded_bytes(
         true => crate::liveout::ReturnReach::default(),
         false => crate::liveout::ReturnReach::stated(function, graph, &return_storages),
     };
-    if !crate::demand::exits_are_named(function, &live_out) {
+    let named = crate::demand::returns_are_named(function, &live_out);
+    let exits = crate::demand::open_exits(function, &BTreeSet::new());
+    let held = (named.then(|| crate::demand::held_at_exits(graph, &exits))).flatten();
+    let Some(held) = held else {
         r2il::refusal_evidence!(
             "demanded-bytes",
-            "an exit hands registers to code outside the graph; no base is released"
+            "a return hands back values nothing names; no base is released"
         );
         return EditPlan::new();
-    }
-    let demand = crate::demand::DemandedBytes::of(graph, &live_out, Some(machine_context));
+    };
+    let demand = crate::demand::DemandedBytes::of(graph, &live_out, &held, Some(machine_context));
     function.release_undemanded_insert_bases(graph, &demand)
 }
 
