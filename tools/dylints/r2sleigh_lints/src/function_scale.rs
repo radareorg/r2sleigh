@@ -338,8 +338,6 @@ const STANDING_BLOCK_KEYS: &[(&str, usize)] = &[
     ("r2ssa::natural_loops::NaturalLoops::compute", 1),
     ("r2ssa::optimize::apply_sccp_results", 2),
     ("r2ssa::optimize::fuse_compare_chains_in_function", 1),
-    ("r2ssa::phi::LiveIn::position", 1),
-    ("r2ssa::phi::live_in_by_block", 1),
     (
         "r2ssa::semantic::control_domains::collect_control_domain_facts",
         4,

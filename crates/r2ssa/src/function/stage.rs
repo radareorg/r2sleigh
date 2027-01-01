@@ -61,7 +61,11 @@ impl Lifted {
     pub(crate) fn prepare<C: SsaWorkControl + ?Sized>(
         mut self,
         config: &crate::optimize::DecompilePrepConfig,
-        (return_carriers, calls): (&[r2source::CanonicalStorageId], &crate::lanes::CallResults),
+        (return_carriers, by_place, calls): (
+            &[r2source::CanonicalStorageId],
+            Option<&crate::phi::PlaceReads<'_>>,
+            &crate::lanes::CallResults,
+        ),
         control: &C,
     ) -> Result<Prepared, SsaPrepareError> {
         control.poll()?;
@@ -72,6 +76,7 @@ impl Lifted {
             &mut self.ir,
             &config,
             return_carriers,
+            by_place,
             control,
         )?;
         self.validate().map_err(super::integrity_refusal)

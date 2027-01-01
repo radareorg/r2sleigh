@@ -149,27 +149,29 @@ impl SSAFunction {
         questions: InterfaceQuestions<'_>,
         machine_context: &SourceMachineContext,
         callees: &CalleeBoundaries,
-        declared_successors: Option<&crate::cfg::DeclaredSuccessors>,
+        walked: Option<(&crate::cfg::DeclaredSuccessors, &super::AssumedExits)>,
         control: &C,
     ) -> Result<Prepared, SsaPrepareError> {
         let built = Self::built_for_decompile(
             blocks,
             (arch, questions),
             (machine_context, callees),
-            declared_successors,
+            walked,
             control,
         );
         built.map(|(prepared, _)| prepared)
     }
 
     /// The decompile build and its frame walk, which a restatement decides again (D365).
+    /// `walked` is where the walk says each block continues, and the calls it ended at.
     pub(crate) fn built_for_decompile<C: SsaWorkControl + ?Sized>(
         blocks: &[R2ILBlock],
         (arch, questions): (Option<&crate::Arch>, InterfaceQuestions<'_>),
         (machine_context, callees): (&SourceMachineContext, &CalleeBoundaries),
-        declared_successors: Option<&crate::cfg::DeclaredSuccessors>,
+        walked: Option<(&crate::cfg::DeclaredSuccessors, &super::AssumedExits)>,
         control: &C,
     ) -> Result<(Prepared, crate::semantic::FrameWalk), SsaPrepareError> {
+        let declared_successors = walked.map(|(successors, _)| successors);
         let call_preserved_carriers = machine_context.call_preserved_carriers();
         let stack_pointer_carrier = machine_context.stack_pointer_carrier();
         // The lifted text as it arrived, for a reader tracing a defect that
@@ -250,10 +252,17 @@ impl SSAFunction {
         // Preparation reads the interface for the return projection only;
         // the prep facts, collected when the function is sealed, read it for
         // the declared stack bases.
+        let return_carriers = questions.return_carriers();
         let prepared = Lifted::new(func).prepare(
             &crate::optimize::DecompilePrepConfig::default(),
             (
-                &questions.return_carriers(),
+                &return_carriers,
+                crate::phi::PlaceReads::of(
+                    machine_context,
+                    &return_carriers,
+                    walked.map(|(_, exits)| exits),
+                )
+                .as_ref(),
                 &crate::lanes::CallResults::of(machine_context),
             ),
             control,

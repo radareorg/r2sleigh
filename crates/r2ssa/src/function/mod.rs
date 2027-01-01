@@ -3221,7 +3221,7 @@ impl TrustedSsaArtifact {
                                 InterfaceQuestions::before_recovery(source.convention()),
                             ),
                             (&provisional_machine_context, &callees),
-                            Some(&declared_successors),
+                            Some((&declared_successors, exits)),
                             control,
                         ),
                         None,
@@ -3429,7 +3429,7 @@ impl TrustedSsaArtifact {
                     questions,
                     &machine_context,
                     &callees,
-                    Some(&declared_successors),
+                    Some((&declared_successors, exits)),
                     control,
                 )?
             }
@@ -4598,6 +4598,18 @@ impl AssumedExits {
             .binary_search_by_key(&block, |site| site.block)
             .ok()?;
         self.sites.get(at)
+    }
+
+    /// Whether `block` ends at a call proven never to come back: control leaves it nowhere. A bound
+    /// proves nothing, and nor does a missing successor no site names (D255, D384). `O(log n)`.
+    pub(crate) fn proves_closed(&self, block: &crate::BasicBlock) -> bool {
+        let call = matches!(
+            block.terminator,
+            crate::BlockTerminator::Call { .. } | crate::BlockTerminator::IndirectCall { .. }
+        );
+        let site = self.site(block.addr);
+        call && block.successors().is_empty()
+            && site.is_some_and(|site| site.never.proves().is_some())
     }
 
     /// Why nothing decides whether the call at instruction `call` comes back, where nothing does.

@@ -785,6 +785,45 @@ later walk can claim a block of a settled suffix, since every test after a settl
 SCCP's merge scan stops at bottom, and a merge at bottom is not scanned again: bottom absorbs every
 meet.
 
+### A chain ends before a link whose write an earlier case can read (D1009)
+
+Fusion moves the operations of every link into the head, so a case taken before a link then has that link's writes
+behind it. A value keeps its name, so an operand is not affected. A lookup of the last write of a storage at a place is.
+The chain is cut before each link that writes a byte still live at the target of an earlier case of its piece, flags
+included. Each piece meets the rule of a whole chain: two cases or more, one of them entered from outside the piece. An
+unresolved jump and a system call read every register. Without a convention any register may be read anywhere.
+
+Past a call proven never to come back nothing is read: `AssumedExits::proves_closed`, the rule `demand` asks too. A bound
+(`NoReturnReached`) proves nothing, and nor does a missing successor no site names; both read as an open exit does. The
+walk's exits come to the build with its successors. A restatement keeps a build only for the same walk, so they are no
+part of the `BuildKey`.
+
+The liveness is `phi::LiveByPlace`, on the solver of phi placement (`phi::LiveBlocks`), over the function as the pass
+finds it. Operands are no reads in it. It runs once, for the first chain that fuses, over the bytes the links write. The
+cut is one walk of the links with one set of bytes, so a chain costs links x words, not cases x links (D795). Phi
+placement does not take these reads: where a merge has no phi and its paths differ, a lookup by place answers `Conflict`.
+
+The lookups that go by storage and place, and the kind of read each one is:
+
+| Lookup | Kind |
+|---|---|
+| `recover_interface::feed_registers`, `definitions_reaching` | call |
+| `boundaries::reaching_preserved_abi_value_in_block`, `shared::reaching_abi_value_from` | call, return, tail jump |
+| `shared::callee_write_spans` | call |
+| `interproc::dependence`, the carriers of an indirect call | call |
+| `semantic::supervisor_calls`, the number register | system call, counted as a call |
+| `liveout::reach_in_block`, `ReturnReach` | return |
+| `semantic::tail_reads` | tail jump |
+| `demand::held_at_exits` (planned) of D998 | open exit |
+| `boundaries::live_registers` over `RegisterWalk` | return that is not proven |
+| `call_sites::leaves`, `call_entering_stack_pointer_offset`, `certificates::stack` call arguments | stack pointer at a call |
+| `certificates::stack::collect_callee_stack_allocation_certificates` | stack pointer at a memory access |
+| `boundaries::reaching_stack_slot_value` | stack slot at a call |
+
+The last two rows are none of call, return, tail jump or open exit. So the stack pointer and every stack slot are live
+at every place. `reaching_constant` runs on the lifted body before the fusion and is not affected. In `r2types`,
+`r2engine` and `r2dec` the uses of `canonical_storage` ask where a given value lives, not what a storage holds.
+
 ### Linear `loop_chain`: members, merges' guards, environments
 
 - Carrier members are what their roles name. `loop_carrier_member_rows` copied every non-constant

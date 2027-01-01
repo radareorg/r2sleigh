@@ -79,11 +79,8 @@ pub(crate) fn exits_are_named_beside(
         let named = match &block.terminator {
             BlockTerminator::Return => true,
             BlockTerminator::ConditionalExit { .. } => false,
-            // A closed call ends the body only where a statement proves its "never" (D255, D384).
             BlockTerminator::Call { .. } | BlockTerminator::IndirectCall { .. } => {
-                let site = function.assumed_exits().site(block.addr);
-                (successors.is_empty() && site.is_some_and(|site| site.never.proves().is_some()))
-                    || !leaves
+                !leaves || function.assumed_exits().proves_closed(block)
             }
             _ => !leaves,
         };
@@ -359,6 +356,64 @@ mod tests {
         assert!(exits_are_named(&function, &live_out));
         function.record_assumed_exits(&closed(&r2source::Never::unreached()));
         assert!(!exits_are_named(&function, &live_out));
+    }
+
+    /// A predicated indirect jump leaves on one arm, whatever the block it continues to does: here
+    /// that block ends at a call proven never to come back.
+    #[test]
+    fn a_conditional_exit_names_no_exit() {
+        let next = Varnode::constant(0x1004, 8);
+        let exit = vec![
+            R2ILOp::CBranch {
+                target: next,
+                cond: reg(0x10, 1),
+            },
+            R2ILOp::BranchInd { target: reg(0, 8) },
+        ];
+        let call = R2ILOp::Call {
+            target: Varnode::new(SpaceId::Ram, 0x2000, 8),
+        };
+        let named = |ops: Vec<R2ILOp>| {
+            let block = |addr, ops| R2ILBlock {
+                addr,
+                size: 4,
+                ops,
+                ..R2ILBlock::default()
+            };
+            let blocks = [block(0x1000, ops), block(0x1004, vec![call.clone()])];
+            let mut declared = crate::cfg::DeclaredSuccessors::entered_at(0x1000);
+            declared.insert(0x1000, [0x1004]);
+            declared.insert(0x1004, []);
+            let cfg =
+                crate::cfg::CFG::from_blocks_with_declared_successors(&blocks, Some(&declared));
+            let mut function = SSAFunction::from_blocks_raw_with_policy_and_control(
+                cfg.expect("cfg"),
+                Some(&x86_64_arch()),
+                None,
+                &[],
+                &crate::control::UncheckedSsaWorkControl,
+            )
+            .expect("ssa");
+            let cited = r2source::Citation::runtime("runtime.gopanic").expect("a model's row");
+            function.record_assumed_exits(&crate::AssumedExits {
+                sites: vec![crate::ExitSite {
+                    block: 0x1004,
+                    never: r2source::Never::cited(cited),
+                    callee: true,
+                }],
+                unknown: Vec::new(),
+            });
+            let terminator = function
+                .cfg()
+                .get_block(0x1000)
+                .map(|block| block.terminator.clone());
+            let live_out = ReturnReach::stated(&function, &SsaGraph::from_function(&function), &[]);
+            (terminator, exits_are_named(&function, &live_out))
+        };
+        let exits = BlockTerminator::ConditionalExit { next: 0x1004 };
+        assert_eq!(named(exit), (Some(exits), false));
+        let falls = BlockTerminator::Fallthrough { next: 0x1004 };
+        assert_eq!(named(vec![R2ILOp::Nop]), (Some(falls), true));
     }
 
     /// The target of a jump out of the body may take RDX as an argument, and

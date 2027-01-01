@@ -403,14 +403,11 @@ pub(crate) fn live_in_by_block(
 
     let addrs = cfg.block_addrs().collect::<Vec<_>>();
     let mut effects: Vec<Vec<LivenessOpEffect>> = Vec::with_capacity(addrs.len());
-    let mut present = Vec::with_capacity(addrs.len());
     for addr in &addrs {
         let Some(block) = cfg.get_block(*addr) else {
             effects.push(Vec::new());
-            present.push(false);
             continue;
         };
-        present.push(true);
         let rows = (block.ops.iter().enumerate())
             .map(|(index, op)| {
                 let instruction = block.op_instruction_addr(index).unwrap_or(block.addr);
@@ -446,88 +443,295 @@ pub(crate) fn live_in_by_block(
     } = numbering;
 
     let words = (bits as usize).div_ceil(64).max(1);
-    let mut live = vec![0u64; addrs.len() * words];
-    let mut position = FxHashMap::with_capacity_and_hasher(addrs.len(), Default::default());
-    for (index, addr) in addrs.iter().enumerate() {
-        position.insert(*addr, index);
-    }
-    let mut worklist = addrs
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(index, _)| present[*index])
-        .map(|(index, _)| index)
-        .collect::<std::collections::VecDeque<_>>();
-    let mut queued = vec![true; addrs.len()];
-    let mut scratch = vec![0u64; words];
-    while let Some(index) = worklist.pop_front() {
-        queued[index] = false;
-        let addr = addrs[index];
-        scratch.iter_mut().for_each(|word| *word = 0);
-        for successor in cfg.successors(addr) {
-            let Some(successor) = position.get(&successor).copied() else {
-                continue;
-            };
-            let base = successor * words;
-            for (word, value) in scratch.iter_mut().zip(&live[base..base + words]) {
-                *word |= value;
-            }
-        }
+    let live = LiveBlocks::solve(cfg, addrs, words, |index, scratch| {
         for effect in effects[index].iter().rev() {
             match effect.boundary {
                 LivenessBoundary::Call(row) => {
                     for bytes in &killed_bytes[row.index()] {
-                        set_bits(&mut scratch, bytes, false);
+                        set_bits(scratch, bytes, false);
                     }
                     for bytes in &argument_bytes {
-                        set_bits(&mut scratch, bytes, true);
+                        set_bits(scratch, bytes, true);
                     }
                 }
                 LivenessBoundary::Return => {
                     for bytes in &returned_bytes {
-                        set_bits(&mut scratch, bytes, true);
+                        set_bits(scratch, bytes, true);
                     }
                 }
                 LivenessBoundary::None => {}
             }
             if let Some(bytes) = &effect.kill {
-                set_bits(&mut scratch, bytes, false);
+                set_bits(scratch, bytes, false);
             }
             for bytes in &effect.reads {
-                set_bits(&mut scratch, bytes, true);
+                set_bits(scratch, bytes, true);
             }
         }
-        let base = index * words;
-        if live[base..base + words] == scratch[..] {
-            continue;
-        }
-        live[base..base + words].copy_from_slice(&scratch);
-        for predecessor in cfg.predecessors(addr) {
-            let Some(predecessor) = position.get(&predecessor).copied() else {
-                continue;
-            };
-            if present[predecessor] && !queued[predecessor] {
-                queued[predecessor] = true;
-                worklist.push_back(predecessor);
-            }
-        }
-    }
+    });
 
     LiveIn {
         live,
-        words,
-        position,
         numbers,
         bases,
+    }
+}
+
+/// Add the bits of `from` to `into`.
+fn add_bits(into: &mut [u64], from: &[u64]) {
+    (into.iter_mut().zip(from)).for_each(|(word, from)| *word |= from);
+}
+
+/// What a backward liveness fixpoint found live on entry to each block: `words` words for each of
+/// `blocks`, which ascend.
+struct LiveBlocks {
+    blocks: Vec<u64>,
+    words: usize,
+    live: Vec<u64>,
+}
+
+impl LiveBlocks {
+    /// `enter` turns what leaves the n-th of `blocks` into what enters it. Bits only rise, so a
+    /// block is queued again at most once per bit.
+    fn solve(cfg: &CFG, blocks: Vec<u64>, words: usize, enter: impl Fn(usize, &mut [u64])) -> Self {
+        let mut worklist = (0..blocks.len())
+            .rev()
+            .collect::<std::collections::VecDeque<_>>();
+        let mut queued = vec![true; blocks.len()];
+        let mut scratch = vec![0u64; words];
+        let mut solved = Self {
+            live: vec![0u64; blocks.len() * words],
+            blocks,
+            words,
+        };
+        while let Some(index) = worklist.pop_front() {
+            queued[index] = false;
+            let addr = solved.blocks[index];
+            scratch.fill(0);
+            (cfg.successors(addr).iter())
+                .filter_map(|successor| solved.at(*successor))
+                .for_each(|live| add_bits(&mut scratch, live));
+            enter(index, &mut scratch);
+            let live = &mut solved.live[index * words..(index + 1) * words];
+            if live == scratch {
+                continue;
+            }
+            live.copy_from_slice(&scratch);
+            let risen = (cfg.predecessors(addr).into_iter())
+                .filter_map(|predecessor| solved.blocks.binary_search(&predecessor).ok());
+            worklist.extend(risen.filter(|index| !std::mem::replace(&mut queued[*index], true)));
+        }
+        solved
+    }
+
+    /// The words of `block`, one of the walk's.
+    fn at(&self, block: u64) -> Option<&[u64]> {
+        let index = self.blocks.binary_search(&block).ok()?;
+        self.live.get(index * self.words..(index + 1) * self.words)
+    }
+}
+
+/// What a lookup by storage and place asks for where no operand names it; the optimizer's choice.
+/// Phi placement leaves it out: a merge without a phi answers such a lookup `Conflict`, not a value.
+pub(crate) struct PlaceReads<'a> {
+    /// What a call reads, under every convention a call of the program may have: the context's
+    /// `calls` joins them, and one site's own model would be too few.
+    pub(crate) call: Vec<CanonicalStorageId>,
+    /// What the function hands back where it returns.
+    pub(crate) leave: Vec<CanonicalStorageId>,
+    /// Read at every place: a memory access and a call both ask where the stack is.
+    pub(crate) stack_pointer: Option<CanonicalStorageId>,
+    /// The calls the walk ended at: past one proven never to come back nothing is read.
+    pub(crate) exits: Option<&'a crate::AssumedExits>,
+}
+
+impl<'a> PlaceReads<'a> {
+    /// As the conventions state them; `None` where one does not: any register may be read anywhere.
+    pub(crate) fn of(
+        context: &crate::SourceMachineContext,
+        return_carriers: &[CanonicalStorageId],
+        exits: Option<&'a crate::AssumedExits>,
+    ) -> Option<Self> {
+        let own = context.convention()?;
+        let leave = (own.result_reads()?.iter())
+            .chain(own.preserved_registers())
+            .chain(own.system_reserved())
+            .chain(return_carriers);
+        Some(Self {
+            call: context.calls()?.call_reads()?.to_vec(),
+            leave: leave.copied().collect(),
+            stack_pointer: context.stack_pointer_carrier(),
+            exits,
+        })
+    }
+}
+
+/// [`PlaceReads`] over the asked bytes, a bit each.
+struct PlaceMasks<'a> {
+    /// Each asked register byte, ascending: its place here is its bit.
+    bytes: Vec<u64>,
+    call: Vec<u64>,
+    leave: Vec<u64>,
+    every: Vec<u64>,
+    exits: Option<&'a crate::AssumedExits>,
+}
+
+impl PlaceMasks<'_> {
+    /// One block backwards: the bytes `read` before it writes them, and the bytes `written` in it.
+    fn block(&self, func: &crate::SSAFunction, addr: u64, read: &mut [u64], written: &mut [u64]) {
+        let ops = func.get_block(addr).map_or(&[][..], |block| block.ops());
+        match exit_of(func, self.exits, addr, ops) {
+            PlaceExit::Within => {}
+            // A tail jump hands over the arguments and what its caller is owed. So does a call that
+            // may come back to code the walk did not read: what survives a call is no more.
+            PlaceExit::Open => {
+                add_bits(read, &self.call);
+                add_bits(read, &self.leave);
+            }
+            PlaceExit::Unresolved => add_bits(read, &self.every),
+        }
+        for op in ops.iter().rev() {
+            if let Some(storage) = op.dst().and_then(|dst| func.storage_of(*dst)) {
+                let bits = bits_of(&self.bytes, storage);
+                set_bits(read, &bits, false);
+                set_bits(written, &bits, true);
+            }
+            // The kernel's argument registers are no convention's.
+            if func.enters_supervisor(op) {
+                add_bits(read, &self.every);
+            } else if op.is_call() {
+                add_bits(read, &self.call);
+            } else if matches!(op, crate::SSAOp::Return { .. }) {
+                add_bits(read, &self.leave);
+            }
+        }
+    }
+}
+
+/// Which bytes of the asked storages a lookup by place can still read from each block's entry on.
+pub(crate) struct LiveByPlace {
+    /// The asked bytes, as in [`PlaceMasks`].
+    bytes: Vec<u64>,
+    live: LiveBlocks,
+}
+
+impl LiveByPlace {
+    /// Over the function as it stands; operands are no reads, since a value keeps its name.
+    /// O(operations + asked bytes x edges / 64) a round over the blocks.
+    pub(crate) fn of(
+        func: &crate::SSAFunction,
+        reads: &PlaceReads<'_>,
+        asked: impl Iterator<Item = CanonicalStorageId>,
+    ) -> Self {
+        let mut bytes = asked
+            .filter(|storage| storage.space == CanonicalStorageSpace::Register)
+            .flat_map(|storage| storage.offset..storage.offset + u64::from(storage.size))
+            .collect::<Vec<_>>();
+        bytes.sort_unstable();
+        bytes.dedup();
+        let words = bytes.len().div_ceil(64).max(1);
+        let mask = |storages: &[CanonicalStorageId]| {
+            let mut mask = vec![0; words];
+            (storages.iter())
+                .for_each(|storage| set_bits(&mut mask, &bits_of(&bytes, *storage), true));
+            mask
+        };
+        let always = mask(reads.stack_pointer.as_slice());
+        let masks = PlaceMasks {
+            call: mask(&reads.call),
+            leave: mask(&reads.leave),
+            every: vec![u64::MAX; words],
+            exits: reads.exits,
+            bytes,
+        };
+        let blocks = func.cfg().block_addrs().collect::<Vec<_>>();
+        let mut read = vec![0u64; blocks.len() * words];
+        let mut written = read.clone();
+        for ((addr, read), written) in (blocks.iter())
+            .zip(read.chunks_mut(words))
+            .zip(written.chunks_mut(words))
+        {
+            masks.block(func, *addr, read, written);
+        }
+        let live = LiveBlocks::solve(func.cfg(), blocks, words, |index, scratch| {
+            let span = index * words..(index + 1) * words;
+            (scratch.iter_mut().zip(&written[span.clone()]))
+                .for_each(|(word, written)| *word &= !written);
+            add_bits(scratch, &read[span]);
+            add_bits(scratch, &always);
+        });
+        Self {
+            bytes: masks.bytes,
+            live,
+        }
+    }
+
+    /// Add what can be read from `block`'s entry on to `reached`, a set that starts empty.
+    pub(crate) fn reach(&self, reached: &mut Vec<u64>, block: u64) {
+        reached.resize(self.live.words, 0);
+        match self.live.at(block) {
+            Some(live) => add_bits(reached, live),
+            None => reached.fill(u64::MAX),
+        }
+    }
+
+    /// Whether `reached` holds a byte of `storage`, one of the asked.
+    pub(crate) fn holds(&self, reached: &[u64], storage: CanonicalStorageId) -> bool {
+        any_bit(reached, &bits_of(&self.bytes, storage))
+    }
+}
+
+/// The places in `bytes`, ascending, of the bytes `storage` covers.
+fn bits_of(bytes: &[u64], storage: CanonicalStorageId) -> std::ops::Range<u32> {
+    if storage.space != CanonicalStorageSpace::Register {
+        return 0..0;
+    }
+    let end = storage.offset.saturating_add(u64::from(storage.size));
+    let at = |offset: u64| bytes.partition_point(|byte| *byte < offset) as u32;
+    at(storage.offset)..at(end)
+}
+
+/// How control leaves the function at a block's end, a return aside: its operation says what it reads.
+enum PlaceExit {
+    Within,
+    Open,
+    Unresolved,
+}
+
+fn exit_of(
+    func: &crate::SSAFunction,
+    exits: Option<&crate::AssumedExits>,
+    addr: u64,
+    ops: &[crate::SSAOp<crate::value_table::VarId>],
+) -> PlaceExit {
+    use crate::cfg::BlockTerminator;
+    let Some(block) = func.cfg().get_block(addr) else {
+        return PlaceExit::Unresolved;
+    };
+    let unresolved =
+        (func.unresolved_transfers()).is_some_and(|unresolved| unresolved.contains(&addr));
+    let successors = block.successors();
+    let indirect = matches!(ops.last(), Some(crate::SSAOp::BranchInd { .. }));
+    if unresolved || indirect && !matches!(block.terminator, BlockTerminator::Switch { .. }) {
+        return PlaceExit::Unresolved;
+    }
+    if exits.is_some_and(|exits| exits.proves_closed(block)) {
+        return PlaceExit::Within;
+    }
+    let outside = successors
+        .iter()
+        .any(|successor| func.cfg().get_block(*successor).is_none());
+    let returns = matches!(ops.last(), Some(crate::SSAOp::Return { .. }));
+    match outside || successors.is_empty() && !returns {
+        true => PlaceExit::Open,
+        false => PlaceExit::Within,
     }
 }
 
 /// Which bytes of each numbered identity are live on entry to each block: the fixpoint's own
 /// bit matrix, asked one identity at one block, rather than a set built for every block.
 pub(crate) struct LiveIn {
-    live: Vec<u64>,
-    words: usize,
-    position: FxHashMap<u64, usize>,
+    live: LiveBlocks,
     numbers: FxHashMap<RenameIdentity, u32>,
     bases: Vec<std::ops::Range<u32>>,
 }
@@ -536,15 +740,10 @@ impl LiveIn {
     /// Whether any byte of `identity` is live on entry to `block`; an identity no operation
     /// names, or a block the walk never reached, is not.
     pub(crate) fn is_live(&self, block: u64, identity: &RenameIdentity) -> bool {
-        let (Some(index), Some(number)) = (self.position.get(&block), self.numbers.get(identity))
-        else {
+        let (Some(live), Some(number)) = (self.live.at(block), self.numbers.get(identity)) else {
             return false;
         };
-        let base = index * self.words;
-        any_bit(
-            &self.live[base..base + self.words],
-            &self.bases[*number as usize],
-        )
+        any_bit(live, &self.bases[*number as usize])
     }
 
     /// The bytes of a live `identity` no path on from `block`'s entry reads, counted from the
@@ -555,11 +754,9 @@ impl LiveIn {
         identity: &RenameIdentity,
         families: Option<&crate::function::RegisterFamilyInfo>,
     ) -> u64 {
-        let (Some(index), Some(number)) = (self.position.get(&block), self.numbers.get(identity))
-        else {
+        let (Some(live), Some(number)) = (self.live.at(block), self.numbers.get(identity)) else {
             return 0;
         };
-        let live = &self.live[index * self.words..];
         let bits = self.bases[*number as usize].clone();
         let root = crate::function::RegisterFamilySlot {
             family_id: 0,
@@ -800,6 +997,104 @@ mod tests {
                 })),
             ),
         ]
+    }
+
+    /// The body is solved before the head it jumps back to, so what the head reads reaches it only
+    /// if the body is queued again.
+    #[test]
+    fn what_a_loop_head_reads_is_live_in_the_body_solved_before_it() {
+        let block = |addr, op| R2ILBlock {
+            addr,
+            size: 4,
+            ops: vec![op],
+            ..Default::default()
+        };
+        let target = |addr| varnode(SpaceId::Ram, addr, 8);
+        let cfg = CFG::from_blocks(&[
+            block(0x1000, R2ILOp::Nop),
+            block(
+                0x1004,
+                R2ILOp::CBranch {
+                    target: target(0x100c),
+                    cond: varnode(SpaceId::Register, 0, 1),
+                },
+            ),
+            block(
+                0x1008,
+                R2ILOp::Branch {
+                    target: target(0x1004),
+                },
+            ),
+            block(0x100c, R2ILOp::Return { target: target(0) }),
+        ])
+        .expect("graph");
+        let blocks = vec![0x1000, 0x1004, 0x1008, 0x100c];
+        let solved = LiveBlocks::solve(&cfg, blocks, 1, |index, live| {
+            if index == 1 {
+                live[0] |= 1;
+            }
+        });
+        assert_eq!(solved.live, [1, 1, 1, 0]);
+    }
+
+    /// The call reads R72, the 73rd asked byte, and the return what the function hands back and
+    /// what it keeps for its caller.
+    #[test]
+    fn a_lookup_by_place_reads_what_the_conventions_state_past_one_word_of_bytes() {
+        let whole = |offset| CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        };
+        let block = |addr, op| R2ILBlock {
+            addr,
+            size: 4,
+            ops: vec![op],
+            ..Default::default()
+        };
+        let target = |addr| varnode(SpaceId::Ram, addr, 8);
+        let arm = R2ILOp::CBranch {
+            target: target(0x1008),
+            cond: varnode(SpaceId::Register, 200, 1),
+        };
+        let blocks = [
+            block(0x1000, arm),
+            block(
+                0x1004,
+                R2ILOp::Call {
+                    target: target(0x5000),
+                },
+            ),
+            block(
+                0x1008,
+                R2ILOp::Return {
+                    target: varnode(SpaceId::Register, 200, 8),
+                },
+            ),
+        ];
+        let conventions = crate::testing::conventions_reading([], [whole(24)], [whole(72)]);
+        let roles = r2source::SourceMachineRoles::new(None, Some(whole(56))).expect("roles");
+        let context = crate::SourceMachineContext::from_blocks_with_interfaces(
+            &blocks,
+            None,
+            None,
+            roles,
+            conventions,
+            Vec::new(),
+        );
+        let reads = PlaceReads::of(&context, &[whole(0)], None).expect("stated conventions");
+        let func = crate::SSAFunction::from_blocks_raw_no_arch(&blocks).expect("raw SSA");
+        let asked = || (0..10).map(|register| whole(register * 8));
+        let live = LiveByPlace::of(&func, &reads, asked());
+        let read_from = |block| {
+            let mut reached = Vec::new();
+            live.reach(&mut reached, block);
+            let held = asked().filter(|storage| live.holds(&reached, *storage));
+            held.map(|storage| storage.offset).collect::<Vec<_>>()
+        };
+        assert_eq!(read_from(0x1000), [0, 24, 56, 72]);
+        assert_eq!(read_from(0x1004), [0, 24, 56, 72]);
+        assert_eq!(read_from(0x1008), [0, 24, 56]);
     }
 
     /// One arm writes two registers and the join reads bytes 8 to 15 of the wide one alone: its merge

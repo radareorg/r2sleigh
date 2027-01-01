@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, VecDeque};
 use crate::control::{SsaExecutionStopReason, SsaWorkControl};
 use crate::dense::{Csr, IdMap, IdSet, IdVec};
 use crate::function::{EditPlan, ShapeEdit};
+use crate::phi::{LiveByPlace, PlaceReads};
 use crate::value_table::{Minting, VarId};
 use crate::{
     BlockTerminator, CanonicalStorageId, CanonicalStorageSpace, PhiNode, SSAFunction, SSAOp,
@@ -101,7 +102,7 @@ pub(crate) fn optimize_function_with_control<C: SsaWorkControl + ?Sized>(
     config: &OptimizationConfig,
     control: &C,
 ) -> Result<OptimizationStats, SsaExecutionStopReason> {
-    optimize_function_with_return_and_control(func, config, &[], control)
+    optimize_function_with_return_and_control(func, config, &[], None, control)
 }
 
 /// Optimise, keeping every source of a merge of a `return_carriers` register in a returning block
@@ -110,6 +111,7 @@ pub(crate) fn optimize_function_with_return_and_control<C: SsaWorkControl + ?Siz
     func: &mut SSAFunction,
     config: &OptimizationConfig,
     return_carriers: &[CanonicalStorageId],
+    by_place: Option<&PlaceReads<'_>>,
     control: &C,
 ) -> Result<OptimizationStats, SsaExecutionStopReason> {
     control.poll()?;
@@ -155,7 +157,7 @@ pub(crate) fn optimize_function_with_return_and_control<C: SsaWorkControl + ?Siz
             changed = true;
         }
 
-        if fuse_compare_chains_in_function(func, &mut stats) {
+        if fuse_compare_chains_in_function(func, by_place, &mut stats) {
             changed = true;
         }
 
@@ -1129,6 +1131,114 @@ fn settled_suffixes(
     settled
 }
 
+/// Whether a body of `cases` is also entered from outside `chain`, which else-if cannot write.
+fn falls_through(func: &SSAFunction, chain: impl Fn(&u64) -> bool, cases: &[(u64, u64)]) -> bool {
+    (cases.iter().map(|(_, target)| target)).any(|target| {
+        !chain(target) && (func.predecessors(*target).iter()).any(|pred| !chain(pred))
+    })
+}
+
+/// The storages the operations of `link` write.
+fn link_writes(func: &SSAFunction, link: u64) -> impl Iterator<Item = CanonicalStorageId> + '_ {
+    let ops = func.get_block(link).map_or(&[][..], |block| block.ops());
+    (ops.iter()).filter_map(|op| func.storage_of(*op.dst()?))
+}
+
+/// A chain of tests to run as one branch at `block`, which takes in the operations of `links`.
+struct Fusion {
+    block: u64,
+    selector: VarId,
+    cases: Vec<(u64, u64)>,
+    default: u64,
+    links: Vec<u64>,
+}
+
+impl Fusion {
+    /// The chain in pieces, each ended before a link writing what an earlier case of it can read by
+    /// place. `tested_at` puts the head's case at 0, link n's at n. O(links x words + operations).
+    fn cut(self, func: &SSAFunction, tested_at: &[usize], live: Option<&LiveByPlace>) -> Vec<Self> {
+        let readable = |reached: &[u64], storage: CanonicalStorageId| match storage.space {
+            CanonicalStorageSpace::Register => live.is_none_or(|live| live.holds(reached, storage)),
+            // A call may read any promoted stack slot as its argument.
+            CanonicalStorageSpace::Ram | CanonicalStorageSpace::Custom(_) => true,
+            CanonicalStorageSpace::Unique
+            | CanonicalStorageSpace::Constant
+            | CanonicalStorageSpace::Unknown => false,
+        };
+        let Self {
+            block,
+            selector,
+            cases,
+            default,
+            links,
+        } = self;
+        let piece = |block: u64, first: usize| Self {
+            block,
+            selector,
+            cases: vec![cases[first]],
+            default,
+            links: Vec::new(),
+        };
+        let mut reached = Vec::new();
+        let reach = |reached: &mut Vec<u64>, case: usize| {
+            if let Some(live) = live {
+                live.reach(reached, cases[case].1);
+            }
+        };
+        reach(&mut reached, 0);
+        let mut pieces = Vec::new();
+        let mut open = Some(piece(block, 0));
+        let mut next = 1;
+        for (at, link) in (1..).zip(links) {
+            let case = (tested_at.get(next) == Some(&at)).then_some(next);
+            next += usize::from(case.is_some());
+            let blocking = (link_writes(func, link))
+                .filter(|storage| open.is_some() && readable(&reached, *storage))
+                .collect::<Vec<_>>();
+            if let Some(ended) = open.take_if(|_| !blocking.is_empty()) {
+                pieces.push(ended.end_before(link, &blocking));
+                reached.clear();
+            }
+            if let Some(case) = case {
+                reach(&mut reached, case);
+            }
+            match (&mut open, case) {
+                (Some(open), case) => {
+                    open.links.push(link);
+                    open.cases.extend(case.map(|case| cases[case]));
+                }
+                // The next test starts the next piece; a link without one stays where it is.
+                (None, Some(case)) => open = Some(piece(link, case)),
+                (None, None) => {}
+            }
+        }
+        pieces.extend(open);
+        pieces.retain(|piece| {
+            let mut chain = piece.links.clone();
+            chain.push(piece.block);
+            chain.sort_unstable();
+            let in_chain = |block: &u64| chain.binary_search(block).is_ok();
+            piece.cases.len() > 1 && falls_through(func, in_chain, &piece.cases)
+        });
+        pieces
+    }
+
+    /// The piece with the tests from `link` on as its default.
+    fn end_before(mut self, link: u64, blocking: &[CanonicalStorageId]) -> Self {
+        r2il::refusal_evidence!(
+            "fuse-compare-chain",
+            "{:#x}: ends before {link:#x}, a case of {:x?} can read its write of {:x?}",
+            self.block,
+            self.cases,
+            (blocking.iter())
+                .map(|storage| (storage.space, storage.offset, storage.size))
+                .collect::<BTreeSet<_>>()
+        );
+        self.default = link;
+        self
+    }
+}
+
 /// A comparison chain, fused into the multiway branch it lowers.
 ///
 /// A `switch` too small for a jump table compiles to one equality test per
@@ -1140,8 +1250,12 @@ fn settled_suffixes(
 ///
 /// Only a chain whose bodies fall into each other is fused. Tests whose bodies
 /// each rejoin the same successor structure as `else if`, and that is what the
-/// source most likely wrote.
-fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut OptimizationStats) -> bool {
+/// source most likely wrote. A piece of a chain is held to the same rule (D1009).
+fn fuse_compare_chains_in_function(
+    func: &mut SSAFunction,
+    by_place: Option<&PlaceReads<'_>>,
+    stats: &mut OptimizationStats,
+) -> bool {
     let defs = definitions(func);
     let define = |var: VarId| defs.get(var);
     let constant = |var: VarId| func.var(var).constant_bits();
@@ -1241,13 +1355,8 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
         .collect::<FxHashMap<_, _>>();
     let pure_link = |addr: u64| link_ends.get(&addr);
 
-    struct Fusion {
-        block: u64,
-        selector: VarId,
-        cases: Vec<(u64, u64)>,
-        default: u64,
-        links: Vec<u64>,
-    }
+    // Solved for the first chain that fuses.
+    let live = std::cell::OnceCell::new();
     let mut fusions: Vec<Fusion> = Vec::new();
     let mut claimed = FxHashSet::default();
     // Tests whose own walk is a known suffix of a refused one and is refused the same way.
@@ -1330,14 +1439,7 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
         let chain = std::iter::once(addr)
             .chain(links.iter().copied())
             .collect::<FxHashSet<_>>();
-        let falls_through = cases.iter().any(|(_, target)| {
-            !chain.contains(target)
-                && func
-                    .predecessors(*target)
-                    .iter()
-                    .any(|pred| !chain.contains(pred))
-        });
-        if !falls_through {
+        if !falls_through(func, |block| chain.contains(block), &cases) {
             r2il::refusal_evidence!(
                 "fuse-compare-chain",
                 "{addr:#x}: {} tests whose bodies rejoin, left as else-if",
@@ -1390,13 +1492,18 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
             continue;
         }
         claimed.extend(chain.iter().copied());
-        fusions.push(Fusion {
+        let whole = Fusion {
             block: addr,
             selector: head.selector,
             cases,
             default,
             links,
+        };
+        let live = live.get_or_init(|| {
+            let asked = (link_ends.keys()).flat_map(|link| link_writes(func, *link));
+            by_place.map(|reads| LiveByPlace::of(func, reads, asked))
         });
+        fusions.extend(whole.cut(func, &tested_at, live.as_ref()));
     }
     if fusions.is_empty() {
         return false;
@@ -3401,6 +3508,32 @@ mod chain_tests {
     use super::*;
     use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
 
+    /// Under a convention where a call reads R48, R0 is handed back and R56 is the stack pointer.
+    fn optimize_function(func: &mut SSAFunction, config: &OptimizationConfig) -> OptimizationStats {
+        optimize_walked(func, config, None)
+    }
+
+    fn optimize_walked(
+        func: &mut SSAFunction,
+        config: &OptimizationConfig,
+        exits: Option<&crate::AssumedExits>,
+    ) -> OptimizationStats {
+        let whole = |offset| CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        };
+        let reads = PlaceReads {
+            call: vec![whole(48)],
+            leave: vec![whole(0)],
+            stack_pointer: Some(whole(56)),
+            exits,
+        };
+        let control = crate::control::UncheckedSsaWorkControl;
+        optimize_function_with_return_and_control(func, config, &[], Some(&reads), &control)
+            .expect("unchecked SSA optimization cannot stop")
+    }
+
     fn c(val: u64, size: u32) -> Varnode {
         Varnode {
             space: SpaceId::Const,
@@ -3516,6 +3649,211 @@ mod chain_tests {
             "phi sources: {:?}",
             merge.phis()
         );
+    }
+
+    /// `chain(0x1020, 0x1030)` whose third test follows a copy of R24 into `written`, and whose
+    /// case 1, which case 2 falls into, is `early`.
+    fn chain_writing(written: &Varnode, early: Vec<R2ILOp>) -> SSAFunction {
+        optimized(&writing_blocks(written, early))
+    }
+
+    fn writing_blocks(written: &Varnode, early: Vec<R2ILOp>) -> Vec<R2ILBlock> {
+        let mut head = vec![R2ILOp::IntAnd {
+            dst: r(8, 8),
+            a: r(32, 8),
+            b: c(3, 8),
+        }];
+        head.extend(test(1, 0x1030, false));
+        let mut third = vec![copy(written, r(24, written.size))];
+        third.extend(test(3, 0x1040, true));
+        vec![
+            block(0x1000, head),
+            block(0x1004, test(2, 0x1020, false)),
+            block(0x1008, third),
+            block(0x100c, body(3, 0x1020)),
+            block(0x1020, body(2, 0x1030)),
+            block(0x1030, early),
+            block(0x1040, vec![R2ILOp::Return { target: r(40, 8) }]),
+        ]
+    }
+
+    fn optimized(blocks: &[R2ILBlock]) -> SSAFunction {
+        let mut func =
+            SSAFunction::from_blocks_raw_no_arch(blocks).expect("raw SSA function should build");
+        optimize_function(&mut func, &OptimizationConfig::default());
+        func
+    }
+
+    fn copy(dst: &Varnode, src: Varnode) -> R2ILOp {
+        let dst = dst.clone();
+        R2ILOp::Copy { dst, src }
+    }
+
+    fn switch_at(func: &SSAFunction, block: u64) -> BlockTerminator {
+        (func.cfg().get_block(block).expect("a block").terminator).clone()
+    }
+
+    /// A case before the third test never ran its copy, so the copy stays there wherever that case
+    /// can read the register by place.
+    #[test]
+    fn a_link_writing_what_an_earlier_case_reads_by_place_ends_the_chain() {
+        let slot = Varnode {
+            space: SpaceId::Custom(crate::slot_promotion::PROMOTED_SLOT_SPACE),
+            offset: 0x10,
+            size: 8,
+        };
+        let call = || {
+            let target = c(0x2000, 8);
+            vec![R2ILOp::Call { target }, body(1, 0x1040).remove(1)]
+        };
+        let tail = || {
+            vec![R2ILOp::Branch {
+                target: c(0x9000, 8),
+            }]
+        };
+        let jump = || vec![R2ILOp::BranchInd { target: r(40, 8) }];
+        let fills = |dst: Varnode| {
+            let mut ops = body(1, 0x1040);
+            ops.insert(0, copy(&dst, c(7, dst.size)));
+            ops
+        };
+        let rows = [
+            ("the result, returned", r(0, 8), body(1, 0x1040), true),
+            ("one byte of the result", r(7, 1), body(1, 0x1040), true),
+            ("the result, filled", r(0, 8), fills(r(0, 8)), false),
+            ("the result, half filled", r(0, 8), fills(r(0, 4)), true),
+            ("an argument, no call", r(48, 8), body(1, 0x1040), false),
+            ("an argument, a call", r(48, 8), call(), true),
+            ("an argument, a tail jump", r(48, 8), tail(), true),
+            ("the result, a tail jump", r(0, 8), tail(), true),
+            ("a flag, a call", r(64, 1), call(), false),
+            ("the stack pointer", r(56, 8), body(1, 0x1040), true),
+            ("a stack slot", slot, body(1, 0x1040), true),
+        ];
+        for (what, written, early, ends) in rows {
+            let func = chain_writing(&written, early);
+            let (cases, default) = match ends {
+                true => (vec![(1, 0x1030), (2, 0x1020)], 0x1008),
+                false => (vec![(1, 0x1030), (2, 0x1020), (3, 0x100c)], 0x1040),
+            };
+            let default = Some(default);
+            let switch = BlockTerminator::Switch { cases, default };
+            assert_eq!(switch_at(&func, 0x1000), switch, "{what}");
+            let writes = |addr: u64| {
+                (func.get_block(addr).expect("a block").ops().iter())
+                    .filter_map(|op| func.storage_of(*op.dst()?))
+                    .any(|storage| (storage.offset, storage.size) == (written.offset, written.size))
+            };
+            assert_eq!(writes(0x1000), !ends, "{what}");
+        }
+        // Every test writes its flag, and an unresolved jump may read it: no second test joins.
+        let func = chain_writing(&r(64, 1), jump());
+        let head = switch_at(&func, 0x1000);
+        assert!(matches!(head, BlockTerminator::ConditionalBranch { .. }));
+    }
+
+    /// Past a call proven never to come back no case reads the result; its arguments it does read.
+    /// A bound, or a missing successor no site names, proves nothing (D384).
+    #[test]
+    fn only_a_proven_never_closes_the_case_that_calls_it() {
+        use r2source::{Citation, Never};
+        let stated = Never::cited(Citation::runtime("runtime.gopanic").expect("a model's row"));
+        let composed = Never::composed([&stated]).expect("every end is proven");
+        let rows = [
+            ("declared, the result", r(0, 8), Some(stated.clone()), false),
+            ("composed, the result", r(0, 8), Some(composed), false),
+            ("declared, an argument", r(48, 8), Some(stated), true),
+            (
+                "a bound, the result",
+                r(0, 8),
+                Some(Never::unreached()),
+                true,
+            ),
+            ("no site, the result", r(0, 8), None, true),
+        ];
+        for (what, written, never, ends) in rows {
+            let target = c(0x2000, 8);
+            let blocks = writing_blocks(&written, vec![R2ILOp::Call { target }]);
+            let mut declared = crate::cfg::DeclaredSuccessors::entered_at(0x1000);
+            declared.insert(0x1030, []);
+            let cfg =
+                crate::cfg::CFG::from_blocks_with_declared_successors(&blocks, Some(&declared));
+            let control = crate::control::UncheckedSsaWorkControl;
+            let mut func = SSAFunction::from_blocks_raw_with_policy_and_control(
+                cfg.expect("cfg"),
+                None,
+                None,
+                &[],
+                &control,
+            )
+            .expect("raw SSA function should build");
+            let exits = crate::AssumedExits {
+                sites: (never.into_iter())
+                    .map(|never| crate::ExitSite {
+                        block: 0x1030,
+                        never,
+                        callee: true,
+                    })
+                    .collect(),
+                unknown: Vec::new(),
+            };
+            optimize_walked(&mut func, &OptimizationConfig::default(), Some(&exits));
+            let BlockTerminator::Switch { cases, .. } = switch_at(&func, 0x1000) else {
+                panic!("{what}: no switch");
+            };
+            assert_eq!(cases.len(), if ends { 2 } else { 3 }, "{what}");
+        }
+    }
+
+    /// Cases 1 and 2, a block writing the result, cases 3 and 4: two switches, the block between.
+    #[test]
+    fn the_rest_of_a_cut_chain_fuses_from_its_own_head() {
+        let mut head = vec![R2ILOp::IntAnd {
+            dst: r(8, 8),
+            a: r(32, 8),
+            b: c(7, 8),
+        }];
+        head.extend(test(1, 0x1030, false));
+        let next = |target: u64| R2ILOp::Branch {
+            target: c(target, 8),
+        };
+        let mut blocks = vec![
+            block(0x1000, head),
+            block(0x1004, test(2, 0x1020, false)),
+            block(0x1008, vec![copy(&r(0, 8), r(24, 8)), next(0x100c)]),
+            block(0x100c, test(3, 0x1018, false)),
+            block(0x1010, test(4, 0x101c, false)),
+            block(0x1014, vec![next(0x1040)]),
+            block(0x1018, body(4, 0x101c)),
+            block(0x101c, body(3, 0x1020)),
+            block(0x1020, body(2, 0x1030)),
+            block(0x1030, body(1, 0x1040)),
+            block(0x1040, vec![R2ILOp::Return { target: r(40, 8) }]),
+        ];
+        let func = optimized(&blocks);
+        let switch = |cases: [(u64, u64); 2], default| BlockTerminator::Switch {
+            cases: cases.to_vec(),
+            default: Some(default),
+        };
+        let first = switch([(1, 0x1030), (2, 0x1020)], 0x1008);
+        assert_eq!(switch_at(&func, 0x1000), first);
+        assert_eq!(
+            switch_at(&func, 0x1008),
+            BlockTerminator::Branch { target: 0x100c }
+        );
+        let BlockTerminator::Switch { cases, .. } = switch_at(&func, 0x100c) else {
+            panic!("the rest stays tests");
+        };
+        assert_eq!(cases, [(3, 0x1018), (4, 0x101c)]);
+
+        // Where no body of the rest falls through, the rest stays tests.
+        blocks[6] = block(0x1018, body(4, 0x1040));
+        let func = optimized(&blocks);
+        assert_eq!(switch_at(&func, 0x1000), first);
+        assert!(matches!(
+            switch_at(&func, 0x100c),
+            BlockTerminator::ConditionalBranch { .. }
+        ));
     }
 
     /// Four tests on one selector; the first and third share a body, which every other block
