@@ -1102,12 +1102,12 @@ pub(crate) fn release_undemanded_bytes(
         false => crate::liveout::ReturnReach::stated(function, graph, &return_storages),
     };
     let named = crate::demand::returns_are_named(function, &live_out);
-    let exits = crate::demand::open_exits(function, &BTreeSet::new());
+    let exits = crate::demand::open_exits(function, |_| false);
     let held = (named.then(|| crate::demand::held_at_exits(graph, &exits))).flatten();
     let Some(held) = held else {
         r2il::refusal_evidence!(
             "demanded-bytes",
-            "a return hands back values nothing names; no base is released"
+            "an exit hands on values nothing names or places; no base is released"
         );
         return EditPlan::new();
     };
