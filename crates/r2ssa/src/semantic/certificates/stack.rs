@@ -813,6 +813,20 @@ pub(crate) fn collect_stack_geometry_certificate(
         false
     };
 
+    // An exact stack address plus or less a constant: no index.
+    let displaces_root =
+        |inst: &crate::graph::GraphInst| match (&inst.payload, graph.inputs(inst.id)) {
+            (InstPayload::Op(SSAOp::IntAdd { .. }), &[a, b]) => {
+                (stack_root(a).is_some() && is_constant(b))
+                    || (is_constant(a) && stack_root(b).is_some())
+            }
+            // A difference has a root only when a constant is taken off one (`stack_roots.rs`).
+            (InstPayload::Op(SSAOp::IntSub { .. }), _) => inst
+                .output
+                .is_some_and(|output| stack_root(output).is_some()),
+            _ => false,
+        };
+
     // A declared array does not collapse into a bare name. `base + const`
     // renders as `name[const]`, so the constant survives as the subscript
     // index and the address computation is not geometry that vanishes.
@@ -869,18 +883,9 @@ pub(crate) fn collect_stack_geometry_certificate(
                 graph.inputs(inst.id).len() == 1 && stack_root(graph.inputs(inst.id)[0]).is_some()
             }
             InstPayload::Op(SSAOp::IntAdd { .. }) => {
-                graph.inputs(inst.id).len() == 2
-                    && ((stack_root(graph.inputs(inst.id)[0]).is_some()
-                        && is_constant(graph.inputs(inst.id)[1]))
-                        || (is_constant(graph.inputs(inst.id)[0])
-                            && stack_root(graph.inputs(inst.id)[1]).is_some()))
-                    && !addresses_declared_array(output)
+                displaces_root(inst) && !addresses_declared_array(output)
             }
-            InstPayload::Op(SSAOp::IntSub { .. }) => {
-                graph.inputs(inst.id).len() == 2
-                    && stack_root(graph.inputs(inst.id)[0]).is_some()
-                    && is_constant(graph.inputs(inst.id)[1])
-            }
+            InstPayload::Op(SSAOp::IntSub { .. }) => displaces_root(inst),
             _ => false,
         };
         if exact {
@@ -1037,8 +1042,15 @@ pub(crate) fn collect_stack_geometry_certificate(
             .then(|| Some((own_object(value)?, offset)))
             .flatten()
     };
+    // A declared array's address is no geometry, and the stack pointer it is counted from still is.
     let names_own_object = |site: &UseSite| {
-        (geometry_outputs.get(site.inst)).is_some_and(|output| own_object(*output).is_some())
+        let Some(inst) = graph.inst(site.inst) else {
+            return false;
+        };
+        let counted_from =
+            || displaces_root(inst) && stack_root(graph.inputs(inst.id)[site.input_idx]).is_some();
+        (geometry_outputs.contains(inst.id) || counted_from())
+            && inst.output.and_then(own_object).is_some()
     };
     // A call's read of the stack pointer carrier says where the frame stands, never a value the
     // program uses: it neither makes the frame's arithmetic a program value nor names an object.

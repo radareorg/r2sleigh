@@ -654,6 +654,15 @@ fn framed_artifact_growing(
     growth: SourceStackGrowth,
     body: impl FnOnce(&mut R2ILBlock, &Varnode),
 ) -> SsaArtifact {
+    framed_artifact_of(preserved_stack_interface(), growth, body)
+}
+
+/// `framed_artifact_growing`, for a function the source states as `interface`.
+fn framed_artifact_of(
+    interface: SourceFunctionInterface,
+    growth: SourceStackGrowth,
+    body: impl FnOnce(&mut R2ILBlock, &Varnode),
+) -> SsaArtifact {
     let sp = Varnode::register(32, 8);
     let mut block = R2ILBlock::new(0x7000, 16);
     block.push(R2ILOp::IntSub {
@@ -691,7 +700,7 @@ fn framed_artifact_growing(
         &[block],
         crate::DecompileInputs {
             arch: Some(&return_boundary_arch()),
-            function_interface: Some(preserved_stack_interface()),
+            function_interface: Some(interface),
             machine_roles: roles,
             conventions: crate::testing::conventions([], preserved),
             ..Default::default()
@@ -947,6 +956,97 @@ fn an_adjustment_read_only_to_name_a_frame_object_is_frame_setup() {
         "the address escapes the geometry"
     );
     assert!(geometry.frame_setup.contains(adjust), "{geometry:?}");
+}
+
+/// `int a[4]` declared at `sp + 8`: its address, stored or stored through, is no geometry, and the
+/// allocation it is counted from is frame setup still (D996).
+#[test]
+fn a_declared_arrays_address_is_no_geometry_and_the_allocation_is_frame_setup() {
+    declared_array_leaves_the_allocation(|address| (Varnode::constant(0x9000, 8), address));
+    declared_array_leaves_the_allocation(|address| (address, Varnode::constant(7, 4)));
+}
+
+/// `store` gives the address and the value of the one store, from the array's address.
+fn declared_array_leaves_the_allocation(store: impl FnOnce(Varnode) -> (Varnode, Varnode)) {
+    let kind = SourceTypeKind::Array {
+        element_type_id: 0,
+        count: Some(4),
+    };
+    let types = SourceTypeGraph::new(
+        [
+            SourceType::new(0, SourceTypeKind::SignedInteger, 32, 32),
+            SourceType::new(1, kind, 128, 32),
+        ],
+        [],
+    )
+    .expect("the array's type");
+    let (base, sp) = (StackAddressBase::StackPointer, register_storage(32, 8));
+    let interface = SourceFunctionInterface::new_exact_with_logical_types(
+        b"declared-array-revision-1".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [],
+        SourceFunctionReturn::Void,
+        [SourceStackSlotSpec::new_local(base, sp, -24, 16).with_logical_type(1)],
+        [],
+        None,
+        Some(types),
+    )
+    .and_then(|interface| interface.with_return_address_storage(register_storage(16, 8)))
+    .and_then(|interface| interface.with_stack_pointer_storage(sp))
+    .expect("the declared array");
+    let artifact = framed_artifact_of(interface, SourceStackGrowth::LowerAddresses, |block, sp| {
+        let address = Varnode::unique(0x208, 8);
+        block.push(R2ILOp::IntAdd {
+            dst: address.clone(),
+            a: sp.clone(),
+            b: Varnode::constant(8, 8),
+        });
+        let (addr, val) = store(address);
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr,
+            val,
+            ordering: r2il::AccessOrdering::Plain,
+        });
+    });
+    let inst = |address, op| artifact.graph().inst_spelled_at(address, op);
+    let (adjust, address) = (inst(0x7000, 0).unwrap(), inst(0x7000, 1).unwrap());
+    let geometry = &artifact.certificates().stack_geometry;
+    assert!(!geometry.insts.contains(address), "{geometry:?}");
+    assert!(geometry.frame_setup.contains(adjust), "{geometry:?}");
+}
+
+/// Whether the allocation is frame setup or geometry when the program stores through `address(sp)`.
+fn allocation_is_setup_under(address: impl FnOnce(Varnode, Varnode) -> R2ILOp) -> bool {
+    let artifact = framed_artifact(|block, sp| {
+        let at = Varnode::unique(0x200, 8);
+        block.push(address(at.clone(), sp.clone()));
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: at,
+            val: Varnode::constant(7, 1),
+            ordering: r2il::AccessOrdering::Plain,
+        });
+    });
+    let adjust = artifact.graph().inst_spelled_at(0x7000, 0).unwrap();
+    let geometry = &artifact.certificates().stack_geometry;
+    geometry.frame_setup.contains(adjust) || geometry.insts.contains(adjust)
+}
+
+/// `sp + index` reads the stack pointer as a value of the program, `sp + 8` does not (D996).
+#[test]
+fn a_stack_pointer_plus_an_index_leaves_no_frame_setup() {
+    let under = |b| allocation_is_setup_under(|dst, a| R2ILOp::IntAdd { dst, a, b });
+    assert!(under(Varnode::constant(8, 8)));
+    assert!(!under(Varnode::register(24, 8)));
+}
+
+/// `index + sp`, the other operand order (D996).
+#[test]
+fn an_index_plus_the_stack_pointer_leaves_no_frame_setup() {
+    let under = |a| allocation_is_setup_under(|dst, b| R2ILOp::IntAdd { dst, a, b });
+    assert!(under(Varnode::constant(8, 8)));
+    assert!(!under(Varnode::register(24, 8)));
 }
 
 /// `mov x13, #size; sub sp, sp, x13`: the register that holds the frame's size is frame setup

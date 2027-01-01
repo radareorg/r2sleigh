@@ -514,6 +514,13 @@ Goldens at the item (x86-64): 15 checks were elided on the premise alone (14 cen
 `cmd/member_calls`); 2 are proven (`slot_eq_guard`, `shape_function_pointer`: nothing writing
 escapes below the canary) and 13 render the check; 0 elide on the premise alone.
 
+## D996 as built (round 20)
+
+- **Rule.** A stack pointer adjustment is frame setup when every read of it stays in the geometry, names an object of the frame, or is a call's read of the carrier. "Names an object" is a question to the reading instruction: an exact stack address plus or less a constant whose result is an object below the entry stack pointer.
+- **Why not the geometry table.** The address of a declared array is kept out of the geometry, because `base + const` renders as `name[const]`. A rule that asked the table alone took the allocation for a value the program reads, and effect accounting refused the function.
+- **What stays refused.** An index, a comparison, and an address at or above the entry stack pointer name no object of the frame. The array's own address still needs its own entry in the ledger: the text renders it, or the function is refused.
+- **Cost.** One look at each reader, `O(uses)`; no table is added.
+
 ## Consequences
 
 - Equivalence and the census change at P4.3 and P4.4, and each change is read

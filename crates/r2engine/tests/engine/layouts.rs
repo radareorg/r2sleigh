@@ -546,6 +546,137 @@ fn a_local_of_an_unsized_type_states_its_extent_alone() {
     assert_eq!(slots, [(-0x28, 16, false), (-0x18, 16, true)]);
 }
 
+/// Frames whose `int a[4]` leaves through the first argument: the same body in both architectures,
+/// with `x64` and `a64` between the array's store and the epilogue.
+fn stored_array_frames(x64: &[u8], a64: &[u32]) -> [Literal; 2] {
+    use r2abi::{FrameBase, Local, Parameter, Prototype};
+    // sub rsp, 0x48; lea rax, [rsp + 0x10]; mov [rdi], rax; ..; add rsp, 0x48; ret
+    let (enter, leave) = (
+        [
+            0x48, 0x83, 0xec, 0x48, 0x48, 0x8d, 0x44, 0x24, 0x10, 0x48, 0x89, 0x07,
+        ],
+        [0x48, 0x83, 0xc4, 0x48, 0xc3],
+    );
+    let x64 = [&enter[..], x64, &leave[..]].concat();
+    // sub sp, sp, #0x50; add x8, sp, #0x10; str x8, [x0]; ..; add sp, sp, #0x50; ret
+    let (enter, leave) = (
+        [0xd101_43ff_u32, 0x9100_43e8, 0xf900_0008],
+        [0x9101_43ff_u32, 0xd65f_03c0],
+    );
+    let a64 = ([&enter[..], a64, &leave[..]].concat().iter())
+        .flat_map(|word| word.to_le_bytes())
+        .collect::<Vec<_>>();
+    [(x64, false), (a64, true)].map(|(code, aarch64)| {
+        let mut types = types();
+        let array = types.graph.add(Type::Array {
+            element: types.int,
+            count: Some(4),
+        });
+        let pointer = types.graph.add(Type::Pointer { target: types.int });
+        let held = types.graph.add(Type::Pointer { target: pointer });
+        let mut declarations = r2abi::Declarations::new(types.graph);
+        declarations.declare_function(
+            BASE,
+            Prototype {
+                name: "f".to_owned(),
+                parameters: vec![
+                    Parameter::new(held, "int **", Some("held")),
+                    Parameter::new(pointer, "int *", Some("other")),
+                ],
+                returns: "void".into(),
+                return_type: TypeId::VOID,
+                frame_base: Some(FrameBase::CallFrameCfa),
+                locals: vec![Local {
+                    name: "a".to_owned(),
+                    spelling: None,
+                    frame_offset: -0x40,
+                    size_bytes: Some(16),
+                    ty: array,
+                    scopes: Vec::new(),
+                }],
+                ..Prototype::default()
+            },
+        );
+        let length = code.len() as u64;
+        let literal =
+            Literal::of_code(code.leak(), &[("f", BASE, length)]).with_declarations(declarations);
+        if aarch64 {
+            literal.in_aarch64()
+        } else {
+            literal
+        }
+    })
+}
+
+/// Whether the frame allocation of the one function of `program` is frame setup.
+fn allocation_is_setup(program: Literal) -> bool {
+    let mut open = OpenProgram::of(program);
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let artifact = prepared.artifact().shared_artifact();
+    let allocation = (artifact.graph().insts.iter())
+        .find(|inst| {
+            matches!(
+                inst.payload,
+                r2ssa::InstPayload::Op(r2ssa::SSAOp::IntSub { .. })
+            )
+        })
+        .expect("the frame allocation");
+    let geometry = &artifact.certificates().stack_geometry;
+    geometry.frame_setup.contains(allocation.id)
+}
+
+/// The stack pointer a declared array's address is counted from is frame setup, and the text names
+/// the array without it (D996).
+#[test]
+fn a_declared_arrays_address_leaves_the_allocation_frame_setup() {
+    for program in stored_array_frames(&[], &[]) {
+        let rendering = OpenProgram::of(program).rendered(BASE).expect("it answers");
+        let text = rendering.response.output.into_text();
+        assert!(!text.contains("r2sleigh refused"), "{text}");
+        assert!(!text.contains("r2sleigh_residual"), "{text}");
+    }
+    assert_eq!(
+        stored_array_frames(&[], &[]).map(allocation_is_setup),
+        [true; 2]
+    );
+}
+
+/// Beside the array, a stack pointer compared, indexed or taken to the caller's side is a value
+/// the program reads (D996).
+#[test]
+fn a_stack_pointer_the_program_reads_is_no_frame_setup() {
+    let cases: [(&str, &[u8], &[u32]); 4] = [
+        // cmp rsp, rsi; sete [rdi + 8] | cmp sp, x1; cset w9, eq; strb w9, [x0, #8]
+        (
+            "compared",
+            &[0x48, 0x39, 0xf4, 0x0f, 0x94, 0x47, 0x08],
+            &[0xeb21_63ff, 0x1a9f_17e9, 0x3900_2009],
+        ),
+        // lea rax, [rsp + rsi]; mov [rdi + 8], rax | add x9, sp, x1; str x9, [x0, #8]
+        (
+            "indexed",
+            &[0x48, 0x8d, 0x04, 0x34, 0x48, 0x89, 0x47, 0x08],
+            &[0x8b21_63e9, 0xf900_0409],
+        ),
+        // mov [rsp + rsi], sil | strb w1, [sp, x1]
+        (
+            "accessed under an index",
+            &[0x40, 0x88, 0x34, 0x34],
+            &[0x3821_6be1],
+        ),
+        // lea rax, [rsp + 0x58]; mov [rdi + 8], rax | add x9, sp, #0x60; str x9, [x0, #8]
+        (
+            "above the entry stack pointer",
+            &[0x48, 0x8d, 0x44, 0x24, 0x58, 0x48, 0x89, 0x47, 0x08],
+            &[0x9101_83e9, 0xf900_0409],
+        ),
+    ];
+    for (name, x64, a64) in cases {
+        let setup = stored_array_frames(x64, a64).map(allocation_is_setup);
+        assert_eq!(setup, [false; 2], "{name}");
+    }
+}
+
 /// `at(struct table *t, unsigned i)`, `struct table { int n; int a[4]; }`.
 fn table_index(code: &'static [u8]) -> OpenProgram<Literal> {
     use r2abi::{Parameter, Prototype, Scalar, ScalarKind, Width};
