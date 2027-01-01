@@ -13,6 +13,8 @@ use crate::machine_context::SourceMachineContext;
 use crate::op::SSAOp;
 use crate::value_table::VarId;
 
+mod slots;
+
 /// How far an address may move from where it points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Extent {
@@ -2077,7 +2079,10 @@ struct Walker<'a> {
     points: FramePoints,
     /// What each carrying place holds of the frame's addresses, and the values loaded from it.
     held: BTreeMap<i64, Value>,
-    loaded: BTreeMap<i64, Vec<VarId>>,
+    /// The places accessed, or stored an address into, since their loads were last given one.
+    moved: BTreeSet<i64>,
+    /// Each carrying place's loads that an address reaches and something else reaches too.
+    mixed: BTreeMap<i64, Vec<VarId>>,
     carriers: BTreeSet<i64>,
     /// Stores of an address whose place is not yet known: they escape if it never is.
     deferred: Vec<(VarId, VarId)>,
@@ -2155,32 +2160,87 @@ impl<'a> Walker<'a> {
             accesses: Accesses::new(),
             points: FramePoints::default(),
             held: BTreeMap::new(),
-            loaded: BTreeMap::new(),
+            moved: BTreeSet::new(),
+            mixed: BTreeMap::new(),
             carriers: BTreeSet::new(),
             deferred: Vec::new(),
             stored: BTreeMap::new(),
         }
     }
 
-    /// The round's propagation; `steps` counts each value visit.
+    /// The round's propagation; `steps` counts each value visit. Each pass past the first follows
+    /// a value that rose, so the passes end (doc/adr-frame-model.md, "Sources of a load").
     fn run(mut self, steps: &mut u64) -> RoundTable {
         loop {
             while let Some(var) = self.pending.pop() {
                 *steps += 1;
                 self.visit(var);
             }
-            // A merge some of whose sources are frame addresses and some not reads another place
-            // on some path: its points, at no exact place.
-            let partial = self.partial_merges();
-            if partial.is_empty() {
-                break;
+            self.flow_slots();
+            if self.pending.is_empty() {
+                self.degrade_mixed();
             }
-            for dst in partial {
-                let known = self.known_sources(dst);
-                self.set(dst, known.degraded());
+            if self.pending.is_empty() {
+                break;
             }
         }
         self.finish()
+    }
+
+    /// A merge or a load some of whose sources are frame addresses and some not reads another
+    /// place on some path: its points, at no exact place.
+    fn degrade_mixed(&mut self) {
+        for dst in self.partial_merges() {
+            let known = self.known_sources(dst);
+            self.set(dst, known.degraded());
+        }
+        for (place, loads) in std::mem::take(&mut self.mixed) {
+            let Some(address) = self.held.get(&place).map(Value::degraded) else {
+                continue;
+            };
+            loads.iter().for_each(|dst| self.set(*dst, address.clone()));
+        }
+    }
+
+    /// Give each load of a moved slot the address the slot holds, where a store of one reaches it;
+    /// `mixed` keeps the loads something else reaches too.
+    fn flow_slots(&mut self) {
+        let site = self.site;
+        let flow = slots::Flow {
+            order: &site.order,
+            successors: &site.successors,
+            predecessors: &site.predecessors,
+            root: site.root,
+        };
+        for place in std::mem::take(&mut self.moved) {
+            let Some(address) = self.held.get(&place).cloned() else {
+                continue;
+            };
+            let steps = (self.accesses.get(&place).into_iter().flatten())
+                .filter_map(|access| self.slot_step(access));
+            let mut reached = slots::sources(flow, steps.collect());
+            reached.retain(|(_, sources)| sources.address);
+            reached
+                .iter()
+                .for_each(|(dst, _)| self.set(*dst, address.clone()));
+            let mixed = reached.iter().filter(|(_, sources)| sources.other);
+            self.mixed
+                .insert(place, mixed.map(|(dst, _)| *dst).collect());
+        }
+    }
+
+    /// One exact access of a slot as the flow reads it; none outside the lifted blocks.
+    fn slot_step(&self, access: &Access) -> Option<(Node, usize, slots::Step)> {
+        let op = self.func.get_block(access.block)?.ops().get(access.index)?;
+        let step = match op {
+            SSAOp::Load { dst, .. } => slots::Step::Load(*dst),
+            SSAOp::Store { val, .. } => slots::Step::Store(match self.values.get(*val) {
+                Some(_) => slots::Sources::ADDRESS,
+                None => slots::Sources::OTHER,
+            }),
+            _ => return None,
+        };
+        Some((self.site.node(access.block)?, access.index, step))
     }
 
     fn set(&mut self, var: VarId, value: Value) {
@@ -2330,13 +2390,7 @@ impl<'a> Walker<'a> {
             } => {
                 let width = self.func.var(*dst).size;
                 match value.exact() {
-                    Some(place) => {
-                        self.loaded.entry(place).or_default().push(*dst);
-                        if let Some(address) = self.held.get(&place).cloned() {
-                            self.set(*dst, address);
-                        }
-                        self.access(place, id, block, index, width, false);
-                    }
+                    Some(place) => self.access(place, id, block, index, width, false),
                     None => self.opaque(id, value, false),
                 }
             }
@@ -2407,6 +2461,7 @@ impl<'a> Walker<'a> {
     }
 
     fn access(&mut self, place: i64, op: OpId, block: u64, index: usize, width: u32, store: bool) {
+        self.moved.insert(place);
         self.accesses.entry(place).or_default().push(Access {
             op,
             block,
@@ -2438,11 +2493,8 @@ impl<'a> Walker<'a> {
             Some(Some(place)) if carries(place) => {
                 self.carriers.insert(place);
                 let joined = widened(self.held.get(&place));
-                if self.held.insert(place, joined.clone()).as_ref() != Some(&joined) {
-                    for dst in self.loaded.get(&place).cloned().unwrap_or_default() {
-                        self.set(dst, joined.clone());
-                    }
-                }
+                self.held.insert(place, joined);
+                self.moved.insert(place);
             }
             Some(_) => self.escape(&address),
             None => self.deferred.push((val, addr)),
@@ -3342,6 +3394,282 @@ mod tests {
             .frame_points()
             .expect("walked frame")
             .clone()
+    }
+
+    /// One step over a local at `sp - 16` and the slot of a pointer at `sp - 8`.
+    #[derive(Clone, Copy)]
+    enum Pointer {
+        /// The slot takes the local's address, or what `x0` holds at entry.
+        Local,
+        Other,
+        /// `x1` takes the slot's value, or the local's address.
+        Load,
+        Direct,
+        /// A store through `x1`.
+        Write,
+    }
+
+    /// One block of those steps at `at`; its temporaries are its own.
+    fn pointer_block(at: u64, steps: &[Pointer]) -> r2il::R2ILBlock {
+        use r2il::{R2ILOp, SpaceId, Varnode};
+        let ordering = r2il::AccessOrdering::Plain;
+        let space = SpaceId::Ram;
+        let (local, slot) = (Varnode::unique(0x100, 8), Varnode::unique(0x200, 8));
+        let pointer = Varnode::register(8, 8);
+        let mut block = r2il::R2ILBlock::new(at, 4);
+        for (dst, below) in [(&local, 16), (&slot, 8)] {
+            block.push(R2ILOp::IntSub {
+                dst: dst.clone(),
+                a: Varnode::register(16, 8),
+                b: Varnode::constant(below, 8),
+            });
+        }
+        let store = |addr: &Varnode, val: Varnode| R2ILOp::Store {
+            space,
+            addr: addr.clone(),
+            val,
+            ordering,
+        };
+        for step in steps {
+            block.push(match step {
+                Pointer::Local => store(&slot, local.clone()),
+                Pointer::Other => store(&slot, Varnode::register(0, 8)),
+                Pointer::Load => R2ILOp::Load {
+                    dst: pointer.clone(),
+                    space,
+                    addr: slot.clone(),
+                    ordering,
+                },
+                Pointer::Direct => R2ILOp::Copy {
+                    dst: pointer.clone(),
+                    src: local.clone(),
+                },
+                Pointer::Write => store(&pointer, Varnode::constant(7, 8)),
+            });
+        }
+        block
+    }
+
+    /// D986: a load from a slot is an address at no exact place where a store of something else, or
+    /// no store, reaches it too; a store another one hides is no source.
+    #[test]
+    fn a_load_from_a_slot_has_the_stores_that_reach_it_as_its_sources() {
+        use Pointer::{Direct, Load, Local, Other, Write};
+        type Blocks = [&'static [Pointer]; 3];
+        let cases: [(&str, Blocks, &[i64]); 6] = [
+            ("two arms", [&[Local], &[Other], &[Load, Write]], &[]),
+            ("no store on a path", [&[], &[Local], &[Load, Write]], &[]),
+            (
+                "the other last",
+                [&[Local, Other], &[], &[Load, Write]],
+                &[-8],
+            ),
+            (
+                "the local last",
+                [&[Other, Local], &[], &[Load, Write]],
+                &[-16, -8],
+            ),
+            (
+                "both arms the local",
+                [&[Local], &[Local], &[Load, Write]],
+                &[-16, -8],
+            ),
+            (
+                "a loaded and a direct address",
+                [&[Local, Load], &[Direct], &[Write]],
+                &[-16, -8],
+            ),
+        ];
+        for (name, [head, arm, join], promoted) in cases {
+            let mut head = pointer_block(0x1000, head);
+            head.push(r2il::R2ILOp::CBranch {
+                target: r2il::Varnode::constant(0x1008, 8),
+                cond: r2il::Varnode::register(0, 1),
+            });
+            let mut join = pointer_block(0x1008, join);
+            join.push(r2il::R2ILOp::Return {
+                target: r2il::Varnode::constant(0, 8),
+            });
+            let points = points_of(&[head, pointer_block(0x1004, arm), join]);
+            let found = points.promoted.iter().copied().collect::<Vec<_>>();
+            assert_eq!(found, promoted, "{name}: {points:?}");
+            assert_eq!(points.unplaced(), promoted.is_empty(), "{name}: {points:?}");
+        }
+    }
+
+    /// Each way to change the slot, or a part of it, that no plain store of its whole width states.
+    fn other_writes() -> Vec<(&'static str, Vec<r2il::R2ILOp>)> {
+        use r2il::{AtomicAccess, AtomicFetchOp, AtomicUpdate, BlockTransfer, BlockTransferKind};
+        use r2il::{MemoryOrdering, R2ILOp, SpaceId, Varnode};
+        let space = SpaceId::Ram;
+        let (local, slot) = (Varnode::unique(0x100, 8), Varnode::unique(0x200, 8));
+        let (between, other) = (Varnode::unique(0x300, 8), Varnode::register(0, 8));
+        let ordering = MemoryOrdering::SeqCst;
+        let store = |addr: &Varnode, size| R2ILOp::Store {
+            space,
+            addr: addr.clone(),
+            val: Varnode::register(0, size),
+            ordering: r2il::AccessOrdering::Plain,
+        };
+        let fill = |from: &Varnode, count| {
+            R2ILOp::BlockTransfer(Box::new(BlockTransfer {
+                space,
+                kind: BlockTransferKind::Fill,
+                destination: from.clone(),
+                source: other.clone(),
+                count: Varnode::constant(count, 8),
+                direction: Varnode::constant(0, 1),
+                element_size: 8,
+                answer: None,
+            }))
+        };
+        let below = R2ILOp::IntSub {
+            dst: between.clone(),
+            a: Varnode::register(16, 8),
+            b: Varnode::constant(12, 8),
+        };
+        let swap = R2ILOp::Atomic(Box::new(AtomicAccess {
+            dst: Varnode::unique(0x400, 8),
+            space,
+            addr: slot.clone(),
+            ordering,
+            update: AtomicUpdate::Fetch {
+                op: AtomicFetchOp::Swap,
+                operand: other.clone(),
+            },
+        }));
+        let conditional = R2ILOp::StoreConditional {
+            result: None,
+            space,
+            addr: slot.clone(),
+            val: other.clone(),
+            ordering,
+        };
+        let handed = R2ILOp::Copy {
+            dst: other.clone(),
+            src: slot.clone(),
+        };
+        let call = R2ILOp::Call {
+            target: Varnode::constant(0x2000, 8),
+        };
+        vec![
+            ("one byte", vec![store(&slot, 1)]),
+            ("two bytes", vec![store(&slot, 2)]),
+            ("four bytes", vec![store(&slot, 4)]),
+            ("across its start", vec![below, store(&between, 8)]),
+            ("both places at once", vec![store(&local, 16)]),
+            ("a fill of it", vec![fill(&slot, 1)]),
+            ("a fill from below it", vec![fill(&local, 2)]),
+            ("an atomic swap", vec![swap]),
+            ("a conditional store", vec![conditional]),
+            ("a callee handed it", vec![handed, call]),
+        ]
+    }
+
+    /// The flow takes a narrow store for a whole one and sees no block transfer, atomic or call: a
+    /// slot changed by one is refused by its widths or its reach, and the local stays with it.
+    #[test]
+    fn a_slot_written_in_another_way_is_not_promoted() {
+        use Pointer::{Load, Local, Write};
+        let promoted = |on_every_path: bool, change: &[r2il::R2ILOp]| {
+            let mut head = pointer_block(0x1000, &[Local]);
+            let (mut arm, mut join) = (pointer_block(0x1004, &[]), pointer_block(0x1008, &[]));
+            head.push(r2il::R2ILOp::CBranch {
+                target: r2il::Varnode::constant(0x1008, 8),
+                cond: r2il::Varnode::register(0, 1),
+            });
+            let changed = if on_every_path { &mut join } else { &mut arm };
+            change.iter().for_each(|op| changed.push(op.clone()));
+            for op in pointer_block(0x1008, &[Load, Write]).ops {
+                join.push(op);
+            }
+            join.push(r2il::R2ILOp::Return {
+                target: r2il::Varnode::constant(0, 8),
+            });
+            points_of(&[head, arm, join]).promoted
+        };
+        for on_every_path in [false, true] {
+            let whole = promoted(on_every_path, &[]);
+            assert_eq!(whole, BTreeSet::from([-16, -8]), "no other write");
+            for (name, change) in other_writes() {
+                let found = promoted(on_every_path, &change);
+                assert!(found.is_empty(), "{name}, {on_every_path}: {found:?}");
+            }
+        }
+    }
+
+    /// A drawn graph whose blocks store the slot, load it and write through what was loaded.
+    #[derive(Default)]
+    struct DrawnSlot {
+        edges: Vec<(usize, usize)>,
+        steps: Vec<(crate::dense::Node, usize, super::slots::Step)>,
+        blocks: Vec<r2il::R2ILBlock>,
+    }
+
+    /// Each block falls to the next and may branch to any but the entry.
+    fn drawn_slot(draw: &mut impl FnMut(usize) -> usize) -> DrawnSlot {
+        use super::slots::{Sources, Step};
+        let load = Step::Load(VarId::from_index(0));
+        let choices: [(&[Pointer], Step); 4] = [
+            (&[Pointer::Local], Step::Store(Sources::ADDRESS)),
+            (&[Pointer::Other], Step::Store(Sources::OTHER)),
+            (&[Pointer::Load, Pointer::Write], load),
+            (&[Pointer::Load, Pointer::Write], load),
+        ];
+        let mut slot = DrawnSlot::default();
+        let count = 2 + draw(5);
+        for at in 0..count {
+            let node = crate::dense::Node::from_index(at);
+            let drawn = (0..draw(4)).map(|_| choices[draw(4)]).collect::<Vec<_>>();
+            let steps = drawn.iter().enumerate();
+            (slot.steps).extend(steps.map(|(index, (_, step))| (node, index, *step)));
+            let mut list = vec![Pointer::Direct];
+            list.extend(drawn.iter().flat_map(|(pointers, _)| *pointers));
+            let mut block = pointer_block(0x1000 + 4 * at as u64, &list);
+            let to = 1 + draw(count - 1);
+            let last = at + 1 == count;
+            block.push(match last {
+                true => r2il::R2ILOp::Return {
+                    target: r2il::Varnode::constant(0, 8),
+                },
+                false => r2il::R2ILOp::CBranch {
+                    target: r2il::Varnode::constant(0x1000 + 4 * to as u64, 8),
+                    cond: r2il::Varnode::register(0, 1),
+                },
+            });
+            let edges = [(at, at + 1), (at, to)];
+            slot.edges.extend(edges.iter().filter(|_| !last));
+            slot.blocks.push(block);
+        }
+        slot
+    }
+
+    /// D986 on 600 drawn graphs: the slots are promoted unless a load of the slot is reached by the
+    /// local's address on one path and by something else, a store or the entry, on another.
+    #[test]
+    fn a_slot_is_promoted_unless_a_path_to_a_load_brings_something_else() {
+        use super::slots::{Step, tests::by_paths};
+        let mut draw = super::slots::tests::drawn();
+        let mut seen = [0usize; 2];
+        for _ in 0..600 {
+            let DrawnSlot {
+                edges,
+                steps,
+                blocks,
+            } = drawn_slot(&mut draw);
+            let mut loads = (steps.iter()).filter(|(.., step)| matches!(step, Step::Load(_)));
+            let mixed = loads.any(|(node, index, _)| {
+                let found = by_paths(&edges, &steps, (node.index(), *index));
+                found.address && found.other
+            });
+            let points = points_of(&blocks);
+            let case = format!("{steps:?} over {edges:?}: {points:?}");
+            assert_eq!(points.unplaced(), mixed, "{case}");
+            let promoted = !mixed && !steps.is_empty();
+            assert_eq!(points.promoted.contains(&-8), promoted, "{case}");
+            seen[usize::from(mixed)] += 1;
+        }
+        assert!(seen.iter().all(|seen| *seen > 50), "{seen:?}");
     }
 
     /// D731: `zext32(w1) << 32` and `(x1 & INT64_MAX) * 2` may set the top bit, so are no upward

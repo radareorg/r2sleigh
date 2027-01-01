@@ -60,6 +60,7 @@ mod scratch;
 mod shared_analyses;
 mod signature;
 mod signature_types;
+mod slot_pointers;
 mod staged;
 mod start;
 mod stated_convention;
