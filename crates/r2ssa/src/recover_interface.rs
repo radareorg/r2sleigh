@@ -3829,7 +3829,8 @@ fn definitions_reaching(
         for predecessor in before.map_or(&[][..], |block| &block.predecessors) {
             let new = slots()
                 .map(|(slot, _)| slot)
-                .filter(|slot| open.contains(*slot) && entered[slot.index()].insert(*predecessor));
+                .filter(|slot| open.contains(*slot))
+                .filter(|slot| entered[slot.index()].insert(*predecessor));
             let new = new.collect::<IdSet<_>>();
             if !new.is_empty() {
                 pending.push((*predecessor, None, new));
