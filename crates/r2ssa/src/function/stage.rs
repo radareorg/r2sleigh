@@ -250,15 +250,19 @@ impl Prepared {
         // copied value where they are, not where the copy was. It rewrites
         // reads to variables the validated function already defines.
         ir.forward_copies();
-        let mut graph = SsaGraph::from_function_with_storage(&ir);
+        let graph = SsaGraph::from_function_with_storage(&ir);
         // A lane write whose untouched bytes nothing reads does not read the
         // value it was written into (`demand`); releasing those bases changes
         // an operand, so the graph is taken once more where it did.
         let released = super::release_undemanded_bytes(&ir, machine_context, &graph);
-        if !released.is_empty() {
+        let mut graph = if released.is_empty() {
+            graph
+        } else {
+            // The first graph goes before the second is built, so one is held at the peak.
+            drop(graph);
             ir.apply_edits(released);
-            graph = SsaGraph::from_function_with_storage(&ir);
-        }
+            SsaGraph::from_function_with_storage(&ir)
+        };
         // The last edit is behind: the sealed function lives as long as the analysis.
         ir.shrink_to_fit();
         let mut prep = ir

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use crate::SSAFunction;
 use crate::bytes::ByteMask;
 use crate::cfg::BlockTerminator;
-use crate::dense::{DenseId, IdSet, IdVec, IdWorklist};
+use crate::dense::{DenseId, IdSet, IdVec};
 use crate::function::EditPlan;
 use crate::graph::{BlockId, GraphInst, InstPayload, SsaGraph, UseSite, ValueId};
 use crate::liveout::ReturnReach;
@@ -119,13 +119,12 @@ impl DenseId for Extent {
     }
 }
 
-/// The disjoint extents of the registers `graph` holds values of, by offset. O(V log V).
+/// The disjoint extents of the registers `graph` holds values of, by offset. O(V log S).
 fn register_extents(graph: &SsaGraph) -> Vec<CanonicalStorageId> {
-    let mut storages = (graph.values.iter())
+    let storages = (graph.values.iter())
         .filter_map(|value| value.canonical_storage)
         .filter(|storage| storage.space == crate::CanonicalStorageSpace::Register)
-        .collect::<Vec<_>>();
-    storages.sort_unstable();
+        .collect::<BTreeSet<_>>();
     let mut extents = Vec::<CanonicalStorageId>::new();
     for storage in storages {
         match extents.last_mut().filter(|last| last.overlaps(storage)) {
@@ -141,7 +140,7 @@ fn register_extents(graph: &SsaGraph) -> Vec<CanonicalStorageId> {
 }
 
 /// Every value a register may hold, whole, where control leaves by one of `exits` (D998); `None` if
-/// an exit is no block. A block is walked again as its set of R grows: O(V log V + E x R x R / 64).
+/// an exit is no block. The last block waiting goes first: O(V log R + E x R x R / 64).
 pub(crate) fn held_at_exits(graph: &SsaGraph, exits: &[u64]) -> Option<Vec<(ValueId, ByteMask)>> {
     if exits.is_empty() {
         return Some(Vec::new());
@@ -152,25 +151,32 @@ pub(crate) fn held_at_exits(graph: &SsaGraph, exits: &[u64]) -> Option<Vec<(Valu
         let index = after.checked_sub(1)?;
         (extents[index].overlaps(storage)).then(|| Extent::from_index(index))
     };
-    let defined = |inst: &crate::graph::InstId| {
-        let value = graph.value(graph.inst(*inst)?.output?)?;
-        let storage = value.canonical_storage?;
-        let extent = extent_of(storage)?;
-        Some((value.id, extent, extents[extent.index()] == storage))
-    };
     let blocks = graph.blocks.len();
-    let overwritten = IdVec::<BlockId, IdSet<Extent>>::from_fn(blocks, |block| {
-        let insts = graph
-            .block(block)
-            .into_iter()
-            .flat_map(|block| block.insts.iter());
-        (insts.filter_map(&defined))
-            .filter_map(|(_, extent, all)| all.then_some(extent))
-            .collect()
-    });
+    let mut overwritten =
+        IdVec::<BlockId, IdSet<Extent>>::filled(blocks, IdSet::new(extents.len()));
+    // Each block's register writes, in order: the value, its extent and whether it fills that.
+    let defined = crate::dense::Csr::<BlockId, _>::from_pairs(
+        blocks,
+        graph.blocks.iter().flat_map(|block| {
+            block.insts.iter().filter_map(|inst| {
+                let value = graph.value(graph.inst(*inst)?.output?)?;
+                let storage = value.canonical_storage?;
+                let extent = extent_of(storage)?;
+                Some((
+                    block.id,
+                    (value.id, extent, extents[extent.index()] == storage),
+                ))
+            })
+        }),
+    );
+    for block in graph.blocks.iter() {
+        for (_, extent, _) in defined.get(block.id).iter().filter(|(_, _, all)| *all) {
+            overwritten[block.id].insert(*extent);
+        }
+    }
     // The registers an exit past the block's end may read the block's last value of.
     let mut read = IdVec::<BlockId, IdSet<Extent>>::filled(blocks, IdSet::new(extents.len()));
-    let mut pending = IdWorklist::default();
+    let mut pending = BTreeSet::new();
     for exit in exits {
         let block = graph.block_id_for_addr(*exit)?;
         for extent in 0..extents.len() {
@@ -178,7 +184,7 @@ pub(crate) fn held_at_exits(graph: &SsaGraph, exits: &[u64]) -> Option<Vec<(Valu
         }
         pending.insert(block);
     }
-    while let Some(block) = pending.pop_first() {
+    while let Some(block) = pending.pop_last() {
         let mut arriving = read[block].clone();
         for extent in overwritten[block].iter() {
             arriving.remove(extent);
@@ -192,11 +198,11 @@ pub(crate) fn held_at_exits(graph: &SsaGraph, exits: &[u64]) -> Option<Vec<(Valu
     let mut held = Vec::new();
     for block in graph.blocks.iter() {
         let open = &mut read[block.id];
-        for (value, extent, all) in block.insts.iter().rev().filter_map(&defined) {
-            if open.contains(extent) {
-                held.push((value, ByteMask::whole(graph.var(value).size)));
-                if all {
-                    open.remove(extent);
+        for (value, extent, all) in defined.get(block.id).iter().rev() {
+            if open.contains(*extent) {
+                held.push((*value, ByteMask::whole(graph.var(*value).size)));
+                if *all {
+                    open.remove(*extent);
                 }
             }
         }
