@@ -549,7 +549,6 @@ fn a_local_of_an_unsized_type_states_its_extent_alone() {
 /// Frames whose `int a[4]` leaves through the first argument: the same body in both architectures,
 /// with `x64` and `a64` between the array's store and the epilogue.
 fn stored_array_frames(x64: &[u8], a64: &[u32]) -> [Literal; 2] {
-    use r2abi::{FrameBase, Local, Parameter, Prototype};
     // sub rsp, 0x48; lea rax, [rsp + 0x10]; mov [rdi], rax; ..; add rsp, 0x48; ret
     let (enter, leave) = (
         [
@@ -566,46 +565,60 @@ fn stored_array_frames(x64: &[u8], a64: &[u32]) -> [Literal; 2] {
     let a64 = ([&enter[..], a64, &leave[..]].concat().iter())
         .flat_map(|word| word.to_le_bytes())
         .collect::<Vec<_>>();
-    [(x64, false), (a64, true)].map(|(code, aarch64)| {
-        let mut types = types();
-        let array = types.graph.add(Type::Array {
-            element: types.int,
-            count: Some(4),
-        });
-        let pointer = types.graph.add(Type::Pointer { target: types.int });
-        let held = types.graph.add(Type::Pointer { target: pointer });
-        let mut declarations = r2abi::Declarations::new(types.graph);
-        declarations.declare_function(
-            BASE,
-            Prototype {
-                name: "f".to_owned(),
-                parameters: vec![
-                    Parameter::new(held, "int **", Some("held")),
-                    Parameter::new(pointer, "int *", Some("other")),
-                ],
-                returns: "void".into(),
-                return_type: TypeId::VOID,
-                frame_base: Some(FrameBase::CallFrameCfa),
-                locals: vec![Local {
-                    name: "a".to_owned(),
-                    spelling: None,
-                    frame_offset: -0x40,
-                    size_bytes: Some(16),
-                    ty: array,
-                    scopes: Vec::new(),
-                }],
-                ..Prototype::default()
-            },
-        );
-        let length = code.len() as u64;
-        let literal =
-            Literal::of_code(code.leak(), &[("f", BASE, length)]).with_declarations(declarations);
-        if aarch64 {
-            literal.in_aarch64()
-        } else {
-            literal
-        }
-    })
+    [(x64, false), (a64, true)].map(|(code, aarch64)| beside_an_array(code, aarch64, 4, 2))
+}
+
+/// `f` over `code`, with `int a[count]` 0x40 below the entry stack pointer and `arity` of the
+/// parameters `held`, `other`, `value`, `flag`. What follows its first return is a second function.
+fn beside_an_array(code: Vec<u8>, aarch64: bool, count: u32, arity: usize) -> Literal {
+    use r2abi::{FrameBase, Local, Parameter, Prototype};
+    let mut types = types();
+    let array = types.graph.add(Type::Array {
+        element: types.int,
+        count: Some(count.into()),
+    });
+    let pointer = types.graph.add(Type::Pointer { target: types.int });
+    let held = types.graph.add(Type::Pointer { target: pointer });
+    let parameters = [
+        Parameter::new(held, "int **", Some("held")),
+        Parameter::new(pointer, "int *", Some("other")),
+        Parameter::new(pointer, "int *", Some("value")),
+        Parameter::new(types.int, "int", Some("flag")),
+    ];
+    let mut declarations = r2abi::Declarations::new(types.graph);
+    declarations.declare_function(
+        BASE,
+        Prototype {
+            name: "f".to_owned(),
+            parameters: parameters.into_iter().take(arity).collect(),
+            returns: "void".into(),
+            return_type: TypeId::VOID,
+            frame_base: Some(FrameBase::CallFrameCfa),
+            locals: vec![Local {
+                name: "a".to_owned(),
+                spelling: None,
+                frame_offset: -0x40,
+                size_bytes: Some(4 * count),
+                ty: array,
+                scopes: Vec::new(),
+            }],
+            ..Prototype::default()
+        },
+    );
+    let length = code.len() as u64;
+    let returns = 0xd65f_03c0_u32.to_le_bytes();
+    let own = (code.chunks(4).position(|word| aarch64 && word == returns))
+        .map_or(length, |at| 4 * (at as u64 + 1));
+    let mut functions = vec![("f", BASE, own)];
+    if own < length {
+        functions.push(("g", BASE + own, length - own));
+    }
+    let literal = Literal::of_code(code.leak(), &functions).with_declarations(declarations);
+    if aarch64 {
+        literal.in_aarch64()
+    } else {
+        literal
+    }
 }
 
 /// Whether the frame allocation of the one function of `program` is frame setup.
@@ -675,6 +688,87 @@ fn a_stack_pointer_the_program_reads_is_no_frame_setup() {
         let setup = stored_array_frames(x64, a64).map(allocation_is_setup);
         assert_eq!(setup, [false; 2], "{name}");
     }
+}
+
+/// Whether `f`, AArch64 `words` beside `int a[8]`, is refused over its frame allocation.
+fn refused_beside_an_array(words: &[u32]) -> bool {
+    let code = (words.iter()).flat_map(|word| word.to_le_bytes()).collect();
+    let program = beside_an_array(code, true, 8, 4);
+    let rendering = OpenProgram::of(program).rendered(BASE).expect("it answers");
+    let text = rendering.response.output.into_text();
+    let refused = text.contains("r2sleigh refused");
+    assert!(!refused || text.contains("live-value-producer"), "{text}");
+    refused
+}
+
+/// `long a[4], *p = a + 2; if (c & 1) p = (long *)alloca(16) + 1;` by Clang -O1: the epilogue sets
+/// the stack pointer from `x29`, so nothing reads the merge of its two places (D996).
+#[test]
+fn an_alloca_on_one_path_whose_merge_nothing_reads_stays_refused() {
+    let body = |set_stack_pointer| {
+        refused_beside_an_array(&[
+            0xa9be_7bfd,       // stp x29, x30, [sp, #-0x20]!
+            0xf900_0bf3,       // str x19, [sp, #0x10]
+            0x9100_03fd,       // mov x29, sp
+            0xd100_83ff,       // sub sp, sp, #0x20
+            0x5280_0068,       // mov w8, #3
+            0x5280_0089,       // mov w9, #4
+            0xa93e_0ba1,       // stp x1, x2, [x29, #-0x20]
+            0xa93f_27a8,       // stp x8, x9, [x29, #-0x10]
+            0x3700_0083,       // tbnz w3, #0, the alloca
+            0xd100_83a8,       // sub x8, x29, #0x20
+            0x9100_4113,       // add x19, x8, #0x10
+            0x1400_0005,       // b the merge
+            0x9100_03e8,       // mov x8, sp
+            0xd100_4109,       // sub x9, x8, #0x10
+            set_stack_pointer, // mov sp, x9
+            0xd100_2113,       // sub x19, x8, #8
+            0xd100_83a0,       // sub x0, x29, #0x20
+            0xf900_0262,       // str x2, [x19]
+            0x9400_000d,       // bl g
+            0xf940_0268,       // ldr x8, [x19]
+            0xf85e_03aa,       // ldur x10, [x29, #-0x20]
+            0x9100_0d08,       // add x8, x8, #3
+            0xf900_0268,       // str x8, [x19]
+            0xf85f_03a9,       // ldur x9, [x29, #-0x10]
+            0x8b09_0529,       // add x9, x9, x9, lsl #1
+            0x8b0a_0129,       // add x9, x9, x10
+            0x8b08_0120,       // add x0, x9, x8
+            0x9100_03bf,       // mov sp, x29
+            0xf940_0bf3,       // ldr x19, [sp, #0x10]
+            0xa8c2_7bfd,       // ldp x29, x30, [sp], #0x20
+            0xd65f_03c0,       // ret
+            0xd65f_03c0,       // g: ret
+        ])
+    };
+    assert!(body(0x9100_013f), "mov sp, x9");
+    assert!(!body(0xd503_201f), "nop: one place on both paths");
+}
+
+/// Each round of the loop sets the stack pointer anew from `x29`, so nothing reads the merge at its
+/// head; only the back edge brings the second place (D996).
+#[test]
+fn a_loop_that_leaves_the_stack_pointer_elsewhere_stays_refused() {
+    let body = |last_set| {
+        refused_beside_an_array(&[
+            0xa9be_7bfd, // stp x29, x30, [sp, #-0x20]!
+            0x9100_03fd, // mov x29, sp
+            0xd100_83ff, // sub sp, sp, #0x20
+            0xa93e_0ba1, // stp x1, x2, [x29, #-0x20]
+            0xa93f_0ba1, // stp x1, x2, [x29, #-0x10]
+            0xd100_83bf, // the head: sub sp, x29, #0x20
+            0xd100_83a8, // sub x8, x29, #0x20
+            0xf900_0008, // str x8, [x0]
+            0xd100_0463, // sub x3, x3, #1
+            last_set,    // sub sp, x29, #0x30
+            0xb5ff_ff63, // cbnz x3, the head
+            0x9100_03bf, // mov sp, x29
+            0xa8c2_7bfd, // ldp x29, x30, [sp], #0x20
+            0xd65f_03c0, // ret
+        ])
+    };
+    assert!(body(0xd100_c3bf), "sub sp, x29, #0x30");
+    assert!(!body(0xd100_83bf), "sub sp, x29, #0x20: one place");
 }
 
 /// `at(struct table *t, unsigned i)`, `struct table { int n; int a[4]; }`.

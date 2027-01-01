@@ -968,6 +968,34 @@ fn a_declared_arrays_address_is_no_geometry_and_the_allocation_is_frame_setup() 
 
 /// `store` gives the address and the value of the one store, from the array's address.
 fn declared_array_leaves_the_allocation(store: impl FnOnce(Varnode) -> (Varnode, Varnode)) {
+    let artifact = declared_array_artifact(|block, sp| {
+        let address = Varnode::unique(0x208, 8);
+        block.push(R2ILOp::IntAdd {
+            dst: address.clone(),
+            a: sp.clone(),
+            b: Varnode::constant(8, 8),
+        });
+        let (addr, val) = store(address);
+        block.push(plain_store(addr, val));
+    });
+    let inst = |address, op| artifact.graph().inst_spelled_at(address, op);
+    let (adjust, address) = (inst(0x7000, 0).unwrap(), inst(0x7000, 1).unwrap());
+    let geometry = &artifact.certificates().stack_geometry;
+    assert!(!geometry.insts.contains(address), "{geometry:?}");
+    assert!(geometry.frame_setup.contains(adjust), "{geometry:?}");
+}
+
+fn plain_store(addr: Varnode, val: Varnode) -> R2ILOp {
+    R2ILOp::Store {
+        space: SpaceId::Ram,
+        addr,
+        val,
+        ordering: r2il::AccessOrdering::Plain,
+    }
+}
+
+/// `framed_artifact` with `int a[4]` declared at `sp + 8`.
+fn declared_array_artifact(body: impl FnOnce(&mut R2ILBlock, &Varnode)) -> SsaArtifact {
     let kind = SourceTypeKind::Array {
         element_type_id: 0,
         count: Some(4),
@@ -994,26 +1022,78 @@ fn declared_array_leaves_the_allocation(store: impl FnOnce(Varnode) -> (Varnode,
     .and_then(|interface| interface.with_return_address_storage(register_storage(16, 8)))
     .and_then(|interface| interface.with_stack_pointer_storage(sp))
     .expect("the declared array");
-    let artifact = framed_artifact_of(interface, SourceStackGrowth::LowerAddresses, |block, sp| {
-        let address = Varnode::unique(0x208, 8);
+    framed_artifact_of(interface, SourceStackGrowth::LowerAddresses, body)
+}
+
+/// Whether the frame's allocation is accounted for where a copy of it, the frame pointer, gives a
+/// declared array's address; `moved` then moves the stack pointer below a second, fixed allocation.
+fn allocation_accounted_beside(moved: impl FnOnce(Varnode) -> Vec<R2ILOp>) -> bool {
+    let artifact = declared_array_artifact(|block, sp| {
+        let (frame, address) = (Varnode::register(8, 8), Varnode::unique(0x208, 8));
+        block.push(R2ILOp::Copy {
+            dst: frame.clone(),
+            src: sp.clone(),
+        });
         block.push(R2ILOp::IntAdd {
             dst: address.clone(),
-            a: sp.clone(),
+            a: frame,
             b: Varnode::constant(8, 8),
         });
-        let (addr, val) = store(address);
-        block.push(R2ILOp::Store {
-            space: SpaceId::Ram,
-            addr,
-            val,
-            ordering: r2il::AccessOrdering::Plain,
+        block.push(plain_store(address, Varnode::constant(7, 4)));
+        block.push(R2ILOp::IntSub {
+            dst: sp.clone(),
+            a: sp.clone(),
+            b: Varnode::constant(16, 8),
         });
+        for op in moved(sp.clone()) {
+            block.push(op);
+        }
+        block.push(plain_store(sp.clone(), Varnode::constant(7, 8)));
     });
-    let inst = |address, op| artifact.graph().inst_spelled_at(address, op);
-    let (adjust, address) = (inst(0x7000, 0).unwrap(), inst(0x7000, 1).unwrap());
+    let adjust = artifact.graph().inst_spelled_at(0x7000, 0).unwrap();
     let geometry = &artifact.certificates().stack_geometry;
-    assert!(!geometry.insts.contains(address), "{geometry:?}");
-    assert!(geometry.frame_setup.contains(adjust), "{geometry:?}");
+    geometry.frame_setup.contains(adjust) || geometry.insts.contains(adjust)
+}
+
+/// `mov x9, sp; sub sp, x9, x8`, Clang's `alloca` beside a declared array (D996).
+#[test]
+fn an_alloca_from_a_copy_beside_a_declared_array_leaves_no_frame_setup() {
+    assert!(allocation_accounted_beside(|_| Vec::new()));
+    assert!(!allocation_accounted_beside(|sp| {
+        let copy = Varnode::unique(0x210, 8);
+        vec![
+            R2ILOp::Copy {
+                dst: copy.clone(),
+                src: sp.clone(),
+            },
+            R2ILOp::IntSub {
+                dst: sp,
+                a: copy,
+                b: Varnode::register(0x68, 8),
+            },
+        ]
+    }));
+}
+
+/// `sub sp, sp, x20`, GCC's variable length array beside a declared one (D996).
+#[test]
+fn a_variable_length_array_beside_a_declared_array_leaves_no_frame_setup() {
+    assert!(!allocation_accounted_beside(|sp| vec![R2ILOp::IntSub {
+        dst: sp.clone(),
+        a: sp,
+        b: Varnode::register(0x68, 8),
+    }]));
+}
+
+/// A stack pointer loaded from memory: the walk does not know where it points (D996).
+#[test]
+fn an_untracked_stack_pointer_beside_a_declared_array_leaves_no_frame_setup() {
+    assert!(!allocation_accounted_beside(|sp| vec![R2ILOp::Load {
+        space: SpaceId::Ram,
+        dst: sp,
+        addr: Varnode::constant(0x9008, 8),
+        ordering: r2il::AccessOrdering::Plain,
+    }]));
 }
 
 /// Whether the allocation is frame setup or geometry when the program stores through `address(sp)`.

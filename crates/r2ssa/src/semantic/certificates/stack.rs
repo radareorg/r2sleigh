@@ -749,6 +749,8 @@ pub(crate) struct StackGeometryContext<'a> {
     pub(crate) declared_slots: &'a DeclaredStackSlots,
     /// The compiler-inserted operations: a read by one is no program reader of the frame.
     pub(crate) inserted: &'a crate::dense::IdSet<InstId>,
+    /// Whether the frame walk gives each stack pointer one place; no walk, or none decided, is false.
+    pub(crate) stack_pointer_placed: bool,
 }
 
 #[cfg_attr(
@@ -773,6 +775,7 @@ pub(crate) fn collect_stack_geometry_certificate(
         machine_context,
         declared_slots,
         inserted,
+        stack_pointer_placed,
     } = answered;
     let Some(prep) = prep else {
         return StackGeometryCertificate::default();
@@ -1042,13 +1045,17 @@ pub(crate) fn collect_stack_geometry_certificate(
             .then(|| Some((own_object(value)?, offset)))
             .flatten()
     };
-    // A declared array's address is no geometry, and the stack pointer it is counted from still is.
+    // A declared array's address is no geometry, and the stack pointer it is counted from still is,
+    // where each stack pointer has one place: a block below a moved one has none in the frame.
     let names_own_object = |site: &UseSite| {
         let Some(inst) = graph.inst(site.inst) else {
             return false;
         };
-        let counted_from =
-            || displaces_root(inst) && stack_root(graph.inputs(inst.id)[site.input_idx]).is_some();
+        let counted_from = || {
+            *stack_pointer_placed
+                && displaces_root(inst)
+                && stack_root(graph.inputs(inst.id)[site.input_idx]).is_some()
+        };
         (geometry_outputs.contains(inst.id) || counted_from())
             && inst.output.and_then(own_object).is_some()
     };

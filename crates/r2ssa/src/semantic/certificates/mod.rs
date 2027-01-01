@@ -1044,6 +1044,8 @@ pub(crate) fn collect_prepared_function_certificates(
             machine_context,
             declared_slots,
             inserted: &inserted,
+            stack_pointer_placed: (function.frame_points())
+                .is_some_and(crate::semantic::FramePoints::stack_pointer_placed),
         },
     );
     let unbounded_index = unbounded_index_objects(values, objects, structured);

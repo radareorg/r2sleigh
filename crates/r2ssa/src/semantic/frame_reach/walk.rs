@@ -105,8 +105,8 @@ pub struct FramePoints {
     pub(crate) call_bases: Vec<CallBase>,
     /// The walk that found `call_bases` classified every operation's transfer (D411).
     pub(crate) transfers: Option<crate::call_reads::Transfers>,
-    /// The first instruction that moves the stack pointer by an amount no constant states (D355).
-    pub(crate) dynamic: Option<DynamicFrame>,
+    /// Whether the walk placed every stack pointer of the body (D355).
+    pub(crate) stack_pointer: StackPointerPlaces,
     /// The entry-relative spans at or above the entry pointer its exact stores write (D377).
     pub(crate) incoming_stores: Vec<(i64, i64)>,
     /// The calls of the body to itself, by instruction.
@@ -143,6 +143,29 @@ pub struct DynamicFrame {
     pub instruction: u64,
 }
 
+/// Where the walk found the body's stack pointers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum StackPointerPlaces {
+    /// Each holds exactly one entry offset.
+    #[default]
+    Placed,
+    /// One holds none or several, or the walk decided nothing. The first instruction that moved one
+    /// by an unstated amount, if any did.
+    Unplaced(Option<DynamicFrame>),
+}
+
+impl StackPointerPlaces {
+    /// What either states: one unplaced is unplaced, at the first stated instruction.
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Placed, places) | (places, Self::Placed) => places,
+            (Self::Unplaced(one), Self::Unplaced(two)) => {
+                Self::Unplaced(one.into_iter().chain(two).min())
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for DynamicFrame {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -159,6 +182,7 @@ impl FramePoints {
         Self {
             whole: true,
             unplaced: true,
+            stack_pointer: StackPointerPlaces::Unplaced(None),
             ..Self::default()
         }
     }
@@ -256,7 +280,7 @@ impl FramePoints {
         self.rewritten.extend(other.rewritten);
         self.isolated |= other.isolated;
         self.unstated.extend(other.unstated);
-        self.dynamic = self.dynamic.into_iter().chain(other.dynamic).min();
+        self.stack_pointer = self.stack_pointer.join(other.stack_pointer);
         self.incoming_stores = merged(
             self.incoming_stores
                 .iter()
@@ -351,7 +375,15 @@ impl FramePoints {
 
     /// The frame's typed refusal, where the stack pointer moves by an unstated amount (D355).
     pub const fn dynamic_frame(&self) -> Option<DynamicFrame> {
-        self.dynamic
+        match self.stack_pointer {
+            StackPointerPlaces::Placed => None,
+            StackPointerPlaces::Unplaced(frame) => frame,
+        }
+    }
+
+    /// Whether each stack pointer has one place: false too where the walk decided nothing (D996).
+    pub(crate) const fn stack_pointer_placed(&self) -> bool {
+        matches!(self.stack_pointer, StackPointerPlaces::Placed)
     }
 
     /// Whether no call or escaped address may write `width` bytes at entry offset `place` (D738).
@@ -1236,7 +1268,7 @@ pub(crate) fn walk<C: SsaWorkControl + ?Sized>(
     let Some(entry_sp) = entry_sp else {
         return walk_at_entry(func, site, &evidence, control);
     };
-    let sinks = Sinks::of(func, machine, stack_pointer, calls_refund_stack);
+    let sinks = Sinks::of(func, defs, machine, entry_sp, calls_refund_stack);
     let uses = Uses::of(func);
     let body = (func, defs, &uses);
     let mut carried: Option<BTreeSet<i64>> = None;
@@ -1277,8 +1309,9 @@ pub(crate) fn walk<C: SsaWorkControl + ?Sized>(
         let unplaced = points.unplaced();
         r2il::refusal_evidence!(
             "frame-reach",
-            "{:#x}: escaped {escaped:?}, opaque {opaque:?}, unplaced {unplaced}",
-            func.entry,
+            "{:#x}: escaped {escaped:?}, opaque {opaque:?}, unplaced {unplaced}, stack pointer {:?}",
+            func.cfg().entered_at(),
+            points.stack_pointer,
         );
         let promotable = match points.unplaced() {
             true => BTreeMap::new(),
@@ -1301,6 +1334,7 @@ impl RoundTable {
             points: FramePoints {
                 call_bases: by_call(&site.calls, values),
                 transfers: Some(site.transfers),
+                stack_pointer: StackPointerPlaces::Unplaced(None),
                 ..FramePoints::default()
             },
             sinks: Vec::new(),
@@ -1330,15 +1364,57 @@ struct Sinks<'a> {
     callee_at: CalleeAt<'a>,
     /// The stack and frame pointers: the frame's own bases, not addresses handed on.
     bases: [Option<crate::CanonicalStorageId>; 2],
+    /// The stack pointers the body defines, found once for every round.
+    stack_pointers: Vec<VarId>,
+    /// The stack pointers that two edges bring to one block: one place there only if equal.
+    stack_pointer_joins: Vec<(VarId, VarId)>,
+}
+
+/// Each pair of stack pointers two edges bring to one block. Read from the edges, because a merge
+/// nothing reads has no phi (D996). O(blocks + edges + operations).
+fn stack_pointer_joins(func: &SSAFunction, entry_sp: VarId) -> Vec<(VarId, VarId)> {
+    let (cfg, stack_pointer) = (func.cfg(), func.storage_of(entry_sp));
+    let holds = |var: &&VarId| func.storage_of(**var) == stack_pointer;
+    let mut entering = vec![None; cfg.num_blocks()];
+    let mut joins = Vec::new();
+    for addr in cfg.reverse_postorder() {
+        let Some(node) = cfg.number(addr) else {
+            continue;
+        };
+        if addr == func.entry {
+            entering[node.index()] = Some(entry_sp);
+        }
+        let Some(entered) = entering[node.index()] else {
+            continue;
+        };
+        let leaving = func.get_block(addr).and_then(|block| {
+            let written = block.ops().iter().rev().filter_map(SSAOp::dst);
+            let merged = block.phis().iter().map(|phi| &phi.dst);
+            written.chain(merged).find(holds).copied()
+        });
+        let leaving = leaving.unwrap_or(entered);
+        for next in cfg.successors(addr) {
+            let Some(next) = cfg.number(next) else {
+                continue;
+            };
+            let first = *entering[next.index()].get_or_insert(leaving);
+            if first != leaving {
+                joins.push((first, leaving));
+            }
+        }
+    }
+    joins
 }
 
 impl<'a> Sinks<'a> {
     fn of(
         func: &'a SSAFunction,
+        defs: &Definitions,
         machine: &'a SourceMachineContext,
-        stack_pointer: crate::CanonicalStorageId,
+        entry_sp: VarId,
         calls_refund_stack: bool,
     ) -> Self {
+        let stack_pointer = func.storage_of(entry_sp);
         let calls = func
             .blocks()
             .iter()
@@ -1348,7 +1424,7 @@ impl<'a> Sinks<'a> {
         let unstated = func.all_ops().any(SSAOp::writes_unstated);
         // The stack and frame pointers are the frame's own bases, not addresses handed on.
         let bases = [
-            Some(stack_pointer),
+            stack_pointer,
             machine.machine_roles().frame_pointer_storage(),
         ];
         let handed = calls && !convention;
@@ -1374,9 +1450,16 @@ impl<'a> Sinks<'a> {
             .position(|slot| slot.space == storage.space && slot.offset == storage.offset)?;
             Some((target, position))
         };
+        let defined = |var: &VarId| defs.op(*var).is_some() || defs.phi_block(*var).is_some();
+        let stack_pointers = (0..func.values().len())
+            .map(VarId::from_index)
+            .filter(|var| func.storage_of(*var) == stack_pointer && defined(var))
+            .collect();
         Self {
             calls_refund_stack,
             bases,
+            stack_pointers,
+            stack_pointer_joins: stack_pointer_joins(func, entry_sp),
             read_by_calls: Box::new(read_by_calls),
             handed,
             callee_at: Box::new(callee_at),
@@ -2279,7 +2362,8 @@ impl<'a> Walker<'a> {
             None => self.defs.phi_block(var),
         };
         let frame = instruction.map(|instruction| DynamicFrame { instruction });
-        self.points.dynamic = self.points.dynamic.into_iter().chain(frame).min();
+        let moved = StackPointerPlaces::Unplaced(frame);
+        self.points.stack_pointer = self.points.stack_pointer.join(moved);
         self.points.set_whole();
     }
 
@@ -2684,6 +2768,16 @@ impl<'a> Walker<'a> {
             .map(|(low, high)| (low.max(0), high));
         self.points.incoming_stores = merged(above);
         self.points.call_bases = by_call(&self.site.calls, &self.values);
+        // One set from no frame address was never visited; one merged from two paths may hold two.
+        let place = |var: &VarId| self.values.get(*var).and_then(Value::exact);
+        let placed = |var: &VarId| place(var).is_some();
+        let same_place = |(one, other): &(VarId, VarId)| place(one) == place(other);
+        if !self.sinks.stack_pointers.iter().all(placed)
+            || !self.sinks.stack_pointer_joins.iter().all(same_place)
+        {
+            let moved = StackPointerPlaces::Unplaced(None);
+            self.points.stack_pointer = self.points.stack_pointer.join(moved);
+        }
         self.points.transfers = Some(self.site.transfers);
         RoundTable {
             points: self.points,
@@ -3146,6 +3240,7 @@ mod tests {
         });
         assert!(derived.reaches(-200, &none));
         assert!(FramePoints::whole_frame().may_reach_below(i64::MIN));
+        assert!(!FramePoints::whole_frame().stack_pointer_placed());
         let opaque = FramePoints {
             opaque: vec![OpaqueAccess {
                 op: OpId::from_index(0),
@@ -3357,6 +3452,16 @@ mod tests {
         blocks: &[r2il::R2ILBlock],
         conventions: Option<crate::Conventions>,
     ) -> FramePoints {
+        let artifact = artifact_under(blocks, conventions).expect("artifact");
+        let function = artifact.function();
+        function.frame_points().expect("walked frame").clone()
+    }
+
+    /// The artifact of `blocks` under `conventions`, or none where the body is refused.
+    fn artifact_under(
+        blocks: &[r2il::R2ILBlock],
+        conventions: Option<crate::Conventions>,
+    ) -> Option<crate::SsaArtifact> {
         use r2il::{ArchSpec, RegisterDef};
         let mut arch = ArchSpec::new("aarch64");
         arch.addr_size = 8;
@@ -3386,14 +3491,7 @@ mod tests {
         .and_then(|interface| interface.with_stack_pointer_storage(register(16)))
         .expect("exact interface");
         let arch = crate::Arch::from(arch);
-        let artifact =
-            crate::testing::prepared_under(blocks, &arch, Some(interface), Vec::new(), conventions)
-                .expect("artifact");
-        artifact
-            .function()
-            .frame_points()
-            .expect("walked frame")
-            .clone()
+        crate::testing::prepared_under(blocks, &arch, Some(interface), Vec::new(), conventions)
     }
 
     /// One step over a local at `sp - 16` and the slot of a pointer at `sp - 8`.
@@ -3892,6 +3990,186 @@ mod tests {
             })
         );
         assert!(points.whole);
+    }
+
+    /// `if (c) alloca(16)`: after the merge the stack pointer has two known places. No amount is
+    /// unstated, so the frame is not dynamic, and still no one place holds (D996).
+    #[test]
+    fn a_stack_pointer_merged_from_two_places_has_no_one_place() {
+        use r2il::{R2ILBlock, R2ILOp, Varnode};
+        let sp = Varnode::register(16, 8);
+        let moved_on_one_path = |amount| {
+            let mut entry = R2ILBlock::new(0x1000, 4);
+            entry.push(R2ILOp::IntNotEqual {
+                dst: Varnode::unique(0x200, 1),
+                a: Varnode::register(8, 8),
+                b: Varnode::constant(0, 8),
+            });
+            entry.push(R2ILOp::CBranch {
+                target: Varnode::ram(0x1008, 8),
+                cond: Varnode::unique(0x200, 1),
+            });
+            let mut block = R2ILBlock::new(0x1004, 4);
+            block.push(R2ILOp::IntSub {
+                dst: sp.clone(),
+                a: sp.clone(),
+                b: Varnode::constant(amount, 8),
+            });
+            let mut exit = R2ILBlock::new(0x1008, 4);
+            exit.push(R2ILOp::Store {
+                space: r2il::SpaceId::Ram,
+                addr: sp.clone(),
+                val: Varnode::constant(0, 8),
+                ordering: r2il::AccessOrdering::Plain,
+            });
+            exit.push(R2ILOp::Return {
+                target: Varnode::register(8, 8),
+            });
+            points_of(&[entry, block, exit])
+        };
+        assert!(moved_on_one_path(0).stack_pointer_placed());
+        let points = moved_on_one_path(16);
+        assert!(!points.stack_pointer_placed(), "{points:?}");
+        assert_eq!(points.dynamic_frame(), None);
+    }
+
+    /// The stack pointer copied from a register that holds two places has two, with no two edges
+    /// that bring it different stack pointers (D996).
+    #[test]
+    fn a_stack_pointer_copied_from_a_merge_of_two_places_has_no_one_place() {
+        let copied = |amount| {
+            let moved = vec![r2il::R2ILOp::IntSub {
+                dst: r2il::Varnode::register(0, 8),
+                a: r2il::Varnode::register(0, 8),
+                b: r2il::Varnode::constant(amount, 8),
+            }];
+            placed_after(0x1008, [moved, leaves(), leaves()])
+        };
+        assert!(copied(0));
+        assert!(!copied(16));
+    }
+
+    /// `first` branches to `target`; each later block holds `ops`, 4 bytes apart (D996).
+    fn placed_after(target: u64, blocks: [Vec<r2il::R2ILOp>; 3]) -> bool {
+        points_of(&body_after(target, blocks)).stack_pointer_placed()
+    }
+
+    fn body_after(target: u64, blocks: [Vec<r2il::R2ILOp>; 3]) -> Vec<r2il::R2ILBlock> {
+        use r2il::{R2ILBlock, R2ILOp, Varnode};
+        let mut first = R2ILBlock::new(0x1000, 4);
+        first.push(R2ILOp::Copy {
+            dst: Varnode::register(0, 8),
+            src: Varnode::register(16, 8),
+        });
+        first.push(taken_to(target));
+        let mut body = vec![first];
+        for (addr, ops) in (0x1004..).step_by(4).zip(blocks) {
+            let mut block = R2ILBlock::new(addr, 4);
+            ops.into_iter().for_each(|op| block.push(op));
+            body.push(block);
+        }
+        body
+    }
+
+    /// A branch to `target` on a condition nothing decides.
+    fn taken_to(target: u64) -> r2il::R2ILOp {
+        r2il::R2ILOp::CBranch {
+            target: r2il::Varnode::ram(target, 8),
+            cond: r2il::Varnode::register(8, 1),
+        }
+    }
+
+    /// `sp = x0 - amount`, where `x0` holds the entry stack pointer: reads no stack pointer.
+    fn set_below(amount: u64) -> r2il::R2ILOp {
+        r2il::R2ILOp::IntSub {
+            dst: r2il::Varnode::register(16, 8),
+            a: r2il::Varnode::register(0, 8),
+            b: r2il::Varnode::constant(amount, 8),
+        }
+    }
+
+    fn returns() -> r2il::R2ILOp {
+        r2il::R2ILOp::Return {
+            target: r2il::Varnode::register(8, 8),
+        }
+    }
+
+    /// Sets the stack pointer anew and returns: reads none that enters the block.
+    fn leaves() -> Vec<r2il::R2ILOp> {
+        vec![set_below(0), returns()]
+    }
+
+    /// A block that never returns is entered as any other: one edge gives one place, two edges
+    /// from two places give two (D996).
+    #[test]
+    fn a_block_that_never_returns_is_entered_at_one_place_or_refused() {
+        // The last block has no successor. The one at 0x1004 moves the stack pointer.
+        let aborting = |moved| {
+            let fork = vec![set_below(moved), taken_to(0x100c)];
+            placed_after(0x100c, [fork, leaves(), vec![set_below(0)]])
+        };
+        assert!(aborting(0));
+        assert!(!aborting(16));
+        let alone = [vec![taken_to(0x100c)], vec![returns()], vec![set_below(16)]];
+        assert!(placed_after(0x1008, alone));
+    }
+
+    /// Where a convention states what a return reads, a merge of the stack pointer before a block
+    /// that sets it anew has no phi: only the edges show its two places (D996).
+    #[test]
+    fn two_places_that_meet_where_nothing_reads_the_merge_are_no_one_place() {
+        use crate::{CanonicalStorageId, CanonicalStorageSpace::Register};
+        let register = |offset| CanonicalStorageId {
+            space: Register,
+            offset,
+            size: 8,
+        };
+        let placed = |target, blocks| {
+            let model = r2source::convention::testing::model(r2source::ConventionId::Aapcs64)
+                .result(r2source::convention::SlotClass::Integer, register(0));
+            points_under(&body_after(target, blocks), Some(model.conventions()))
+                .stack_pointer_placed()
+        };
+        // One edge brings the entry's stack pointer to 0x1008, the other one from 0x1004.
+        let on_one_path = |moved| placed(0x1008, [vec![set_below(moved)], leaves(), leaves()]);
+        assert!(on_one_path(0));
+        assert!(!on_one_path(16));
+        // The loop at 0x1008 is entered with the stack pointer at -32 and left for its next round
+        // with it at `-last`.
+        let looping = |last| {
+            let round = vec![set_below(32), set_below(last), taken_to(0x1008)];
+            placed(0x1004, [vec![set_below(32)], round, leaves()])
+        };
+        assert!(looping(32));
+        assert!(!looping(48));
+    }
+
+    /// No path from the entry reaches the block at 0x1008. Alone it places nothing; an edge from
+    /// it into a reached block refuses the body, so no text misses that edge (D996).
+    #[test]
+    fn an_edge_from_an_unreachable_block_refuses_the_body() {
+        let jump = r2il::R2ILOp::Branch {
+            target: r2il::Varnode::ram(0x100c, 8),
+        };
+        let blocks = |moving| [vec![jump.clone()], moving, vec![returns()]];
+        let into_the_return = || vec![set_below(16)];
+        let alone = vec![set_below(16), returns()];
+        assert!(placed_after(0x100c, blocks(alone)));
+        assert!(artifact_under(&body_after(0x100c, blocks(into_the_return())), None).is_none());
+        assert!(!placed_after(0x1008, blocks(into_the_return())));
+    }
+
+    /// A body with no entry stack pointer: the walk placed none, and says so (D996).
+    #[test]
+    fn a_body_without_a_stack_pointer_places_none() {
+        use r2il::{R2ILBlock, R2ILOp, Varnode};
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::Return {
+            target: Varnode::register(8, 8),
+        });
+        let points = points_of(&[block]);
+        assert!(!points.stack_pointer_placed(), "{points:?}");
+        assert_eq!(points.dynamic_frame(), None);
     }
 
     /// D755: `x1 = sp - 0x20; sp = sp - x0` (alloca), then `x1` stored through the moved `sp`: the
