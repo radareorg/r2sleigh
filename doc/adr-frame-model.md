@@ -112,6 +112,36 @@ a volatile read is never duplicated. A program that breaks the premise reads pas
 `printf_fetchargs` `0x10f89`, find `0x94af` and `0xa9b0`, diff `0x76c0` (a static address) each read `4294967296
 entries` before.
 
+A word read where chains meet is held when every edge brings it (2027-01-02). At the join `J` a load `L` reads
+one word, and on each edge `P -> J` a load `Li` on the chain that ends at `P` read the same word: its address
+is `L`'s, with the merge of `J` its base is taken through to that edge's operand, or with a base defined in a
+block that strictly dominates `J`. Where nothing is added to the base, the operand is the address itself, so a
+loop that steps it (`p = p + 1`) brings the word one past the merge. Nothing may write between `Li` and the
+end of `P`, nor between the start of `J` and `L`. Both addresses are then one address, also where the edge
+closes a loop and `Li` is `L` of the round before. The base of `Li` is defined above `Li`, and the chain from
+`Li` to the end of `P` does not define it again, so the edge's operand is computed from the value of the base
+that `Li` read. The base of `L` is a merge of `J` or is defined in a block that strictly dominates `J`, and
+nothing from the start of `J` to `L` defines it again. No test of that is needed: an edge from outside what `J`
+dominates has no load of an address built on a value defined in `J` or below it, and then no join is proven. A
+copy is as fresh as its source, which is defined above it. The range of `L` is then the join over the edges of
+`Li`'s range under what its edge proves (`values`, one cell at `J`, widened at a loop's head as a phi is). `L`
+joins no `Li`'s copy class: on another path it is another value. An edge that brings no load of its own, only what an earlier join holds, proves
+nothing. mujs `js_typeof` (`0x4075f3`) guards the byte `[rax + 0xf]` against 7 on two paths with an `rax`
+each, and its dispatch read 256 entries of a table of 8. A join asks for a word only where some load reads it
+on every edge, so the cost is `O(Q log L)` over the `Q` edges of the words read below joins, besides the walk.
+
+### Low bytes at a merge
+
+A path tests the low bytes of its own register value, and the merge names the whole register, whose range says
+nothing of its low bytes (2027-01-02). `lane_merge` states them: where a value whose low bytes are read is,
+with copies, extensions and low parts taken off, a phi, its range is the join over the edges of each edge's
+own low part under what the edge proves. An edge's part is one computed in a block that dominates the edge's
+source, or what the edge's value extends where that is as narrow, else the value the edge brings. bzip2 `main`
+(`0x401870`, `movzx eax, al; jmp [8*rax + table]`) tests `al` against 0x49 on both ways in and merges `eax`.
+With both ways in followed it reads 74 cases, where the merge alone reads 256. The cost is `O(V + L log L)` over
+the `L` low parts, and for each merge its edges times the low parts of the value each brings: `k` merges of one
+value with `k` parts cost `k^2`.
+
 ## Done
 
 - P4.0, measured (2026-10-06): `scripts/frame_agree.py` compares `afv` with

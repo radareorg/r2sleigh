@@ -1,13 +1,13 @@
-//! Loads that reread a word no write has touched since an earlier load, so are its bits: an exact frame
-//! slot, or one address read twice. Along single-predecessor chains, `O(ops log slots)` (doc/adr-frame-model.md, "Reloads").
+//! Loads that reread a word no write has touched since an earlier load, along single-predecessor chains
+//! and where chains that hold the word on every edge meet (doc/adr-frame-model.md, "Reloads").
 
 use std::collections::BTreeMap;
 
 use crate::SSAOp;
 use crate::StackAddressBase;
-use crate::dense::IdMap;
+use crate::dense::{Csr, IdMap};
 use crate::function::{DecompilePrepFacts, StackAddressRoot};
-use crate::graph::{BlockId, SsaGraph, ValueId};
+use crate::graph::{BlockId, InstPayload, SsaGraph, ValueId};
 use crate::semantic::resolve_entry_stack_root;
 
 /// Widest access the held slots are searched for overlap at.
@@ -27,13 +27,37 @@ const fn origin(base: StackAddressBase) -> usize {
     }
 }
 
+/// What a path holds of a word: the first load of it, or what the join the path began at merges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Word {
+    Load(ValueId),
+    Join(usize),
+}
+
+/// What every edge into `block` brings, which no value names: a word of memory each edge loaded, with
+/// nothing written since, or the low bytes of a merged register (`crate::lane_merge`). `O(edges)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Join {
+    pub(crate) block: BlockId,
+    /// The block each edge comes from and the value it brings, one entry for each edge.
+    pub(crate) sources: Vec<(BlockId, ValueId)>,
+    /// The values at or below `block` that are what the merge holds.
+    pub(crate) readers: Vec<ValueId>,
+}
+
+/// The loads that reread a word, by the load they reread and by the join they read.
+pub(crate) struct Reloads {
+    pub(crate) rereads: IdMap<ValueId, ValueId>,
+    pub(crate) joins: Vec<Join>,
+}
+
 /// What walking a block did to the held loads, to be undone on leaving it.
 enum Undo {
     Added(usize, Slot),
-    Removed(usize, Slot, ValueId),
-    Dropped(usize, BTreeMap<Slot, ValueId>),
+    Removed(usize, Slot, Word),
+    Dropped(usize, BTreeMap<Slot, Word>),
     /// A place's first load, and what the place held before.
-    Read(usize, (u32, ValueId)),
+    Read(usize, (u32, Word)),
     /// A write ended the era the places were read in.
     Forgot(u32),
 }
@@ -45,9 +69,9 @@ type Place = (Option<ValueId>, i64, u32);
 /// noting the trail's length and left by rewinding it (doc/adr-frame-model.md, "Reloads").
 #[derive(Default)]
 struct Held {
-    by_origin: [BTreeMap<Slot, ValueId>; ORIGINS],
+    by_origin: [BTreeMap<Slot, Word>; ORIGINS],
     /// Per place, the era its first load was read in and that load; held only while the era lasts.
-    places: Vec<(u32, ValueId)>,
+    places: Vec<(u32, Word)>,
     /// The era since the last write, and the next one unused: a write starts a new era in `O(1)`.
     era: u32,
     eras: u32,
@@ -55,16 +79,34 @@ struct Held {
 }
 
 impl Held {
-    fn get(&self, root: StackAddressRoot, size: u32) -> Option<ValueId> {
-        self.by_origin[origin(root.base)]
-            .get(&(root.offset, size))
-            .copied()
+    /// What the path holds of a word since the last write that may reach it.
+    fn get(&self, cell: Cell) -> Option<Word> {
+        match cell {
+            Cell::Slot(root, size) => {
+                let slots = &self.by_origin[origin(root.base)];
+                slots.get(&(root.offset, size)).copied()
+            }
+            Cell::Place(place) => {
+                let (era, word) = *self.places.get(place)?;
+                (era == self.era).then_some(word)
+            }
+        }
     }
 
-    fn add(&mut self, root: StackAddressRoot, size: u32, value: ValueId) {
-        let (origin, slot) = (origin(root.base), (root.offset, size));
-        self.by_origin[origin].insert(slot, value);
-        self.trail.push(Undo::Added(origin, slot));
+    fn hold(&mut self, cell: Cell, word: Word) {
+        self.trail.push(match cell {
+            Cell::Slot(root, size) => {
+                let (origin, slot) = (origin(root.base), (root.offset, size));
+                match self.by_origin[origin].insert(slot, word) {
+                    Some(before) => Undo::Removed(origin, slot, before),
+                    None => Undo::Added(origin, slot),
+                }
+            }
+            Cell::Place(place) => {
+                let before = std::mem::replace(&mut self.places[place], (self.era, word));
+                Undo::Read(place, before)
+            }
+        });
     }
 
     /// Whatever the operation may have written, or left unstated: nothing is held.
@@ -80,17 +122,6 @@ impl Held {
             self.eras += 1;
             self.era = self.eras;
         }
-    }
-
-    /// The load this place was first read by since the last write, else `load` becomes it.
-    fn reread(&mut self, place: usize, load: ValueId) -> Option<ValueId> {
-        let held = self.places[place];
-        if held.0 == self.era {
-            return Some(held.1);
-        }
-        self.trail.push(Undo::Read(place, held));
-        self.places[place] = (self.era, load);
-        None
     }
 
     fn drop_origin(&mut self, origin: usize) {
@@ -154,9 +185,53 @@ enum Visit {
 struct Rereads<'a> {
     graph: &'a SsaGraph,
     prep: Option<&'a DecompilePrepFacts>,
-    /// The place each load outside the exact frame reads, where another load reads the same one.
+    /// The place each load outside the exact frame reads.
     places: IdMap<ValueId, usize>,
     found: IdMap<ValueId, ValueId>,
+    joins: Joins,
+}
+
+/// Which word a load reads, equal for two loads of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Slot(StackAddressRoot, u32),
+    Place(Place),
+}
+
+/// The words that may be held at a join, and what the walk finds each edge brings.
+#[derive(Default)]
+struct Joins {
+    /// Each join's block and word, and the loads that read it there.
+    words: Vec<(BlockId, Cell, Vec<ValueId>)>,
+    /// The joins at each block.
+    at: Csr<BlockId, usize>,
+    /// Each join's edges in one run: the join, the block the edge comes from, the load it brings.
+    edges: Vec<(usize, BlockId, Option<ValueId>)>,
+    /// What each block's end is asked for: an edge of `edges` and the word.
+    asked: Csr<BlockId, (usize, Cell)>,
+}
+
+/// Where a path holds a word: an exact frame slot, or a numbered place.
+#[derive(Debug, Clone, Copy)]
+enum Cell {
+    Slot(StackAddressRoot, u32),
+    Place(usize),
+}
+
+/// How a word is named on the edges into a block: as in the block, or through one of its merges.
+#[derive(Debug, Clone, Copy)]
+enum Way<'a> {
+    Same,
+    /// The inputs of the merge the word's address is built on.
+    Merged(&'a [ValueId]),
+}
+
+/// A word read below a join, and the block and cell of each edge into the join taken so far.
+struct Entering<'a> {
+    key: Key,
+    way: Way<'a>,
+    cell: Cell,
+    row: Vec<(BlockId, Cell)>,
 }
 
 /// The exact frame slot an address is, where it is one.
@@ -175,9 +250,6 @@ fn frame_slot(
 fn place_of(graph: &SsaGraph, prep: &DecompilePrepFacts, addr: ValueId, size: u32) -> Place {
     let literal = |value: ValueId| graph.value(value)?.var.constant_bits();
     let class = |value: ValueId| crate::view::class_value(graph, Some(&prep.views), value);
-    if let Some(bits) = literal(addr) {
-        return (None, bits as i64, size);
-    }
     let sum = graph.def_inst(addr).and_then(|inst| {
         let SSAOp::IntAdd { a, b, .. } = graph.op(inst)? else {
             return None;
@@ -189,81 +261,262 @@ fn place_of(graph: &SsaGraph, prep: &DecompilePrepFacts, addr: ValueId, size: u3
         }
     });
     let (base, offset) = sum.unwrap_or((addr, 0));
-    (Some(class(base)), offset, size)
+    placed(graph, class(base), offset, size)
 }
 
-/// A dense number for each place two loads or more read, by the load: `O(L log L)` over the loads.
-fn shared_places(graph: &SsaGraph, prep: &DecompilePrepFacts) -> (IdMap<ValueId, usize>, usize) {
-    let mut loads = Vec::new();
-    for inst in &graph.insts {
-        let plain = r2il::AccessOrdering::Plain;
-        let (
-            Some(SSAOp::Load {
-                space,
-                addr,
-                ordering,
-                ..
-            }),
-            Some(out),
-        ) = (graph.op(inst.id), inst.output)
-        else {
-            continue;
+/// The place `offset` past a copy class: a literal class is its bits.
+fn placed(graph: &SsaGraph, class: ValueId, offset: i64, size: u32) -> Place {
+    match graph
+        .value(class)
+        .and_then(|value| value.var.constant_bits())
+    {
+        Some(bits) => (None, offset.wrapping_add(bits as i64), size),
+        None => (Some(class), offset, size),
+    }
+}
+
+/// The loads of a function by the word each reads.
+struct Words<'a> {
+    graph: &'a SsaGraph,
+    prep: &'a DecompilePrepFacts,
+    /// Each plain load of at most `WIDEST` bytes, by its word.
+    loads: Vec<(Key, ValueId)>,
+    /// The place each load outside the exact frame reads, by its number.
+    places: IdMap<ValueId, usize>,
+    count: usize,
+}
+
+impl<'a> Words<'a> {
+    /// `O(L log L)` over the loads.
+    fn of(graph: &'a SsaGraph, prep: &'a DecompilePrepFacts) -> Self {
+        let mut loads = Vec::new();
+        for inst in &graph.insts {
+            let (
+                Some(SSAOp::Load {
+                    space: r2il::SpaceId::Ram,
+                    addr,
+                    ordering: r2il::AccessOrdering::Plain,
+                    ..
+                }),
+                Some(out),
+            ) = (graph.op(inst.id), inst.output)
+            else {
+                continue;
+            };
+            let size = graph.var(out).size;
+            if size <= WIDEST {
+                let key = match frame_slot(Some(prep), *addr, r2il::SpaceId::Ram) {
+                    Some(root) => Key::Slot(root, size),
+                    None => Key::Place(place_of(graph, prep, *addr, size)),
+                };
+                loads.push((key, out));
+            }
+        }
+        loads.sort_unstable();
+        let mut words = Self {
+            graph,
+            prep,
+            loads,
+            places: IdMap::new(graph.values.len()),
+            count: 0,
         };
-        if *ordering != plain {
-            continue;
+        let runs = (words.loads).chunk_by(|left, right| left.0 == right.0);
+        for run in runs.filter(|run| matches!(run[0].0, Key::Place(_))) {
+            for (_, load) in run {
+                words.places.insert(*load, words.count);
+            }
+            words.count += 1;
         }
-        let size = graph.value(out).map_or(0, |value| value.var.size);
-        let outside =
-            *space == r2il::SpaceId::Ram && frame_slot(Some(prep), *addr, *space).is_none();
-        if outside && size > 0 && size <= WIDEST {
-            loads.push((place_of(graph, prep, *addr, size), out));
+        words
+    }
+
+    /// Where a path holds `key`; `None` where no load reads it. `O(log L)`.
+    fn cell(&self, key: Key) -> Option<Cell> {
+        let at = (self.loads).binary_search_by_key(&key, |(other, _)| *other);
+        let (_, load) = self.loads[at.ok()?];
+        match key {
+            Key::Slot(root, size) => Some(Cell::Slot(root, size)),
+            Key::Place(_) => self.places.get(load).copied().map(Cell::Place),
         }
     }
-    loads.sort_unstable();
-    let mut places = IdMap::new(graph.values.len());
-    let mut count = 0;
-    for run in loads.chunk_by(|left, right| left.0 == right.0) {
-        if run.len() > 1 {
-            run.iter()
-                .for_each(|(_, out)| _ = places.insert(*out, count));
-            count += 1;
+
+    /// How the edges into `block` name the word that is `key` there. A base defined in or below `block`
+    /// is the same word too: the edge that enters from outside has no load of it, so no join is proven.
+    fn way(&self, key: Key, block: BlockId) -> Way<'a> {
+        let graph = self.graph;
+        let Key::Place((Some(base), ..)) = key else {
+            return Way::Same;
+        };
+        let Some(inst) = graph.def_inst(base).and_then(|inst| graph.inst(inst)) else {
+            return Way::Same;
+        };
+        match &inst.payload {
+            InstPayload::Phi { predecessors } if inst.block == block => {
+                debug_assert_eq!(*predecessors, graph.blocks[block.0 as usize].predecessors);
+                Way::Merged(graph.inputs(inst.id))
+            }
+            _ => Way::Same,
         }
     }
-    (places, count)
+
+    /// The word edge `edge` of a block must hold for `key` to be held there: the same one, or its address
+    /// taken through the merge, whose inputs are in the order of the block's edges.
+    fn on_edge(&self, key: Key, way: Way<'_>, edge: usize) -> Option<Key> {
+        match (way, key) {
+            (Way::Merged(inputs), Key::Place((_, offset, size))) => {
+                Some(self.past(*inputs.get(edge)?, offset, size))
+            }
+            _ => Some(key),
+        }
+    }
+
+    /// The word `offset` past a value.
+    fn past(&self, value: ValueId, offset: i64, size: u32) -> Key {
+        match frame_slot(Some(self.prep), value, r2il::SpaceId::Ram) {
+            Some(root) => {
+                let offset = root.offset.wrapping_add(offset);
+                Key::Slot(StackAddressRoot { offset, ..root }, size)
+            }
+            // An address with nothing added is the value itself, so its own sum is its place.
+            None if offset == 0 => Key::Place(place_of(self.graph, self.prep, value, size)),
+            None => {
+                let class = crate::view::class_value(self.graph, Some(&self.prep.views), value);
+                Key::Place(placed(self.graph, class, offset, size))
+            }
+        }
+    }
+
+    /// `key` read below `block`, with none of the block's edges taken yet.
+    fn entering(&self, key: Key, block: BlockId) -> Option<Entering<'a>> {
+        Some(Entering {
+            key,
+            way: self.way(key, block),
+            cell: self.cell(key)?,
+            row: Vec::new(),
+        })
+    }
+
+    /// One edge of a block: it adds its cell to every word still held, and ends those it has no load of.
+    fn enter_by(&self, edge: usize, from: BlockId, words: &mut Vec<Entering<'a>>) {
+        words.retain_mut(|word| {
+            let key = self.on_edge(word.key, word.way, edge);
+            let cell = key.and_then(|key| self.cell(key));
+            word.row.extend(cell.map(|cell| (from, cell)));
+            cell.is_some()
+        });
+    }
+
+    /// The joins a word read below them may be held at: every edge has a load of its word somewhere.
+    /// `O(B + Q log L)` for `Q` edges over the words read below each join.
+    fn joins(&self) -> Joins {
+        let graph = self.graph;
+        let roots = roots(graph);
+        let mut wanted = (self.loads.iter())
+            .filter_map(|(key, load)| {
+                let inst = graph.inst(graph.def_inst(*load)?)?;
+                let root = (*roots.get(inst.block.0 as usize)?)?;
+                // No edge reaches the entry; any other chain begins where several edges meet.
+                let joins = !graph.blocks[root.0 as usize].predecessors.is_empty();
+                joins.then_some((root, *key))
+            })
+            .collect::<Vec<_>>();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let (mut words, mut edges, mut asked) = (Vec::new(), Vec::new(), Vec::new());
+        for wanted in wanted.chunk_by(|left, right| left.0 == right.0) {
+            let block = wanted[0].0;
+            let mut entering = (wanted.iter())
+                .filter_map(|(_, key)| self.entering(*key, block))
+                .collect::<Vec<_>>();
+            let preds = graph.blocks[block.0 as usize].predecessors.iter();
+            for (edge, from) in preds.enumerate() {
+                self.enter_by(edge, *from, &mut entering);
+            }
+            for Entering { cell, row, .. } in entering {
+                let (join, first) = (words.len(), edges.len());
+                asked.extend(
+                    (row.iter().zip(first..)).map(|(&(from, cell), at)| (from, (at, cell))),
+                );
+                edges.extend(row.iter().map(|(from, _)| (join, *from, None)));
+                words.push((block, cell, Vec::new()));
+            }
+        }
+        let at = words
+            .iter()
+            .enumerate()
+            .map(|(join, (block, ..))| (*block, join));
+        Joins {
+            at: Csr::from_pairs(graph.blocks.len(), at),
+            asked: Csr::from_pairs(graph.blocks.len(), asked),
+            words,
+            edges,
+        }
+    }
 }
 
-/// For each load that rereads a slot unchanged, the value of the load it rereads.
-pub(crate) fn reloads(
-    graph: &SsaGraph,
-    prep: Option<&DecompilePrepFacts>,
-) -> IdMap<ValueId, ValueId> {
-    let (places, count) = match prep {
-        Some(prep) => shared_places(graph, prep),
-        None => (IdMap::new(0), 0),
-    };
-    let mut rereads = Rereads {
-        graph,
-        prep,
-        places,
-        found: IdMap::new(graph.values.len()),
-    };
-    if prep.is_none() {
-        return rereads.found;
-    }
-    let sole_predecessor = |block: BlockId| match graph.blocks[block.0 as usize].predecessors[..] {
-        [only] if only != block => Some(only),
+/// The block a walk of single-predecessor chains continues from: none at the entry, which no edge
+/// reaches (`cfg::ENTRY_EDGE`).
+fn sole_predecessor(graph: &SsaGraph, block: BlockId) -> Option<BlockId> {
+    match graph.blocks[block.0 as usize].predecessors[..] {
+        [only] => Some(only),
         _ => None,
+    }
+}
+
+/// The blocks whose only way in is from `block`, ascending.
+fn continued(graph: &SsaGraph, block: BlockId) -> Vec<BlockId> {
+    let mut children = (graph.blocks[block.0 as usize].successors.iter())
+        .copied()
+        .filter(|child| sole_predecessor(graph, *child) == Some(block))
+        .collect::<Vec<_>>();
+    children.sort_unstable();
+    children.dedup();
+    children
+}
+
+/// The block each block's single-predecessor chain begins at; `None` where it has no beginning. A block
+/// is entered from one block at most, so this is `O(B + E)`.
+fn roots(graph: &SsaGraph) -> Vec<Option<BlockId>> {
+    let mut roots = vec![None; graph.blocks.len()];
+    let mut pending = (graph.blocks.iter())
+        .filter(|block| sole_predecessor(graph, block.id).is_none())
+        .map(|block| (block.id, block.id))
+        .collect::<Vec<_>>();
+    while let Some((block, root)) = pending.pop() {
+        roots[block.0 as usize] = Some(root);
+        let below = continued(graph, block).into_iter();
+        pending.extend(below.map(|child| (child, root)));
+    }
+    roots
+}
+
+/// For each load that rereads a word unchanged, the load it rereads or the join it reads.
+pub(crate) fn reloads(graph: &SsaGraph, prep: Option<&DecompilePrepFacts>) -> Reloads {
+    let Some(facts) = prep else {
+        return Reloads {
+            rereads: IdMap::new(graph.values.len()),
+            joins: Vec::new(),
+        };
     };
-    // A sole-predecessor block continues its parent's slots, the rest start empty: each block is entered
-    // once, and the table is empty again when its tree is left.
+    let words = Words::of(graph, facts);
+    let joins = words.joins();
+    // A chain's first block starts with what its joins may hold: each block is entered once, and the
+    // table is empty again when its tree is left.
     let mut held = Held {
-        places: vec![(0, ValueId(0)); count],
+        places: vec![(0, Word::Load(ValueId(0))); words.count],
         era: 1,
         eras: 1,
         ..Held::default()
     };
+    let mut rereads = Rereads {
+        graph,
+        prep,
+        places: words.places,
+        found: IdMap::new(graph.values.len()),
+        joins,
+    };
     let mut pending: Vec<Visit> = (graph.blocks.iter())
-        .filter(|block| sole_predecessor(block.id).is_none())
+        .filter(|block| sole_predecessor(graph, block.id).is_none())
         .map(|block| Visit::Enter(block.id))
         .collect();
     while let Some(visit) = pending.pop() {
@@ -275,21 +528,56 @@ pub(crate) fn reloads(
             }
         };
         pending.push(Visit::Leave(held.trail.len()));
+        rereads.joins.enter(block, &mut held);
         for &inst in graph.op_insts(block) {
             let (Some(op), Some(node)) = (graph.op(inst), graph.inst(inst)) else {
                 continue;
             };
             rereads.step(op, node.output, &mut held);
         }
-        let mut children = (graph.blocks[block.0 as usize].successors.iter())
-            .copied()
-            .filter(|child| sole_predecessor(*child) == Some(block))
-            .collect::<Vec<_>>();
-        children.sort_unstable();
-        children.dedup();
-        pending.extend(children.into_iter().map(Visit::Enter));
+        rereads.joins.leave(block, &held);
+        pending.extend(continued(graph, block).into_iter().map(Visit::Enter));
     }
-    rereads.found
+    Reloads {
+        rereads: rereads.found,
+        joins: rereads.joins.proven(),
+    }
+}
+
+impl Joins {
+    /// What the joins at `block` may hold, until something writes or a load reads it.
+    fn enter(&self, block: BlockId, held: &mut Held) {
+        for join in self.at.get(block) {
+            held.hold(self.words[*join].1, Word::Join(*join));
+        }
+    }
+
+    /// What each edge out of `block` into a join brings: only a load the path itself made.
+    fn leave(&mut self, block: BlockId, held: &Held) {
+        for (edge, cell) in self.asked.get(block) {
+            if let Some(Word::Load(load)) = held.get(*cell) {
+                self.edges[*edge].2 = Some(load);
+            }
+        }
+    }
+
+    /// The joins some load reads and every edge brings a load to. `O(edges)`.
+    fn proven(self) -> Vec<Join> {
+        let runs = self.edges.chunk_by(|left, right| left.0 == right.0);
+        (runs.zip(self.words))
+            .filter(|(_, (.., loads))| !loads.is_empty())
+            .filter_map(|(edges, (block, _, loads))| {
+                let sources = (edges.iter())
+                    .map(|(_, from, load)| Some((*from, (*load)?)))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Join {
+                    block,
+                    sources,
+                    readers: loads,
+                })
+            })
+            .collect()
+    }
 }
 
 /// Put each reload in the copy class of the load it rereads: the loads of one slot are one value, so a
@@ -325,12 +613,17 @@ pub(crate) fn unite_classes(class: &mut [ValueId], reloads: &IdMap<ValueId, Valu
 }
 
 impl Rereads<'_> {
-    /// A load outside the exact frame: the load of its place since the last write, where there is one.
-    fn reread_place(&mut self, out: ValueId, held: &mut Held) {
-        let first = (self.places.get(out)).and_then(|place| held.reread(*place, out));
-        if let Some(first) = first {
-            self.found.insert(out, first);
+    /// A load of a word: what the path holds of it, else the load is what the path holds.
+    fn load(&mut self, out: ValueId, cell: Cell, held: &mut Held) {
+        match held.get(cell) {
+            Some(Word::Load(first)) => {
+                self.found.insert(out, first);
+                return;
+            }
+            Some(Word::Join(join)) => self.joins.words[join].2.push(out),
+            None => {}
         }
+        held.hold(cell, Word::Load(out));
     }
 
     fn step(&mut self, op: &SSAOp<ValueId>, output: Option<ValueId>, held: &mut Held) {
@@ -347,18 +640,13 @@ impl Rereads<'_> {
                 let Some(out) = output else {
                     return;
                 };
-                let Some(root) = slot(*addr, *space) else {
-                    return self.reread_place(out, held);
+                let size = graph.var(out).size;
+                let cell = match slot(*addr, *space) {
+                    Some(root) => (size <= WIDEST).then_some(Cell::Slot(root, size)),
+                    None => self.places.get(out).copied().map(Cell::Place),
                 };
-                let size = graph.value(out).map_or(0, |value| value.var.size);
-                if size == 0 || size > WIDEST {
-                    return;
-                }
-                match held.get(root, size) {
-                    Some(first) => {
-                        self.found.insert(out, first);
-                    }
-                    None => held.add(root, size, out),
+                if let Some(cell) = cell {
+                    self.load(out, cell, held);
                 }
             }
             SSAOp::Store {
@@ -401,37 +689,51 @@ mod tests {
     #[test]
     fn leaving_a_branch_restores_what_it_cleared_stored_over_and_added() {
         let mut held = Held::default();
-        held.add(sp(0x10), 4, ValueId(1));
-        held.add(sp(0x20), 4, ValueId(2));
+        held.hold(Cell::Slot(sp(0x10), 4), Word::Load(ValueId(1)));
+        held.hold(Cell::Slot(sp(0x20), 4), Word::Load(ValueId(2)));
         let mark = held.trail.len();
         held.store(Some((sp(0x12), 4)));
-        assert_eq!(held.get(sp(0x10), 4), None);
-        assert_eq!(held.get(sp(0x20), 4), Some(ValueId(2)));
+        assert_eq!(held.get(Cell::Slot(sp(0x10), 4)), None);
+        assert_eq!(
+            held.get(Cell::Slot(sp(0x20), 4)),
+            Some(Word::Load(ValueId(2)))
+        );
         held.clear();
-        held.add(sp(0x30), 4, ValueId(3));
+        held.hold(Cell::Slot(sp(0x30), 4), Word::Load(ValueId(3)));
         held.rewind(mark);
-        assert_eq!(held.get(sp(0x10), 4), Some(ValueId(1)));
-        assert_eq!(held.get(sp(0x20), 4), Some(ValueId(2)));
-        assert_eq!(held.get(sp(0x30), 4), None);
+        assert_eq!(
+            held.get(Cell::Slot(sp(0x10), 4)),
+            Some(Word::Load(ValueId(1)))
+        );
+        assert_eq!(
+            held.get(Cell::Slot(sp(0x20), 4)),
+            Some(Word::Load(ValueId(2)))
+        );
+        assert_eq!(held.get(Cell::Slot(sp(0x30), 4)), None);
     }
 
     #[test]
     fn a_store_drops_exactly_the_slots_it_overlaps_and_the_other_origins() {
         let mut held = Held::default();
         let frame = |offset| root(StackAddressBase::FramePointer, offset);
-        held.add(sp(0x0c), 4, ValueId(1));
-        held.add(sp(0x08), 8, ValueId(2));
-        held.add(sp(0x14), 4, ValueId(3));
-        held.add(sp(0x00), 64, ValueId(4));
-        held.add(frame(0x10), 4, ValueId(5));
+        held.hold(Cell::Slot(sp(0x0c), 4), Word::Load(ValueId(1)));
+        held.hold(Cell::Slot(sp(0x08), 8), Word::Load(ValueId(2)));
+        held.hold(Cell::Slot(sp(0x14), 4), Word::Load(ValueId(3)));
+        held.hold(Cell::Slot(sp(0x00), 64), Word::Load(ValueId(4)));
+        held.hold(Cell::Slot(frame(0x10), 4), Word::Load(ValueId(5)));
         held.store(Some((sp(0x10), 4)));
         let kept = [(0x0c, 4), (0x14, 4), (0x08, 8), (0x00, 64)]
-            .map(|(offset, size)| held.get(sp(offset), size));
+            .map(|(offset, size)| held.get(Cell::Slot(sp(offset), size)));
         // The first is clear of the store; the second and third are adjacent to it or end at it; only the last reaches in.
         assert_eq!(
             kept,
-            [Some(ValueId(1)), Some(ValueId(3)), Some(ValueId(2)), None]
+            [
+                Some(Word::Load(ValueId(1))),
+                Some(Word::Load(ValueId(3))),
+                Some(Word::Load(ValueId(2))),
+                None
+            ]
         );
-        assert_eq!(held.get(frame(0x10), 4), None);
+        assert_eq!(held.get(Cell::Slot(frame(0x10), 4)), None);
     }
 }
