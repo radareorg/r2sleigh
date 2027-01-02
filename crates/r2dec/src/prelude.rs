@@ -342,25 +342,11 @@ impl Helper {
             Self::Float { op, bits } => float_definition(&name, op, bits),
             Self::FloatFromBits { bits } => {
                 let (float, int) = float_and_bits(bits);
-                format!(
-                    "static inline {float} {name}({int} bits)\n\
-                     {{\n\
-                     \x20   union {{ {int} bits; {float} value; }} pun;\n\
-                     \x20   pun.bits = bits;\n\
-                     \x20   return pun.value;\n\
-                     }}\n"
-                )
+                pun_definition(&name, (int, "bits"), (float, "value"))
             }
             Self::FloatToBits { bits } => {
                 let (float, int) = float_and_bits(bits);
-                format!(
-                    "static inline {int} {name}({float} value)\n\
-                     {{\n\
-                     \x20   union {{ {float} value; {int} bits; }} pun;\n\
-                     \x20   pun.value = value;\n\
-                     \x20   return pun.bits;\n\
-                     }}\n"
-                )
+                pun_definition(&name, (float, "value"), (int, "bits"))
             }
             // `__builtin_clzll` of zero is undefined, so zero is the width, as P-code defines it.
             Self::LeadingZeros { bits } => format!(
@@ -378,10 +364,11 @@ impl Helper {
                  }}\n"
             ),
             Self::Carrier { bits } => format!(
-                "static inline uint{bits}_t {name}(uint{bits}_t x)\n\
+                "static inline {0} {name}({0} x)\n\
                  {{\n\
                  \x20   return x;\n\
-                 }}\n"
+                 }}\n",
+                ResidualType::Unsigned(bits).spelled()
             ),
             // A gap's residual takes what its refused call still passes after the site.
             Self::Residual(ty) => format!(
@@ -462,6 +449,19 @@ fn atomic_definition(name: &str, op: AtomicOp, bits: u32, order: AtomicOrder) ->
              }}\n"
         ),
     }
+}
+
+/// The same bytes read as another type: each side is its C type and its member's name.
+fn pun_definition(name: &str, from: (&str, &str), to: (&str, &str)) -> String {
+    let ((from, given), (to, read)) = (from, to);
+    format!(
+        "static inline {to} {name}({from} {given})\n\
+         {{\n\
+         \x20   union {{ {from} {given}; {to} {read}; }} pun;\n\
+         \x20   pun.{given} = {given};\n\
+         \x20   return pun.{read};\n\
+         }}\n"
+    )
 }
 
 /// `float` and its bits, or `double` and its bits.
@@ -726,6 +726,9 @@ pub(crate) fn result_typedef(ty: &CType) -> Option<String> {
     };
     match (prelude, ty.as_ref()) {
         // `uint128_t` is no C name; the compiler's own is.
+        (ResultCarrier, CType::Int { bits: 128, .. }) => {
+            Some(format!("typedef __uint128_t {name};\n"))
+        }
         (UnprovenParameter, CType::Int { bits: 128, .. }) => {
             Some(format!("typedef __uint128_t {name};{UNDECLARED}\n"))
         }
@@ -743,7 +746,7 @@ pub(crate) fn result_typedef(ty: &CType) -> Option<String> {
 
 /// The carrier helper of an unproven result at `bits`, where C has an unsigned integer that wide.
 pub(crate) fn carrier(bits: u32) -> Option<Helper> {
-    matches!(bits, 8 | 16 | 32 | 64).then_some(Helper::Carrier { bits })
+    matches!(bits, 8 | 16 | 32 | 64 | 128).then_some(Helper::Carrier { bits })
 }
 
 /// How the returns hand back an unproven result: through the carrier, or as a residual (D233).
@@ -940,6 +943,10 @@ pub(crate) mod tests {
         assert_eq!(
             declared(&r2types::unproven_result(16)),
             "typedef uint16_t r2sleigh_result_u16;\n"
+        );
+        assert_eq!(
+            declared(&r2types::unproven_result(128)),
+            "typedef __uint128_t r2sleigh_result_u128;\n"
         );
         assert!(!is_unread_slot(&r2types::unproven_result(16)));
         for bits in [8, 64, 128] {

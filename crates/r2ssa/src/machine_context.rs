@@ -15,15 +15,15 @@ use serde::Serialize;
 use crate::arch::Arch;
 use crate::origin::BlockOrigins;
 pub use r2source::{
-    CanonicalStorageId, CanonicalStorageSpace, SOURCE_CALL_SITE_INTERFACE_SCHEMA_VERSION,
-    SOURCE_FUNCTION_INTERFACE_SCHEMA_VERSION, SOURCE_TYPE_GRAPH_SCHEMA_VERSION,
-    SourceAbiParameterSpec, SourceAggregateLayout, SourceAggregateMember, SourceArity,
-    SourceArityFloor, SourceCallArgumentSpec, SourceCallPreservedCarriers, SourceCallResult,
-    SourceCallSiteIdentity, SourceCallSiteInterface, SourceCallSiteInterfaceError,
-    SourceCarrierKind, SourceCarrierProjection, SourceCodeSignature, SourceFloorCause,
-    SourceFormatParameterRule, SourceFunctionInterface, SourceFunctionInterfaceError,
-    SourceFunctionReturn, SourceLogicalValue, SourceMachineRoles, SourceMachineRolesError,
-    SourceOpaqueTag, SourceParameterLocation, SourceResultCause, SourceResultSeed,
+    CanonicalStorageId, CanonicalStorageSpace, ResultPlace,
+    SOURCE_CALL_SITE_INTERFACE_SCHEMA_VERSION, SOURCE_FUNCTION_INTERFACE_SCHEMA_VERSION,
+    SOURCE_TYPE_GRAPH_SCHEMA_VERSION, SourceAbiParameterSpec, SourceAggregateLayout,
+    SourceAggregateMember, SourceArity, SourceArityFloor, SourceCallArgumentSpec,
+    SourceCallPreservedCarriers, SourceCallResult, SourceCallSiteIdentity, SourceCallSiteInterface,
+    SourceCallSiteInterfaceError, SourceCarrierKind, SourceCarrierProjection, SourceCodeSignature,
+    SourceFloorCause, SourceFormatParameterRule, SourceFunctionInterface,
+    SourceFunctionInterfaceError, SourceFunctionReturn, SourceLogicalValue, SourceMachineRoles,
+    SourceMachineRolesError, SourceOpaqueTag, SourceParameterLocation, SourceResultCause,
     SourceResultWidth, SourceSlot, SourceStackAllocationContract, SourceStackGrowth,
     SourceStackSlotRole, SourceStackSlotSpec, SourceTagKeyword, SourceType, SourceTypeAlias,
     SourceTypeClosure, SourceTypeGraph, SourceTypeGraphError, SourceTypeGraphParts, SourceTypeKind,
@@ -4049,7 +4049,7 @@ pub(crate) struct CalleeStatement {
     /// Its result, where the body proves it: an unproven result leaves an exact arity exact.
     pub(crate) result: Option<crate::SourceCallResult>,
     /// The carrier its header spells an unproven result in.
-    pub(crate) seed: Option<r2source::SourceResultSeed>,
+    pub(crate) seed: Option<r2source::ResultPlace>,
     /// The typed lanes its body writes a result byte in, where its result is unproven.
     pub(crate) carriers: Option<r2source::SourceResultCarriers>,
     /// What a call reads where the arity is exact and fixed: its parameters' locations (D283).

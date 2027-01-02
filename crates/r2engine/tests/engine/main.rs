@@ -53,6 +53,7 @@ mod rendered;
 mod replay;
 mod result_lanes;
 mod result_note;
+mod result_place;
 mod result_reads;
 mod results;
 mod reuse;

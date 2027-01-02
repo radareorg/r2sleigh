@@ -3653,6 +3653,40 @@ mod tests {
         );
     }
 
+    /// A complete boundary of a void call passing `arguments`, each proven where `arguments_proven`.
+    fn void_call(
+        call_site: crate::semantic::CallSiteId,
+        at: crate::InstId,
+        arguments_proven: bool,
+        arguments: Vec<crate::semantic::SourceCallArgumentFact>,
+    ) -> crate::semantic::SourceCallBoundaryFact {
+        crate::semantic::SourceCallBoundaryFact {
+            call_site,
+            at,
+            convention: Some(r2source::ConventionId::SysVAmd64),
+            variadic: Some(false),
+            never: None,
+            may_not_return: None,
+            result_kind: Some(crate::SourceCallResult::Void),
+            unstated_lanes: Box::default(),
+            callee_fills: None,
+            unstated_carrier: None,
+            ignored: Box::default(),
+            reads_bound: Some(crate::call_reads::ReadBound::arity()),
+            fixed_argument_count: Some(arguments.len()),
+            passed: if arguments_proven { arguments.len() } else { 0 },
+            arguments,
+            variadic_argument_count_evidence: None,
+            variadic_argument_count_refusal: None,
+            results: Vec::new(),
+            complete: true,
+            arguments_complete: true,
+            results_complete: true,
+            arguments_proven,
+            refusal: None,
+        }
+    }
+
     /// `rdi = 0x11; rsi = 0x22; call`, whose boundary lists RDI alone: who reads RSI's value.
     fn readers_of_an_unlisted_carrier(
         arguments_proven: bool,
@@ -3693,34 +3727,16 @@ mod tests {
         let mut boundaries = SourceBoundaryFacts::default();
         boundaries.calls.insert(
             call_site,
-            crate::semantic::SourceCallBoundaryFact {
+            void_call(
                 call_site,
-                at: call_inst,
-                convention: Some(r2source::ConventionId::SysVAmd64),
-                variadic: Some(false),
-                never: None,
-                may_not_return: None,
-                result_kind: Some(crate::SourceCallResult::Void),
-                unstated_lanes: Box::default(),
-                unstated_carrier: None,
-                ignored: Box::default(),
-                reads_bound: Some(crate::call_reads::ReadBound::arity()),
-                arguments: vec![crate::semantic::SourceCallArgumentFact {
+                call_inst,
+                arguments_proven,
+                vec![crate::semantic::SourceCallArgumentFact {
                     slot,
                     value: crate::semantic::SourceCallArgumentValue::Value(listed),
                     lane_of: None,
                 }],
-                fixed_argument_count: Some(1),
-                variadic_argument_count_evidence: None,
-                variadic_argument_count_refusal: None,
-                results: Vec::new(),
-                complete: true,
-                arguments_complete: true,
-                results_complete: true,
-                arguments_proven,
-                passed: usize::from(arguments_proven),
-                refusal: None,
-            },
+            ),
         );
         let inventory = SemanticObligationInventory::collect(
             graph,
@@ -3787,41 +3803,18 @@ mod tests {
         let mut boundaries = SourceBoundaryFacts::default();
         boundaries.calls.insert(
             call_site,
-            crate::semantic::SourceCallBoundaryFact {
+            void_call(
                 call_site,
-                at: call_inst,
-                convention: Some(r2source::ConventionId::SysVAmd64),
-                variadic: Some(false),
-                never: None,
-                may_not_return: None,
-                result_kind: Some(crate::SourceCallResult::Void),
-                unstated_lanes: Box::default(),
-                unstated_carrier: None,
-                ignored: Box::default(),
-                reads_bound: Some(crate::call_reads::ReadBound::arity()),
-                arguments: vec![
-                    crate::semantic::SourceCallArgumentFact {
+                call_inst,
+                true,
+                [first, second]
+                    .map(|value| crate::semantic::SourceCallArgumentFact {
                         slot,
-                        value: crate::semantic::SourceCallArgumentValue::Value(first),
+                        value: crate::semantic::SourceCallArgumentValue::Value(value),
                         lane_of: None,
-                    },
-                    crate::semantic::SourceCallArgumentFact {
-                        slot,
-                        value: crate::semantic::SourceCallArgumentValue::Value(second),
-                        lane_of: None,
-                    },
-                ],
-                fixed_argument_count: Some(2),
-                passed: 2,
-                variadic_argument_count_evidence: None,
-                variadic_argument_count_refusal: None,
-                results: Vec::new(),
-                complete: true,
-                arguments_complete: true,
-                results_complete: true,
-                arguments_proven: true,
-                refusal: None,
-            },
+                    })
+                    .into(),
+            ),
         );
         let inventory = SemanticObligationInventory::collect(
             graph,

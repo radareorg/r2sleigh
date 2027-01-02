@@ -174,7 +174,7 @@ pub use machine::{
 };
 pub use machine_context::{
     DataStructs, MACHINE_CONTEXT_SCHEMA_VERSION, MachineAbiModel, MachineMemoryEndianness,
-    MachineMemoryModel, MachineMemorySpace, MachineRegisterGeometryState,
+    MachineMemoryModel, MachineMemorySpace, MachineRegisterGeometryState, ResultPlace,
     SOURCE_CALL_SITE_INTERFACE_SCHEMA_VERSION, SOURCE_FUNCTION_INTERFACE_SCHEMA_VERSION,
     SOURCE_TYPE_GRAPH_SCHEMA_VERSION, SourceAbiParameterSpec, SourceAggregateLayout,
     SourceAggregateMember, SourceArity, SourceArityFloor, SourceCallArgumentSpec, SourceCallResult,
@@ -183,11 +183,11 @@ pub use machine_context::{
     SourceFormatParameterRule, SourceFunctionInterface, SourceFunctionInterfaceError,
     SourceFunctionReturn, SourceLogicalValue, SourceMachineContext, SourceMachineRoles,
     SourceMachineRolesError, SourceOpaqueTag, SourceParameterLocation, SourceResultCause,
-    SourceResultSeed, SourceResultWidth, SourceSlot, SourceStackAllocationContract,
-    SourceStackGrowth, SourceStackSlotRole, SourceStackSlotSpec, SourceTagKeyword, SourceType,
-    SourceTypeAlias, SourceTypeClosure, SourceTypeGraph, SourceTypeGraphError,
-    SourceTypeGraphParts, SourceTypeKind, SourceTypeLoss, SourceUnprovenCall, SourceUnprovenResult,
-    SourceUnstatedCall, loaded_target_slot, terminal_indirect_loaded_slot,
+    SourceResultWidth, SourceSlot, SourceStackAllocationContract, SourceStackGrowth,
+    SourceStackSlotRole, SourceStackSlotSpec, SourceTagKeyword, SourceType, SourceTypeAlias,
+    SourceTypeClosure, SourceTypeGraph, SourceTypeGraphError, SourceTypeGraphParts, SourceTypeKind,
+    SourceTypeLoss, SourceUnprovenCall, SourceUnprovenResult, SourceUnstatedCall,
+    loaded_target_slot, terminal_indirect_loaded_slot,
 };
 pub use memory_places::{AccessPlace, MemoryPlaces, Place, PlaceBase, Unplaced};
 pub use obligation::{

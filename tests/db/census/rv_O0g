@@ -662,9 +662,9 @@ int16_t sext(int8_t x)
     r2sleigh_unproven_u64 rax_2;
     _Alignas(16) r2sleigh_unproven_u8 frame[24];
 
-    /* r2dec proof: 1 construct is marked below, no applied declaration states the types of 6 locals, and the source local count is unknown; 24 source obligations: 14 rendered, 9 elided, 0 refused, 1 residual; 7 statements rendered; 1 argument slot read with no parameter, read as residuals (RDI_0) */
+    /* r2dec proof: no applied declaration states the types of 6 locals, and the source local count is unknown; 24 source obligations: 15 rendered, 9 elided, 0 refused; 7 statements rendered */
     {
-        rdi_1 = (uint64_t)(((uint64_t)r2sleigh_residual_u64(1) & (uint64_t)-0x100) | ((uint64_t)(uint8_t)x & (uint64_t)255U) << 0U);
+        rdi_1 = (uint64_t)(((uint64_t)0U & (uint64_t)-0x100) | ((uint64_t)(uint8_t)x & (uint64_t)255U) << 0U);
         rax_1 = (uint64_t)(uint32_t)rdi_1;
         r2sleigh_store_u8((void*)(uint64_t)(frame + 12U), (uint8_t)x);
         tmp_1459_8_1 = r2sleigh_load_u8((void*)(uint64_t)(frame + 12U));

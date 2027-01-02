@@ -9,15 +9,15 @@
 //! the parameters, and the convention's result slot yields the return. Nothing
 //! here claims a type or a name, both of which compilation genuinely erases.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use r2il::SpaceId;
 use r2source::{
-    CanonicalStorageId, CanonicalStorageSpace, ConventionModel, SourceAbiParameterSpec,
-    SourceArityFloor, SourceCallArgumentSpec, SourceCallResult, SourceCallSiteIdentity,
-    SourceCallSiteInterface, SourceCarrierKind, SourceCarrierProjection, SourceFloorCause,
-    SourceFunctionInterface, SourceFunctionReturn, SourceLogicalValue, SourceMachineRoles,
-    SourceParameterLocation, SourceResultCause, SourceResultSeed, SourceResultWidth,
+    CanonicalStorageId, CanonicalStorageSpace, ConventionModel, ResultPlace,
+    SourceAbiParameterSpec, SourceArityFloor, SourceCallArgumentSpec, SourceCallResult,
+    SourceCallSiteIdentity, SourceCallSiteInterface, SourceCarrierKind, SourceCarrierProjection,
+    SourceFloorCause, SourceFunctionInterface, SourceFunctionReturn, SourceLogicalValue,
+    SourceMachineRoles, SourceParameterLocation, SourceResultCause, SourceResultWidth,
     SourceStackSlotSpec, SourceType, SourceTypeGraph, SourceTypeKind, SourceUnprovenCall,
     SourceUnprovenResult, SourceUnstatedCall, StackAddressBase,
 };
@@ -1003,34 +1003,75 @@ fn returned_by_call(
     facts: &crate::semantic::PreparedFunctionFacts,
     value: crate::ValueId,
 ) -> ReturnedByCall {
-    let Some(inst) = graph.def_inst(value) else {
+    let define = graph.def_inst(value).and_then(|inst| graph.inst(inst));
+    let Some(define) = define.filter(|inst| {
+        let op = graph.op(inst.id);
+        matches!(op, Some(crate::op::SSAOp::CallDefine { .. }))
+    }) else {
         return ReturnedByCall::Produced;
     };
-    let Some(instruction) = graph.inst(inst) else {
+    let Some(block) = graph.block(define.block) else {
         return ReturnedByCall::Produced;
     };
-    if !matches!(
-        instruction.payload,
-        crate::graph::InstPayload::Op(crate::op::SSAOp::CallDefine { .. })
-    ) {
-        return ReturnedByCall::Produced;
-    }
     // A call and the definitions it stands for are separate instructions, so
     // the site is the nearest call above them in the same block.
-    let Some(block) = graph.block(instruction.block) else {
-        return ReturnedByCall::Produced;
-    };
-    let Some(id) = block
-        .insts
-        .iter()
-        .take_while(|candidate| **candidate != inst)
+    let site = (block.insts.iter())
+        .take_while(|candidate| **candidate != define.id)
         .filter(|candidate| graph.op(**candidate).is_some_and(crate::op::SSAOp::is_call))
         .last()
-        .and_then(|call| facts.call_sites.by_inst.get(*call))
-    else {
+        .and_then(|call| facts.call_sites.by_inst.get(*call));
+    returned_by_site(graph, facts, value, site.copied())
+}
+
+/// The call site each `CallDefine` of a function stands for, by one pass over its blocks.
+struct DefiningCalls(crate::dense::IdMap<crate::InstId, crate::semantic::CallSiteId>);
+
+impl DefiningCalls {
+    /// O(insts).
+    fn of(graph: &SsaGraph, facts: &crate::semantic::PreparedFunctionFacts) -> Self {
+        let blocks = graph.blocks.iter();
+        let calls = blocks.flat_map(|block| defining_calls(graph, facts, &block.insts));
+        Self(calls.collect())
+    }
+
+    /// The site whose call defines `value`, where one does. O(1).
+    fn defining(
+        &self,
+        graph: &SsaGraph,
+        value: crate::ValueId,
+    ) -> Option<crate::semantic::CallSiteId> {
+        self.0.get(graph.def_inst(value)?).copied()
+    }
+}
+
+/// Each `CallDefine` of one block's `insts`, with the site of the nearest call above it.
+fn defining_calls(
+    graph: &SsaGraph,
+    facts: &crate::semantic::PreparedFunctionFacts,
+    insts: &[crate::InstId],
+) -> impl Iterator<Item = (crate::InstId, crate::semantic::CallSiteId)> {
+    let sites = insts.iter().scan(None, |site, inst| {
+        let op = graph.op(*inst);
+        if op.is_some_and(crate::op::SSAOp::is_call) {
+            *site = facts.call_sites.by_inst.get(*inst).copied();
+        }
+        let defines = matches!(op, Some(crate::op::SSAOp::CallDefine { .. }));
+        Some(site.filter(|_| defines).map(|site| (*inst, site)))
+    });
+    sites.flatten()
+}
+
+/// What `value` is at a return, where the call at `site` defines it. O(the site's lanes).
+fn returned_by_site(
+    graph: &SsaGraph,
+    facts: &crate::semantic::PreparedFunctionFacts,
+    value: crate::ValueId,
+    site: Option<crate::semantic::CallSiteId>,
+) -> ReturnedByCall {
+    let Some(id) = site else {
         return ReturnedByCall::Produced;
     };
-    let Some(boundary) = facts.boundaries.calls.get(id) else {
+    let Some(boundary) = facts.boundaries.calls.get(&id) else {
         return ReturnedByCall::Produced;
     };
     r2il::refusal_evidence!(
@@ -1052,10 +1093,10 @@ fn returned_by_call(
         Some(SourceCallResult::Unproven { .. })
     );
     match (boundary.results_complete, boundary.result_kind) {
-        (true, Some(_)) if unstated => ReturnedByCall::Undecided(*id),
-        (true, Some(result)) if grouped && !outside(result) => ReturnedByCall::Undecided(*id),
+        (true, Some(_)) if unstated => ReturnedByCall::Undecided(id),
+        (true, Some(result)) if grouped && !outside(result) => ReturnedByCall::Undecided(id),
         (true, Some(crate::SourceCallResult::Void)) => ReturnedByCall::Void,
-        (true, None) => ReturnedByCall::Unstated(*id),
+        (true, None) => ReturnedByCall::Unstated(id),
         (true, Some(result)) if outside(result) => ReturnedByCall::Void,
         (true, Some(_)) => ReturnedByCall::Stated,
         _ => ReturnedByCall::Produced,
@@ -1493,11 +1534,12 @@ fn written_on_every_return(
         && !returns_the_callers_value(graph, &live_out, (slot, homes));
     // A half is the body's on every path: `sete dl` over the caller's other seven bytes is none.
     let written = func.written_or_captured();
+    let held = HeldBytes::over(&written, graph, live_out.iter())?;
     let whole_width = |value: crate::ValueId| {
         let Some(storage) = graph.value(value).and_then(|value| value.canonical_storage) else {
             return false;
         };
-        let bytes = written_bytes(&written, graph, value, &mut BTreeSet::new());
+        let bytes = held.of(value);
         !crate::lanes::keeps_callers(&bytes, storage)
     };
     (whole
@@ -1605,6 +1647,9 @@ fn recovered_result_over(
         entry_undefined,
     } = *returns;
     let written = func.written_or_captured();
+    let Some(held) = HeldBytes::over(&written, graph, live_out.iter()) else {
+        return RecoveredFunctionResult::Unproven;
+    };
     let mut observed = None;
     // Each path's bytes above its own width; a path that leaves none states no fill.
     let mut above = Vec::new();
@@ -1629,7 +1674,7 @@ fn recovered_result_over(
         if storage.location() != slot.location() || storage.size == 0 || storage.size > slot.size {
             return RecoveredFunctionResult::Unproven;
         }
-        let bytes = written_bytes(&written, graph, value, &mut BTreeSet::new());
+        let bytes = held.of(value);
         // Undefined joined with data is data; a path of undefined bytes alone leaves no result.
         if crate::lanes::defines_nothing(&bytes, storage, entry_undefined) {
             every_path_writes = false;
@@ -1666,84 +1711,134 @@ fn recovered_result_over(
     })
 }
 
-/// What each byte of a value holds, low byte first: as its definition wrote
-/// it when the function was lifted, where the definition is one the lift
-/// made; otherwise from what its inputs hold, by the same rules.
-///
-/// The record is what makes this a fact about the instruction rather than the
-/// optimised operation: `ZEXT(EAX ^ EAX)` folds to the literal `0:8`, whose
-/// bytes are all data, while the instruction computed four of them. A value
-/// defined after the lift -- a lane projection -- is read through its inputs;
-/// a cycle among such values, which no record breaks, is data.
-#[cfg_attr(
-    dylint_lib = "r2sleigh_lints",
-    allow(
-        entity_keyed_map,
-        reason = "a walk guard of one query: the few ids one walk visits, where a bitset would cost O(values) per query"
-    )
-)]
-fn written_bytes(
-    written: &crate::lanes::Written,
-    graph: &SsaGraph,
-    value: crate::ValueId,
-    visiting: &mut BTreeSet<crate::ValueId>,
-) -> crate::lanes::Bytes {
-    let Some(held) = graph.value(value) else {
-        return Vec::new();
-    };
-    let size = held.var.size;
-    let Some(inst_id) = graph.def_inst(value) else {
-        return crate::lanes::entry_bytes(held.canonical_storage, size);
-    };
-    if let Some(recorded) = graph
-        .op_for_inst(inst_id)
-        .and_then(|id| written.of(id))
-        .filter(|bytes| bytes.len() == size as usize)
-    {
-        return recorded;
+/// The low bytes of `whole` every return fills, as a C integer's width; none where no return is
+/// resolved, one is open or one hands `whole` back as found. O(insts + edges x bytes + returns).
+fn filled_place(returns: &Returns<'_>, whole: CanonicalStorageId) -> Option<u32> {
+    let Returns {
+        func,
+        graph,
+        facts,
+        live_out,
+        ..
+    } = *returns;
+    if !live_out.has_returns() || live_out.unresolved_blocks().next().is_some() {
+        return None;
     }
-    let Some(inst) = graph.inst(inst_id) else {
-        return Vec::new();
-    };
-    if !visiting.insert(value) {
-        return vec![crate::lanes::Byte::Data; size as usize];
-    }
-    let bytes = match &inst.payload {
-        crate::graph::InstPayload::Phi { .. } => {
-            let mut joined: Option<crate::lanes::Bytes> = None;
-            for source in graph.inputs(inst.id).to_vec() {
-                let source = written_bytes(written, graph, source, visiting);
-                joined = Some(match joined {
-                    None => source,
-                    Some(held) => crate::lanes::join(&held, &source),
-                });
+    let written = func.written_or_captured();
+    let held = HeldBytes::over(&written, graph, live_out.iter())?;
+    let calls = DefiningCalls::of(graph, facts);
+    let run = live_out.iter().try_fold(whole.size, |run, value| {
+        match returned_by_site(graph, facts, value, calls.defining(graph, value)) {
+            ReturnedByCall::Produced | ReturnedByCall::Stated => {}
+            _ => return None,
+        }
+        let storage = graph.value(value)?.canonical_storage?;
+        let bytes = held.of(value);
+        (storage.location() == whole.location())
+            .then(|| run.min(crate::lanes::filled_run(&bytes, storage)))
+    })?;
+    [16, 8, 4].into_iter().find(|width| *width <= run)
+}
+
+/// What each byte of a value holds, low byte first: as its definition wrote it when the function
+/// was lifted, else from what its inputs hold (doc/adr-result-side.md, "The place of a result").
+struct HeldBytes<'a> {
+    written: &'a crate::lanes::Written,
+    graph: &'a SsaGraph,
+    /// The values no record states, as the least fixpoint: one answer each, on a cycle too.
+    solved: crate::dense::IdMap<crate::ValueId, crate::lanes::Bytes>,
+}
+
+impl<'a> HeldBytes<'a> {
+    /// Solves every value `asked` reaches through values no record states; `None` for a solve that ran
+    /// out. O(edges x bytes): a byte rises at most `lanes::HEIGHT` times.
+    fn over(
+        written: &'a crate::lanes::Written,
+        graph: &'a SsaGraph,
+        asked: impl Iterator<Item = crate::ValueId>,
+    ) -> Option<Self> {
+        let solved = crate::dense::IdMap::default();
+        let mut held = Self {
+            written,
+            graph,
+            solved,
+        };
+        let mut unstated = crate::dense::IdSet::<crate::ValueId>::default();
+        // A value is listed when `listed` first takes it, so the walk ends within the graph's values.
+        let mut listed = crate::dense::IdSet::<crate::ValueId>::default();
+        let mut pending = asked
+            .filter(|value| listed.insert(*value))
+            .collect::<Vec<_>>();
+        let (mut reads, mut width) = (Vec::new(), 0);
+        while let Some(value) = pending.pop() {
+            if held.stated(value).is_some() {
+                continue;
             }
-            joined.unwrap_or_default()
+            unstated.insert(value);
+            width = width.max(held.size(value));
+            let inputs = graph.def_inst(value).map_or(&[][..], |at| graph.inputs(at));
+            reads.extend(inputs.iter().map(|input| (*input, value)));
+            pending.extend(inputs.iter().filter(|input| listed.insert(**input)));
         }
-        crate::graph::InstPayload::Op(op) => {
-            let facts = |id: &crate::ValueId| crate::op::var_facts(graph.var(*id));
-            let inputs = op
-                .sources()
-                .map(|source| {
-                    let bytes = match facts(source) {
-                        (size, Some(_)) => vec![crate::lanes::Byte::Data; size as usize],
-                        _ => written_bytes(written, graph, *source, visiting),
-                    };
-                    (*source, bytes)
-                })
-                .collect::<BTreeMap<_, _>>();
-            // A definition the lift did not make states no instruction's
-            // extension, so none of its fills is the architecture's.
-            crate::lanes::transfer(op, false, facts, |source| {
-                inputs
-                    .get(source)
-                    .cloned()
-                    .unwrap_or_else(|| vec![crate::lanes::Byte::Data; facts(source).0 as usize])
-            })
+        if unstated.is_empty() {
+            return Some(held);
         }
-    };
-    visiting.remove(&value);
-    bytes
+        let order = unstated.iter().collect::<Vec<_>>();
+        let readers = crate::dense::Csr::from_pairs(graph.values.len(), reads);
+        let height = width * crate::lanes::HEIGHT + 1;
+        let eval = |value, cells: &_| held.by_inputs(value, cells);
+        held.solved =
+            crate::fixpoint::sparse("held-bytes", height, &order, &readers, Vec::new(), eval)
+                .ok()?;
+        Some(held)
+    }
+
+    fn size(&self, value: crate::ValueId) -> usize {
+        (self.graph.value(value)).map_or(0, |value| value.var.size as usize)
+    }
+
+    /// What the lift or the entry states of `value`; none where its inputs decide.
+    fn stated(&self, value: crate::ValueId) -> Option<crate::lanes::Bytes> {
+        let size = self.size(value);
+        let Some(inst) = self.graph.def_inst(value) else {
+            let storage = (self.graph.value(value)).and_then(|value| value.canonical_storage);
+            return Some(crate::lanes::entry_bytes(storage, size as u32));
+        };
+        let recorded = (self.graph.op_for_inst(inst)).and_then(|id| self.written.of(id));
+        recorded.filter(|bytes| bytes.len() == size)
+    }
+
+    /// `value`'s bytes; one that nothing outside its cycle reaches is undefined.
+    fn of(&self, value: crate::ValueId) -> crate::lanes::Bytes {
+        let solved = || self.solved.get(value).cloned().unwrap_or_default();
+        crate::lanes::reached(self.stated(value).unwrap_or_else(solved), self.size(value))
+    }
+
+    /// What `value`'s definition leaves, by what `cells` say its inputs hold so far.
+    fn by_inputs(
+        &self,
+        value: crate::ValueId,
+        cells: &crate::dense::IdMap<crate::ValueId, crate::lanes::Bytes>,
+    ) -> crate::lanes::Bytes {
+        let graph = self.graph;
+        let input = |id: &crate::ValueId| {
+            let solved = || cells.get(*id).filter(|bytes| !bytes.is_empty()).cloned();
+            (self.stated(*id).or_else(solved))
+                .unwrap_or_else(|| crate::lanes::unreached(self.size(*id)))
+        };
+        let Some(inst) = graph.def_inst(value).and_then(|inst| graph.inst(inst)) else {
+            return Vec::new();
+        };
+        let crate::graph::InstPayload::Op(op) = &inst.payload else {
+            let start = crate::lanes::unreached(self.size(value));
+            return (graph.inputs(inst.id).iter().map(input))
+                .fold(start, |held, bytes| crate::lanes::join(&held, &bytes));
+        };
+        let facts = |id: &crate::ValueId| crate::op::var_facts(graph.var(*id));
+        // A definition the lift did not make states no instruction's extension, so none of its
+        // fills is the architecture's.
+        crate::lanes::transfer(op, false, facts, input)
+    }
 }
 
 /// Recover what the machine code proves about this function's interface.
@@ -2142,6 +2237,18 @@ impl<'a> Recovery<'a> {
             | TailResult::Exact(
                 SourceCallResult::Unproven { .. } | SourceCallResult::Unstated { .. },
             ) => RecoveredFunctionResult::Unproven,
+            // The float register's place is what the direct returns fill, whatever a tail states.
+            TailResult::Exact(SourceCallResult::Register {
+                storage: slot,
+                width,
+            }) if (self.slots.float_register())
+                .is_some_and(|whole| whole.location() == slot.location()) =>
+            {
+                let whole = self.slots.float_register().unwrap_or(slot);
+                let (_, returned) =
+                    direct.insert((whole, direct_returns(func, graph, facts, &[whole])));
+                self.float_tail_place(returned, whole, width)
+            }
             // The tail callee's value is this function's, at the width the callee states.
             TailResult::Exact(SourceCallResult::Register {
                 storage: slot,
@@ -2211,6 +2318,46 @@ impl<'a> Recovery<'a> {
             tail_unproven: matches!(tail, TailResult::Unproven),
             integer_unread: false,
         }
+    }
+
+    /// The low bytes of the float register `whole` every direct return fills, or the tail's `width`
+    /// where they fill none.
+    fn float_tail_place(
+        &self,
+        returned: &crate::liveout::ReturnReach,
+        whole: CanonicalStorageId,
+        width: r2source::SourceResultWidth,
+    ) -> RecoveredFunctionResult {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        let returns = Returns::over(func, graph, self.facts, returned);
+        let bytes = filled_place(&returns, whole).unwrap_or_else(|| u32::from(width.logical));
+        let place = CanonicalStorageId {
+            size: bytes,
+            ..whole
+        };
+        r2il::refusal_evidence!(
+            "float-tail-place",
+            "{:#x}: {bytes} bytes; the integer register is written too: {}",
+            func.entry,
+            (self.slots.result()).is_some_and(|integer| result_register_written(
+                func,
+                graph,
+                integer,
+                Some(self.facts),
+                (true, true)
+            )
+            .is_some())
+        );
+        RecoveredFunctionResult::Register(RecoveredResult {
+            slot: place,
+            observed: place,
+            float: false,
+            above: r2source::SourceAbove::Undefined,
+        })
     }
 
     /// The lane the returns, the callees and the closed world choose for the result, in order.
@@ -4404,7 +4551,7 @@ fn seed_result(
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
     (slots, homes): (&ConventionModel, crate::arity::Homes),
-) -> Option<SourceResultSeed> {
+) -> Option<ResultPlace> {
     let slot = slots.result()?;
     let live_out = crate::liveout::ReturnReach::over(func, graph, &[slot]);
     if !live_out.has_returns()
@@ -4416,7 +4563,7 @@ fn seed_result(
     let returns = Returns::over(func, graph, facts, &live_out);
     let result = recovered_result_over(&returns, slot, true).register()?;
     let bits = storage_bits(result.observed())?;
-    (storage_bits(result.slot()).is_some()).then_some(SourceResultSeed {
+    (storage_bits(result.slot()).is_some()).then_some(ResultPlace {
         slot: result.slot(),
         bits,
         above: result.above(),
@@ -4810,6 +4957,20 @@ fn tail_result_storage(
                 width: width.join(wider),
             },
             (first, Some(result)) if result == first => first,
+            // Two places in the float register: the bytes every tail fills (D1007).
+            (
+                SourceCallResult::Register { storage, .. },
+                Some(SourceCallResult::Register { storage: other, .. }),
+            ) if storage.location() == other.location()
+                && lanes
+                    .float
+                    .is_some_and(|lane| lane.location() == storage.location()) =>
+            {
+                SourceCallResult::register(match storage.size <= other.size {
+                    true => storage,
+                    false => other,
+                })
+            }
             _ => return TailResult::Unproven,
         };
     }
@@ -5095,7 +5256,11 @@ fn mint_recovered_interface_inner(
         .collect::<Option<Vec<_>>>()?;
     let result_width = match recovered.result() {
         RecoveredFunctionResult::Register(result) if !result.float() => {
-            let bits = storage_bits(result.observed())?;
+            // A whole vector register is its 128 bits (ROADMAP D1007).
+            let bits = match result.observed().size {
+                16 => 128,
+                _ => storage_bits(result.observed())?,
+            };
             note_bits(&mut widths, bits);
             Some(bits)
         }
@@ -5483,6 +5648,8 @@ pub fn mint_recovered_call_site_interface(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use r2il::{ArchSpec, R2ILBlock, R2ILOp, RegisterDef, Varnode};
     use r2source::SourceCallSiteInterfaceError;
 
@@ -6509,6 +6676,7 @@ mod tests {
                 may_not_return: None,
                 result_kind: None,
                 unstated_lanes: Box::default(),
+                callee_fills: None,
                 unstated_carrier: None,
                 fixed_argument_count: Some(arguments.len()),
                 passed: arguments.len(),
@@ -7219,6 +7387,574 @@ mod tests {
             recovered.result().register().map(|result| result.slot()),
             Some(register(0, 8))
         );
+    }
+
+    /// One way out of a body.
+    #[derive(Clone, Copy)]
+    enum Out {
+        /// A return after a load of the low bytes of q0.
+        Loads(u32),
+        /// A tail to a callee stating its result there.
+        Tails(CanonicalStorageId),
+    }
+
+    /// A body leaving by one of two ways, under results in x0 and q0: what its tails state, and what
+    /// it recovers.
+    fn leaving(ways: [Out; 2]) -> (TailResult, RecoveredInterface) {
+        use r2source::convention::SlotClass;
+        let mut spec = arch_spec();
+        for (name, size) in [("q0", 16), ("d0", 8), ("s0", 4)] {
+            spec.add_register(RegisterDef::new(name, 0x5000, size));
+        }
+        let arch = crate::Arch::new(spec);
+        let model = candidate_model()
+            .result(SlotClass::Float, register(0x5000, 8))
+            .killed([register(0, 8), register(0x5000, 16)]);
+        let mut entry = R2ILBlock::new(0x1000, 4);
+        entry.push(R2ILOp::IntEqual {
+            dst: Varnode::register(24, 1),
+            a: Varnode::register(16, 8),
+            b: Varnode::constant(0, 8),
+        });
+        entry.push(R2ILOp::CBranch {
+            target: Varnode::ram(0x1008, 8),
+            cond: Varnode::register(24, 1),
+        });
+        let (mut blocks, mut sites, mut identities) = (vec![entry], Vec::new(), Vec::new());
+        for (at, way) in [0x1004u64, 0x1008].into_iter().zip(ways) {
+            let mut block = R2ILBlock::new(at, 4);
+            match way {
+                Out::Loads(size) => {
+                    block.push(load(
+                        Varnode::register(0x5000, size),
+                        Varnode::register(8, 8),
+                    ));
+                    block.push(R2ILOp::Return {
+                        target: Varnode::constant(0, 8),
+                    });
+                }
+                Out::Tails(result) => {
+                    let callee = Varnode::ram(0x4000 + at, 8);
+                    block.push(R2ILOp::Branch {
+                        target: callee.clone(),
+                    });
+                    block.stamp_instruction(0, at);
+                    let target = CanonicalStorageId::from_varnode(&callee);
+                    let identity = SourceCallSiteIdentity::new(at, target);
+                    let site = SourceCallSiteInterface::new(
+                        b"leaving".to_vec(),
+                        identity,
+                        true,
+                        AAPCS64,
+                        [],
+                        false,
+                        SourceCallResult::register(result),
+                    );
+                    sites.push(site.expect("a tail's prototype"));
+                    identities.push(identity);
+                }
+            }
+            blocks.push(block);
+        }
+        let function = SSAFunction::from_blocks_for_decompile(&blocks, Some(&arch)).expect("ssa");
+        let context = crate::SourceMachineContext::from_blocks_with_interfaces_and_tail_calls(
+            &blocks,
+            Some(&arch),
+            None,
+            stack_roles(),
+            Some(model.clone().conventions()),
+            sites,
+            identities,
+        );
+        let graph = SsaGraph::from_function(&function);
+        let facts = crate::semantic::PreparedFunctionFacts::collect_with_context(
+            &function,
+            None,
+            &graph,
+            &crate::assumption::AssumptionSet::default(),
+            &context,
+            "test",
+        )
+        .expect("facts");
+        let model = model.build();
+        let tails = tail_result_storage(&function, &facts, model.results());
+        let recovered = recover_under(&function, &context, &model).expect("an interface");
+        (tails, recovered)
+    }
+
+    /// Beside a tail stating 8 bytes of q0, the result is the bytes of q0 the direct return fills; a
+    /// body of tails alone has the bytes each of them fills, and x0 is no float register (D1007).
+    #[test]
+    fn a_float_result_beside_a_tail_is_the_bytes_every_direct_return_fills() {
+        let q0 = |size| register(0x5000, size);
+        let place = |ways| {
+            let (_, recovered) = leaving(ways);
+            let result = recovered.result().register().expect("a register result");
+            assert_eq!(result.slot(), result.observed());
+            result.slot()
+        };
+        for size in [16, 8, 4] {
+            assert_eq!(place([Out::Tails(q0(8)), Out::Loads(size)]), q0(size));
+        }
+        assert_eq!(place([Out::Tails(q0(8)), Out::Tails(q0(16))]), q0(8));
+        let x0 = register(0, 8);
+        assert_eq!(place([Out::Tails(x0), Out::Tails(x0)]), x0);
+
+        let (_, whole) = leaving([Out::Tails(q0(8)), Out::Loads(16)]);
+        let roles = SourceMachineRoles::new(Some(register(0x80, 8)), Some(register(0x88, 8)))
+            .expect("machine roles");
+        let minted = mint_recovered_interface(&whole, &roles, b"whole-q0", AAPCS64, None)
+            .expect("an interface");
+        let bits = minted.result_place().map(|place| (place.slot, place.bits));
+        assert_eq!(bits, Some((q0(16), 128)));
+    }
+
+    /// `q0 = 0; ret`, its callers reading eight bytes of q0: the interface states a double, and no
+    /// integer of that width beside it.
+    #[test]
+    fn a_register_callers_read_a_double_from_is_minted_as_one() {
+        let mut spec = arch_spec();
+        spec.add_register(RegisterDef::new("q0", 0x100, 16));
+        let mut block = R2ILBlock::new(0x1000, 8);
+        block.push(R2ILOp::Copy {
+            dst: Varnode::register(0x100, 16),
+            src: Varnode::constant(0, 16),
+        });
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let arch = crate::Arch::new(spec);
+        let func = SSAFunction::from_blocks_with_arch(&[block], Some(&arch)).expect("ssa");
+        let slots = candidate_model()
+            .result(r2source::convention::SlotClass::Float, register(0x100, 16))
+            .build();
+        let read = r2source::SourceReadLanes::Float { bytes: 8 };
+        let stated = Stated {
+            closed: Some(r2source::SourceClosedResult::Read(read)),
+            ..Stated::default()
+        };
+        let recovered = recover_interface_inner(&func, None, &slots, None, stated)
+            .expect("settles")
+            .expect("recovery");
+        let roles = SourceMachineRoles::new(Some(register(0x80, 8)), Some(register(0x88, 8)))
+            .expect("machine roles");
+        let minted = mint_recovered_interface(&recovered, &roles, b"double-d0", AAPCS64, None)
+            .expect("an interface");
+        let storage = register(0x100, 8);
+        assert_eq!(
+            minted.return_kind(),
+            SourceFunctionReturn::Register { storage }
+        );
+        let graph = minted.type_graph().expect("a type graph");
+        let kinds = (graph.types().iter()).map(|ty| (ty.kind(), ty.size_bits()));
+        assert_eq!(kinds.collect::<Vec<_>>(), [(SourceTypeKind::Float, 64)]);
+    }
+
+    /// Two tails stating different sizes agree only in the float register, on the narrower.
+    #[test]
+    fn two_tails_into_the_float_register_agree_on_the_bytes_both_fill() {
+        let q0 = |size| register(0x5000, size);
+        for (one, other) in [(8, 16), (16, 8)] {
+            let (tails, _) = leaving([Out::Tails(q0(one)), Out::Tails(q0(other))]);
+            let TailResult::Exact(result) = tails else {
+                panic!("{one} and {other} bytes agree")
+            };
+            assert_eq!(result, SourceCallResult::register(q0(8)));
+        }
+        let x0 = |size| register(0, size);
+        for other in [x0(4), q0(8)] {
+            let (tails, _) = leaving([Out::Tails(x0(8)), Out::Tails(other)]);
+            assert!(matches!(tails, TailResult::Unproven), "{other:?}");
+        }
+    }
+
+    /// A loop that swaps x0 and x1, x1 taking x0 whole and x0 the zero extension of x1's low half,
+    /// with no record of what the lift wrote: each phi's bytes are read around the cycle.
+    #[test]
+    fn a_value_on_a_cycle_has_one_answer_whatever_else_is_asked() {
+        use crate::lanes::{Byte, Fill, RegisterByte, Written};
+        let reg = Varnode::register;
+        let extend = |dst, low| R2ILOp::IntZExt {
+            dst: reg(dst, 8),
+            src: reg(low, 4),
+        };
+        let mut entry = R2ILBlock::new(0x1000, 4);
+        entry.push(extend(0, 0));
+        entry.push(extend(8, 8));
+        let mut swap = R2ILBlock::new(0x1004, 4);
+        swap.push(R2ILOp::Copy {
+            dst: Varnode::unique(0x40, 8),
+            src: reg(0, 8),
+        });
+        swap.push(extend(0, 8));
+        swap.push(R2ILOp::Copy {
+            dst: reg(8, 8),
+            src: Varnode::unique(0x40, 8),
+        });
+        swap.push(R2ILOp::CBranch {
+            target: Varnode::ram(0x1004, 8),
+            cond: reg(16, 1),
+        });
+        let mut exit = R2ILBlock::new(0x1008, 4);
+        exit.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let func = SSAFunction::from_blocks_with_arch(&[entry, swap, exit], Some(&arch()));
+        let graph = SsaGraph::from_function(&func.expect("ssa"));
+        let written = Written::default();
+        let values = graph.values.iter().map(|value| value.id);
+        let every = HeldBytes::over(&written, &graph, values.clone()).expect("solved");
+        let alone = |value| {
+            let held = HeldBytes::over(&written, &graph, [value].into_iter());
+            held.expect("solved").of(value)
+        };
+        for value in values {
+            assert_eq!(every.of(value), alone(value), "{value:?}");
+        }
+        // The cycle adds nothing of its own: a low byte is what x0 or x1 was entered with.
+        let entered = |at: u64| {
+            let byte = |offset| {
+                Fill::Entry(RegisterByte {
+                    space: CanonicalStorageSpace::Register,
+                    address: offset + at,
+                })
+            };
+            Byte::Filled(vec![byte(0), byte(8)])
+        };
+        let low = (0..4).map(entered);
+        let held = low
+            .chain(vec![Byte::Widened { sign: false }; 4])
+            .collect::<Vec<_>>();
+        let phis = (graph.insts.iter())
+            .filter(|inst| matches!(inst.payload, crate::graph::InstPayload::Phi { .. }))
+            .filter_map(|inst| inst.output)
+            .filter(|value| graph.var(*value).size == 8);
+        let phis = phis.map(|value| every.of(value)).collect::<Vec<_>>();
+        assert!(phis.len() >= 2, "{phis:?}");
+        for phi in phis {
+            assert_eq!(phi, held);
+        }
+    }
+
+    /// Thirty merges in a row on a cycle, each of a value and its own low half extended: 2^30 paths,
+    /// one answer. The low bytes are x0's from entry, so none of them is filled.
+    #[test]
+    fn a_cycle_of_many_merges_is_solved_once() {
+        let mut blocks = Vec::new();
+        let branch = |to| R2ILOp::CBranch {
+            target: Varnode::ram(to, 8),
+            cond: Varnode::register(16, 1),
+        };
+        for at in (0x1000..).step_by(0x20).take(30) {
+            let mut test = R2ILBlock::new(at, 0x10);
+            test.push(branch(at + 0x20));
+            let mut extend = R2ILBlock::new(at + 0x10, 0x10);
+            extend.push(R2ILOp::IntZExt {
+                dst: Varnode::register(0, 8),
+                src: Varnode::register(0, 4),
+            });
+            blocks.extend([test, extend]);
+        }
+        let end = 0x1000 + 30 * 0x20;
+        let mut again = R2ILBlock::new(end, 0x10);
+        again.push(branch(0x1000));
+        let mut exit = R2ILBlock::new(end + 0x10, 4);
+        exit.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        blocks.extend([again, exit]);
+        let func = SSAFunction::from_blocks_with_arch(&blocks, Some(&arch())).expect("ssa");
+        let graph = SsaGraph::from_function(&func);
+        let returned = crate::liveout::ReturnReach::over(&func, &graph, &[register(0, 8)]);
+        let written = crate::lanes::Written::default();
+        let held = HeldBytes::over(&written, &graph, returned.iter()).expect("solved");
+        assert!(held.solved.len() >= 30, "{}", held.solved.len());
+        for value in returned.iter() {
+            let bytes = held.of(value);
+            assert_eq!(
+                crate::lanes::filled_run(&bytes, register(0, 8)),
+                0,
+                "{bytes:?}"
+            );
+        }
+    }
+
+    /// Each of two calls in one block defines the values after it, as the walk up the block says.
+    #[test]
+    fn a_call_define_stands_for_the_nearest_call_above_it() {
+        let mut block = R2ILBlock::new(0x1000, 12);
+        for (at, callee) in [0x4000, 0x5000].into_iter().enumerate() {
+            block.push(R2ILOp::Call {
+                target: Varnode::ram(callee, 8),
+            });
+            block.stamp_instruction(at, 0x1000 + 4 * at as u64);
+        }
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let model = crate::testing::conventions([register(0, 8)], []);
+        let artifact = crate::testing::prepared_under(&[block], &arch(), None, Vec::new(), model)
+            .expect("artifact");
+        let (graph, facts) = (artifact.graph(), artifact.facts());
+        let calls = DefiningCalls::of(graph, facts);
+        let (mut above, mut sites) = (0, Vec::new());
+        for inst in graph.insts.iter() {
+            match graph.op(inst.id) {
+                Some(op) if op.is_call() => above += 1,
+                Some(crate::op::SSAOp::CallDefine { .. }) => {
+                    let value = inst.output.expect("a call's value");
+                    let site = calls.defining(graph, value).expect("a call above");
+                    assert_eq!(site, crate::semantic::CallSiteId(above - 1));
+                    assert_eq!(
+                        format!("{:?}", returned_by_site(graph, facts, value, Some(site))),
+                        format!("{:?}", returned_by_call(graph, facts, value)),
+                    );
+                    sites.push(site);
+                }
+                _ => {
+                    let defined = inst.output.and_then(|value| calls.defining(graph, value));
+                    assert_eq!(defined, None);
+                }
+            }
+        }
+        sites.dedup();
+        assert_eq!(sites.len(), 2);
+    }
+
+    /// A register a call defines, at a return: by whether the boundary is complete, the result it
+    /// names, the lanes it leaves unstated and the register itself.
+    #[test]
+    fn a_register_after_a_call_is_what_its_boundary_says_of_it() {
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::Call {
+            target: Varnode::ram(0x4000, 8),
+        });
+        block.stamp_instruction(0, 0x1000);
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let (x0, x1, q0) = (register(0, 8), register(8, 8), register(0x100, 16));
+        let model = crate::testing::conventions([x0], []);
+        let artifact = crate::testing::prepared_under(&[block], &arch(), None, Vec::new(), model)
+            .expect("artifact");
+        let (mut graph, mut facts) = (artifact.graph().clone(), artifact.facts().clone());
+        let defined = (graph.insts.iter())
+            .find(|inst| matches!(graph.op(inst.id), Some(crate::op::SSAOp::CallDefine { .. })))
+            .and_then(|inst| inst.output);
+        let value = defined.expect("the call's value");
+        let site = *facts.boundaries.calls.keys().next().expect("the call");
+        let one = Some(SourceCallResult::register(x0));
+        let group = Some(SourceCallResult::Unproven {
+            integer: x0,
+            float: q0,
+        });
+        let void = Some(SourceCallResult::Void);
+        let undecided = ReturnedByCall::Undecided(site);
+        let rows = [
+            // An incomplete boundary says nothing, whatever result it names.
+            (false, one, None, Some(x0), ReturnedByCall::Produced),
+            (false, void, Some(x0), Some(x0), ReturnedByCall::Produced),
+            // One register: it is the result, and any other holds no value.
+            (true, one, None, Some(x0), ReturnedByCall::Stated),
+            (true, one, None, Some(x1), ReturnedByCall::Void),
+            // An unstated lane is open, whatever the result; another lane's state says nothing here.
+            (true, one, Some(x0), Some(x0), undecided),
+            (true, void, Some(x0), Some(x0), undecided),
+            (true, one, Some(x1), Some(x0), ReturnedByCall::Stated),
+            // A group of two registers decides neither, and nothing outside them is a result.
+            (true, group, None, Some(x0), undecided),
+            (true, group, None, Some(q0), undecided),
+            (true, group, None, Some(x1), ReturnedByCall::Void),
+            // A void callee leaves no value, in a place no register names as well.
+            (true, void, None, Some(x0), ReturnedByCall::Void),
+            (true, void, None, None, ReturnedByCall::Void),
+            // A value in no named place is never shown to be outside what the call returns.
+            (true, one, None, None, ReturnedByCall::Stated),
+            (true, group, None, None, undecided),
+            (true, None, None, Some(x0), ReturnedByCall::Unstated(site)),
+        ];
+        for (complete, result, unstated, held, expected) in rows {
+            let boundary = (facts.boundaries.calls.get_mut(&site)).expect("the boundary");
+            boundary.results_complete = complete;
+            boundary.result_kind = result;
+            boundary.unstated_lanes = unstated.into_iter().collect();
+            let returned = (graph.values.get_mut(value.0 as usize)).expect("the value");
+            returned.canonical_storage = held;
+            assert_eq!(
+                returned_by_site(&graph, &facts, value, Some(site)),
+                expected,
+                "{complete} {result:?} {unstated:?} {held:?}"
+            );
+        }
+        let undefined = returned_by_site(&graph, &facts, value, None);
+        assert_eq!(undefined, ReturnedByCall::Produced);
+    }
+
+    /// A literal is data at each byte, where the lift recorded nothing of the copy that takes it.
+    #[test]
+    fn a_copied_literal_holds_data_at_each_byte() {
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::Copy {
+            dst: Varnode::register(0, 8),
+            src: Varnode::constant(7, 8),
+        });
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let func = SSAFunction::from_blocks_with_arch(&[block], Some(&arch())).expect("ssa");
+        let graph = SsaGraph::from_function(&func);
+        let written = crate::lanes::Written::default();
+        let mut copies = (graph.insts.iter())
+            .filter(|inst| matches!(graph.op(inst.id), Some(crate::op::SSAOp::Copy { .. })))
+            .filter_map(|inst| inst.output);
+        let copy = copies.next().expect("the copy");
+        let held = HeldBytes::over(&written, &graph, [copy].into_iter()).expect("solved");
+        assert_eq!(held.of(copy), vec![crate::lanes::Byte::Data; 8]);
+    }
+
+    /// A copy a loop header reads before its source is solved takes one way of one byte at a time,
+    /// then data: each byte rises `lanes::HEIGHT` times, the first time together.
+    #[test]
+    fn a_byte_rises_once_for_each_way_and_once_to_data() {
+        for width in [1, 2] {
+            assert_eq!(
+                risen_one_way_at_a_time(width),
+                vec![crate::lanes::Byte::Data; width as usize]
+            );
+        }
+    }
+
+    /// What the latch of an outer loop copies from `width` bytes an inner loop merges, each arm of
+    /// it replacing one byte by another register's. Only a latch numbered first rises in steps.
+    fn risen_one_way_at_a_time(width: u32) -> crate::lanes::Bytes {
+        let byte = |offset| Varnode::register(offset, 1);
+        let (held, merged) = (Varnode::register(0, width), Varnode::register(0x10, width));
+        let (condition, kept, replaced) = (byte(0x20), 0x30, 0x40);
+        let when = |to| R2ILOp::CBranch {
+            target: Varnode::ram(to, 8),
+            cond: condition.clone(),
+        };
+        let copy = |dst, src| R2ILOp::Copy { dst, src };
+        // `merged` from the kept bytes, one of them replaced, each byte through a copy of its own.
+        let merge = |block: &mut R2ILBlock, arm: Option<u64>| {
+            let moved = |at: u64| Varnode::unique(0x100 + 2 * arm.map_or(0, |arm| arm + 1) + at, 1);
+            for at in 0..u64::from(width) {
+                let other = arm.filter(|arm| arm % u64::from(width) == at);
+                block.push(copy(
+                    moved(at),
+                    byte(other.map_or(kept + at, |arm| replaced + arm)),
+                ));
+            }
+            block.push(match width {
+                1 => copy(merged.clone(), moved(0)),
+                _ => R2ILOp::Piece {
+                    dst: merged.clone(),
+                    hi: moved(1),
+                    lo: moved(0),
+                },
+            });
+        };
+        let arms = crate::lanes::MOST_WAYS as u64 * u64::from(width);
+        let (head, inner) = (0x1008, 0x1010);
+        let latch = inner + 8 * (arms + 1);
+        let mut entry = R2ILBlock::new(0x1000, 8);
+        merge(&mut entry, None);
+        let mut outer = R2ILBlock::new(head, 8);
+        outer.push(copy(Varnode::unique(0x80, width), held.clone()));
+        let mut chosen = R2ILBlock::new(inner, 8);
+        chosen.push(when(latch));
+        let mut blocks = vec![entry, outer, chosen];
+        for arm in 0..arms {
+            let mut block = R2ILBlock::new(inner + 8 * (arm + 1), 8);
+            merge(&mut block, Some(arm));
+            block.push(match arm + 1 == arms {
+                true => R2ILOp::Branch {
+                    target: Varnode::ram(inner, 8),
+                },
+                false => when(inner),
+            });
+            blocks.push(block);
+        }
+        let mut back = R2ILBlock::new(latch, 8);
+        back.push(copy(held, merged.clone()));
+        back.push(when(head));
+        let mut exit = R2ILBlock::new(latch + 8, 8);
+        exit.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        blocks.extend([back, exit]);
+        let mut spec = ArchSpec::new("bytes");
+        spec.addr_size = 8;
+        let bytes = (kept..kept + u64::from(width)).chain(replaced..replaced + arms);
+        let registers =
+            (bytes.chain([0x20]).map(|offset| (offset, 1))).chain([(0, width), (0x10, width)]);
+        for (offset, size) in registers {
+            spec.add_register(RegisterDef::new(format!("b{offset}"), offset, size));
+        }
+        let arch = crate::Arch::new(spec);
+        let func = SSAFunction::from_blocks_with_arch(&blocks, Some(&arch)).expect("ssa");
+        let graph = SsaGraph::from_function(&func);
+        let written = crate::lanes::Written::default();
+        let values = graph.values.iter().map(|value| value.id);
+        let solved = HeldBytes::over(&written, &graph, values).expect("solved");
+        let home = |value| graph.value(value).and_then(|value| value.canonical_storage);
+        let copied = (graph.insts.iter())
+            .filter(|inst| graph.op(inst.id).is_some())
+            .filter_map(|inst| inst.output)
+            .find(|value| home(*value) == Some(register(0, width)));
+        solved.of(copied.expect("the latch's copy"))
+    }
+
+    /// One arm returns what a call nothing describes left in x0, the other `x1 ^ k`: the result is
+    /// unproven, and a cycle's fixpoint starts from the eight bytes the second arm returns.
+    #[test]
+    fn a_result_only_a_call_leaves_open_is_seeded_by_the_other_returns() {
+        let ret = || R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        };
+        let recovered = |other: Option<R2ILOp>| {
+            let mut entry = R2ILBlock::new(0x1000, 4);
+            entry.push(R2ILOp::CBranch {
+                target: Varnode::ram(0x1008, 8),
+                cond: Varnode::register(24, 1),
+            });
+            let mut calls = R2ILBlock::new(0x1004, 4);
+            calls.push(R2ILOp::Call {
+                target: Varnode::ram(0x4000, 8),
+            });
+            calls.stamp_instruction(0, 0x1004);
+            calls.push(ret());
+            let mut direct = R2ILBlock::new(0x1008, 4);
+            other.into_iter().for_each(|op| direct.push(op));
+            direct.push(ret());
+            let blocks = [entry, calls, direct];
+            let model = candidate_model().killed([register(0, 8)]);
+            let arch = arch();
+            let context = crate::SourceMachineContext::from_blocks_with_interfaces_and_tail_calls(
+                &blocks,
+                Some(&arch),
+                None,
+                stack_roles(),
+                Some(model.clone().conventions()),
+                Vec::new(),
+                Vec::new(),
+            );
+            let function = SSAFunction::for_decompile_under(&blocks, Some(&arch), &context);
+            recover_under(&function.expect("ssa"), &context, &model.build()).expect("an interface")
+        };
+        let seed = |recovered: &RecoveredInterface| {
+            assert_eq!(recovered.result(), RecoveredFunctionResult::Unproven);
+            let unproven = recovered.unproven_result().expect("its causes");
+            let named = SourceUnstatedCall::Direct(0x4000);
+            assert_eq!(unproven.causes(), [SourceResultCause::Returned(named)]);
+            unproven.seed().map(|place| (place.slot, place.bits))
+        };
+        let own = R2ILOp::IntXor {
+            dst: Varnode::register(0, 8),
+            a: Varnode::register(8, 8),
+            b: Varnode::constant(0xa5a5_a5a5, 8),
+        };
+        assert_eq!(seed(&recovered(Some(own))), Some((register(0, 8), 64)));
     }
 
     /// `n` compare-and-return arms, arm `i` writing x0 and, when `i` is even, x1: an odd arm's x1

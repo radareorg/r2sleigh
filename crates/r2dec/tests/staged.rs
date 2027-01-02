@@ -1115,7 +1115,7 @@ fn a_cycle_with_two_entries_leaves_the_loop_count_incomplete() {
 
 /// A callee declared with its `int64_t` parameter and no result (D330): its carrier `rax`.
 fn unstated_callee() -> r2ssa::SourceFunctionInterface {
-    let seed = r2source::SourceResultSeed {
+    let seed = r2source::ResultPlace {
         slot: register(RAX),
         bits: 64,
         above: r2source::SourceAbove::Undefined,
@@ -1880,6 +1880,180 @@ fn a_tail_whose_declared_type_disagrees_with_its_register_is_refused() {
         "{text}"
     );
     assert!(!text.contains("(double)"), "{text}");
+}
+
+/// The low `size` bytes of `xmm0`.
+fn low_xmm0(size: u32) -> r2ssa::CanonicalStorageId {
+    r2ssa::CanonicalStorageId {
+        size,
+        ..register(XMM0)
+    }
+}
+
+/// A callee of an unproven result whose header names `rax`, its body writing `xmm0` too.
+fn naming_rax() -> r2ssa::SourceFunctionInterface {
+    widths_returning(r2ssa::SourceFunctionReturn::Unproven).with_result_carriers(
+        r2source::SourceResultCarriers {
+            integer: register(RAX),
+            float: Some(low_xmm0(16)),
+            second: None,
+            integer_undefined: false,
+            float_second: None,
+            float_unwritten: false,
+        },
+    )
+}
+
+/// A call or tail to `callee`, its result the low `size` bytes of `xmm0`.
+fn in_xmm0(tail: bool, size: u32, callee: r2ssa::SourceFunctionInterface) -> Calling {
+    let returns = r2ssa::SourceFunctionReturn::Register {
+        storage: low_xmm0(size),
+    };
+    Calling {
+        tail,
+        stored: Some(Varnode::register(XMM0, size)),
+        result: r2ssa::SourceCallResult::register(low_xmm0(size)),
+        callee: Some(callee),
+        own: widths_returning(returns),
+        tabled: false,
+    }
+}
+
+/// A tail returns its callee's place only where the callee's header fills this function's: a whole
+/// vector register crosses as its 128 bits, and a header naming `rax` fills none of it (D1007).
+#[test]
+fn a_tail_returns_a_float_place_only_where_the_callee_fills_it() {
+    let whole = || {
+        widths_returning(r2ssa::SourceFunctionReturn::Register {
+            storage: low_xmm0(16),
+        })
+    };
+    let (text, _) = render_calling(in_xmm0(true, 16, whole()).artifact(), []);
+    assert!(
+        text.contains("return r2sleigh_carrier_u128(fcn_2000(arg0));"),
+        "{text}"
+    );
+    let (text, _) = render_calling(in_xmm0(true, 16, naming_rax()).artifact(), []);
+    assert!(
+        text.contains("r2dec gap: TailTransferNotRendered at 0x1000"),
+        "{text}"
+    );
+}
+
+/// A call whose callee's header names another register fills no byte the caller reads: the call is a
+/// statement and the value a residual (D1007).
+#[test]
+fn a_call_that_fills_no_byte_of_its_register_leaves_a_residual() {
+    let (text, _) = render_calling(in_xmm0(false, 8, naming_rax()).artifact(), []);
+    assert!(text.contains("  fcn_2000(arg0);\n"), "{text}");
+    assert!(text.contains("= r2sleigh_residual_"), "{text}");
+    assert!(!text.contains("= fcn_2000("), "{text}");
+}
+
+/// A function of an unproven result whose place is the low `bytes` of `xmm0`.
+fn placed_in_xmm0(bytes: u32) -> r2ssa::SourceFunctionInterface {
+    let place = r2source::ResultPlace {
+        slot: low_xmm0(16),
+        bits: bytes * 8,
+        above: r2source::SourceAbove::Undefined,
+    };
+    let unproven =
+        r2source::SourceUnprovenResult::of([r2source::SourceResultCause::Ambiguous], Some(place));
+    naming_rax().with_unproven_result(unproven.expect("a cause"))
+}
+
+/// A caller that reads the bytes its callee's place fills gets no mark, and one that reads a byte
+/// above them gets a residual there (D1007).
+#[test]
+fn a_read_above_the_place_a_callee_fills_is_a_residual() {
+    let reads = |bytes, filled| {
+        render_calling(in_xmm0(false, bytes, placed_in_xmm0(filled)).artifact(), []).0
+    };
+    let word = |bits| {
+        if bits == 128 {
+            "__uint128_t"
+        } else {
+            "uint64_t"
+        }
+    };
+    for bytes in [8, 16] {
+        let text = reads(bytes, bytes);
+        assert!(text.contains("fcn_2000(arg0)"), "{text}");
+        assert!(!text.contains("r2sleigh_residual_u"), "{text}");
+        let bits = bytes * 8;
+        let returned = format!("return r2sleigh_carrier_u{bits}(({})xmm0_1);", word(bits));
+        assert!(text.contains(&returned), "{text}");
+    }
+    let text = reads(16, 8);
+    assert!(text.contains("fcn_2000(arg0)"), "{text}");
+    assert!(text.contains("r2sleigh_residual_u"), "{text}");
+    // The site states 8 bytes and its caller reads 16: the carrier that holds them has no value above.
+    let mut narrow = in_xmm0(false, 16, placed_in_xmm0(8));
+    narrow.result = r2ssa::SourceCallResult::register(low_xmm0(8));
+    let (text, _) = render_calling(narrow.artifact(), []);
+    let call = "r2sleigh_float_from_bits_64(fcn_2000(arg0)))";
+    let marked = format!("{call} | r2sleigh_residual_u128(1) << 64;");
+    assert!(text.contains(&marked), "{text}");
+}
+
+/// `return [rdi]`, or that float doubled where `sum`, in the low `size` bytes of `xmm0`.
+fn returning_in_xmm0(size: u32, sum: bool) -> SsaArtifact {
+    let dst = Varnode::register(XMM0, size);
+    let mut block = R2ILBlock::new(0x9000, 4);
+    block.push(R2ILOp::Load {
+        dst: dst.clone(),
+        space: r2il::SpaceId::Ram,
+        addr: Varnode::register(RDI, 8),
+        ordering: r2il::AccessOrdering::Plain,
+    });
+    if sum {
+        block.push(R2ILOp::FloatAdd {
+            dst: dst.clone(),
+            a: dst.clone(),
+            b: dst,
+        });
+    }
+    block.push(R2ILOp::Return {
+        target: Varnode::register(RIP, 8),
+    });
+    let arch = arch_with_eax();
+    let inputs = r2ssa::DecompileInputs {
+        arch: Some(&arch),
+        function_interface: Some(widths_returning(r2ssa::SourceFunctionReturn::Register {
+            storage: low_xmm0(size),
+        })),
+        conventions: Some(sysv_passing_in(&[RDI])),
+        ..Default::default()
+    };
+    SsaArtifact::for_decompile_with(&[block], inputs)
+        .expect("prepared")
+        .with_name("sym.staged")
+}
+
+/// An unproven result leaves `xmm0` as its bits: a float through its bits, never converted, and a
+/// whole register as its 128 (D1007).
+#[test]
+fn an_unproven_result_in_a_float_register_leaves_as_its_bits() {
+    for (size, sum, returned) in [
+        (
+            8,
+            false,
+            "r2sleigh_carrier_u64((uint64_t)r2sleigh_load_u64(",
+        ),
+        (
+            8,
+            true,
+            "r2sleigh_carrier_u64((uint64_t)r2sleigh_float_to_bits_64(",
+        ),
+        (
+            16,
+            false,
+            "r2sleigh_carrier_u128((__uint128_t)r2sleigh_load_u128(",
+        ),
+    ] {
+        let (text, _) = render(returning_in_xmm0(size, sum));
+        assert!(text.contains(&format!("return {returned}")), "{text}");
+    }
 }
 
 /// A call to the function's own entry is written at the header's types, its result read at the

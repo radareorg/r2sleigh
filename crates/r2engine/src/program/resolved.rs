@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use r2source::{
-    SourceFunctionInterface, SourceParameterLocation, SourceResultCause, SourceResultSeed,
+    ResultPlace, SourceFunctionInterface, SourceParameterLocation, SourceResultCause,
     SourceUnprovenResult, SourceUnstatedCall,
 };
 
@@ -394,15 +394,15 @@ fn is_member(members: &[FunctionKey], owner: u64) -> bool {
 
 /// What a read states that a cycle's fixpoint moves: where the member's result is open, the result
 /// it states, and what it writes of its caller's stack.
-type State = (Option<Option<SourceResultSeed>>, Option<Vec<(i64, i64)>>);
+type State = (Option<Option<ResultPlace>>, Option<Vec<(i64, i64)>>);
 
 /// The result and writes a cycle's fixpoint assumes of a member, and the interface its callers are
 /// handed: its statement at its settled arity, the assumed result its result (D694).
 struct Assumed {
     /// Where the member's result is open: the result assumed, `None` inside being unstated, the top.
-    result: Option<Option<SourceResultSeed>>,
+    result: Option<Option<ResultPlace>>,
     /// The result an untracked member states in its own right, which no member can move.
-    kept: Option<SourceResultSeed>,
+    kept: Option<ResultPlace>,
     interface: SourceFunctionInterface,
     /// What the member writes of its caller's stack: none at first, `None` the top (D377).
     writes: Option<StackWrites>,
@@ -502,12 +502,9 @@ fn spans(writes: Option<&StackWrites>) -> Option<Vec<(i64, i64)>> {
 
 /// The result both states: the wider of two integers in one carrier, and none where either is
 /// unstated or they are not one carrier.
-fn join(
-    held: Option<SourceResultSeed>,
-    read: Option<SourceResultSeed>,
-) -> Option<SourceResultSeed> {
+fn join(held: Option<ResultPlace>, read: Option<ResultPlace>) -> Option<ResultPlace> {
     let (held, read) = (held?, read?);
-    (held.slot == read.slot).then(|| SourceResultSeed {
+    (held.slot == read.slot).then(|| ResultPlace {
         slot: held.slot,
         bits: held.bits.max(read.bits),
         above: match held.bits == read.bits && held.above == read.above {
@@ -734,5 +731,25 @@ mod tests {
             components(&edges, 1),
             [vec![5], vec![2, 4], vec![3], vec![1]]
         );
+    }
+
+    /// Two members' results join in one register alone; what stands above is stated where both agree.
+    #[test]
+    fn two_results_join_in_one_register_alone() {
+        use r2source::SourceAbove::{Sign, Undefined, Zero};
+        let place = |offset, bits, above| {
+            let slot = r2source::CanonicalStorageId {
+                space: r2source::CanonicalStorageSpace::Register,
+                offset,
+                size: 8,
+            };
+            Some(ResultPlace { slot, bits, above })
+        };
+        let int = place(0, 32, Zero);
+        assert_eq!(join(int, int), int);
+        assert_eq!(join(int, place(0, 32, Sign)), place(0, 32, Undefined));
+        assert_eq!(join(int, place(0, 64, Zero)), place(0, 64, Undefined));
+        assert_eq!(join(int, place(0x1200, 32, Zero)), None);
+        assert_eq!((join(int, None), join(None, int)), (None, None));
     }
 }

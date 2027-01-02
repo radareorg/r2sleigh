@@ -663,7 +663,7 @@ impl Placement<'_> {
         let Some(integer) = typed.integer else {
             return interface;
         };
-        let seed = r2source::SourceResultSeed {
+        let seed = r2source::ResultPlace {
             slot: integer,
             bits: integer.size.saturating_mul(8),
             above: r2source::SourceAbove::Undefined,

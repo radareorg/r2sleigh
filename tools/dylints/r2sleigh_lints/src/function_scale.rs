@@ -206,11 +206,6 @@ const STANDING_SCANS: &[(&str, &str, usize)] = &[
         1,
     ),
     (
-        "r2ssa::recover_interface::recovered_result_over",
-        "written_bytes",
-        1,
-    ),
-    (
         "r2ssa::recover_interface::restored_from_its_save",
         ".values()",
         2,
@@ -219,11 +214,6 @@ const STANDING_SCANS: &[(&str, &str, usize)] = &[
         "r2ssa::recover_interface::result_calls",
         "returned_by_call",
         1,
-    ),
-    (
-        "r2ssa::recover_interface::written_bytes",
-        "written_bytes",
-        2,
     ),
     ("r2ssa::save_area::homed_tail", "read_only_by", 1),
     ("r2ssa::save_area::register_save_area", "new", 2),
