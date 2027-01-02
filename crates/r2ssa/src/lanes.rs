@@ -479,7 +479,12 @@ pub(crate) fn transfer<V>(
             .nth(at)
             .expect("the byte rule names this operand")
     };
-    let mut out = match crate::bytes::rule(op, &facts) {
+    // What an `and` clears is data here, as what it computes is.
+    let zero = |value: &V| {
+        let (size, bits) = facts(value);
+        crate::bytes::zero_bytes(size, bits)
+    };
+    let mut out = match crate::bytes::rule(op, &facts, zero) {
         Rule::Copy => input(source(0)),
         Rule::Extend { sign, .. } => extended(input(source(0)), size, fill(sign)),
         Rule::Slice { offset } => input(source(0)).into_iter().skip(offset as usize).collect(),

@@ -4149,10 +4149,6 @@ fn dependents_of(
             pending.push(output);
         }
     }
-    let facts = |value: &crate::ValueId| {
-        let var = graph.var(*value);
-        (var.size, var.constant_bits())
-    };
     while let Some(value) = pending.pop() {
         // A use whose output is `value` itself is a merge of it with itself, which adds nothing.
         let feeds = std::mem::take(&mut carried[value]);
@@ -4166,7 +4162,7 @@ fn dependents_of(
             };
             let rule = match &inst.payload {
                 crate::graph::InstPayload::Op(op) if folds_to_constant(graph, op) => continue,
-                crate::graph::InstPayload::Op(op) => crate::bytes::rule(op, facts),
+                crate::graph::InstPayload::Op(op) => crate::bytes::rule_in(graph, op),
                 crate::graph::InstPayload::Phi { .. } => crate::bytes::Rule::Copy,
             };
             // Every arm of a merge is read as its input 0 is.
@@ -4811,7 +4807,7 @@ fn lane_at_returns(
             .op_for_inst(inst.id)
             .is_some_and(|id| written.is_conventional_extension(id));
         // An operation that moves bytes hands on its sources'; any other computes data.
-        match crate::bytes::rule(op, var_facts) {
+        match crate::bytes::rule_in(graph, op) {
             Rule::Copy => pending.extend(sources.next().copied()),
             Rule::Extend { .. } if conventional => pending.extend(sources.next().copied()),
             Rule::Slice { .. } => {

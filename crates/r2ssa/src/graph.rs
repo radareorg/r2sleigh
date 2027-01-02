@@ -410,6 +410,8 @@ pub struct SsaGraph {
     pub(crate) entry_candidates: EntryCandidates,
     /// The operations of each block a reaching walk may stop at.
     pub(crate) walk_stops: WalkStops,
+    /// The bytes of each value its definition proves zero (`bytes::known_zero`), by [`ValueId`].
+    pub(crate) zero_bytes: Vec<u64>,
 }
 
 /// Written storages by start, each with the furthest end so far in its space: whether any
@@ -1042,7 +1044,9 @@ impl SsaGraph {
             entry_lanes,
             entry_candidates: EntryCandidates::default(),
             walk_stops: WalkStops::default(),
+            zero_bytes: Vec::new(),
         };
+        graph.zero_bytes = crate::bytes::known_zero(&graph);
         graph.index_walks();
         graph
     }
@@ -1397,6 +1401,11 @@ impl SsaGraph {
     /// The value a function operand names, where an operation names it.
     pub fn value_of(&self, operand: crate::VarId) -> Option<ValueId> {
         self.value_of_var.get(operand.0 as usize).copied().flatten()
+    }
+
+    /// The bytes `id`'s definition proves zero; an entry value added after the build has none.
+    pub(crate) fn zero_bytes(&self, id: ValueId) -> u64 {
+        self.zero_bytes.get(id.0 as usize).copied().unwrap_or(0)
     }
 
     /// The variable a value is spelled as: its name, version and width.

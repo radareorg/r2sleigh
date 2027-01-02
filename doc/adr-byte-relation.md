@@ -70,6 +70,23 @@ preservation proof once depended on how a clobber list was spelled (M1b).
   value's low lane) match by lane; a literal passes the return gate as a
   temporary does. `float_calls_*`, `float_returns_*` and review.c's `avg`.
 
+- D1012: an `and` reads no byte of one operand that the other is known to hold zero in.
+  `bytes::known_zero` states the zero bytes of each value, an index by `ValueId` built with the
+  graph. Before, only a constant operand of at most 8 bytes cleared anything.
+  - **Where a zero comes from.** The definition alone: a constant, a zero extension, and what the
+    byte rule moves or computes from bytes already known zero. An output byte that no possibly
+    nonzero input byte reaches, by `Rule::forward`, is zero. An operation ruled `Whole` states none.
+    No demand is asked, so the demand that reads the index cannot prove itself.
+  - **Merges state none**, even where every path holds zero. The index is then one pass in reverse
+    postorder, a definition before its uses, with no fixpoint. O(operations) once per graph.
+  - **Both operands zero.** One must stay read: either may hold anything while the other is zero,
+    both may not. A constant stays, since it costs no read; else the second operand does. The choice
+    is by operand position, never by value number.
+  - **Why the two facts agree.** A byte called zero rests on bytes its own definition reads, and the
+    operand that clears stays read in that byte. So the bytes a zero rests on are always demanded.
+  - **Checked** against `r2il::eval`: every byte called unread drawn anew in both operands at once,
+    for each pair of zero masks of four bytes; and each byte called zero, for fifteen operations.
+
 ## Left
 
 - B2 moves into R (doc/adr-renderer-printer.md, R2). Measured over the
