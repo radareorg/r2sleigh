@@ -494,12 +494,7 @@
    "status": "equal"
   },
   "tests/corpus/branchy.c::gcc-O1::gate_three": {
-   "cause": "[PE demanded bytes; p1-reads 080f53f0/00ad4c43 merged] A read of a value no statement assigns is now a residual or a refusal rather than C that happens to work. Here the value is a register's entry value in bytes nobody demands -- `setcc al` keeps RAX's upper bytes, and only the low byte is read -- so the read is dead. The demanded-bytes analysis (one backward O(V+E) pass) removes it and restores equal.",
-   "compared": "output",
-   "owner": "B",
-   "reason": "r2sleigh_residual_u64 held-from-entry",
-   "site": "crates/r2ssa/src/demand.rs",
-   "status": "residual-trap"
+   "status": "equal"
   },
   "tests/corpus/branchy.c::gcc-O1::global_eq_guard": {
    "status": "equal"
@@ -608,12 +603,7 @@
    "status": "equal"
   },
   "tests/corpus/branchy.c::gcc-O2::gate_three": {
-   "cause": "[PE demanded bytes; p1-reads 080f53f0/00ad4c43 merged] A read of a value no statement assigns is now a residual or a refusal rather than C that happens to work. Here the value is a register's entry value in bytes nobody demands -- `setcc al` keeps RAX's upper bytes, and only the low byte is read -- so the read is dead. The demanded-bytes analysis (one backward O(V+E) pass) removes it and restores equal.",
-   "compared": "output",
-   "owner": "B",
-   "reason": "r2sleigh_residual_u64 held-from-entry",
-   "site": "crates/r2ssa/src/demand.rs",
-   "status": "residual-trap"
+   "status": "equal"
   },
   "tests/corpus/branchy.c::gcc-O2::global_eq_guard": {
    "status": "equal"
