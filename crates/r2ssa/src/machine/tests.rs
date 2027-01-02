@@ -553,6 +553,7 @@ fn malformed_shift_graph_reports_instruction_width_mismatch() {
         entry_lanes: Vec::new(),
         entry_candidates: crate::graph::EntryCandidates::default(),
         walk_stops: crate::graph::WalkStops::default(),
+        zero_bytes: Vec::new(),
     };
     graph.index_walks();
     let inst = graph.inst(InstId(0)).expect("shift instruction");

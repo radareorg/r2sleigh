@@ -294,7 +294,7 @@ impl Under<'_> {
             }
             InstPayload::Op(op) => op,
         };
-        let rule = crate::bytes::rule(op, |value| crate::op::var_facts(self.graph.var(*value)));
+        let rule = crate::bytes::rule_in(self.graph, op);
         match rule {
             Rule::Copy => self.lane(inputs[0], first, bytes, own),
             Rule::Slice { offset } => self.lane(inputs[0], first.checked_add(offset)?, bytes, own),

@@ -127,8 +127,8 @@ pub(crate) enum Rule {
     /// Inputs `[base, lane, position]`: the lane's bytes from byte `first`,
     /// the base's elsewhere; the position is read whole.
     Insert { first: u32, lane_bytes: u32 },
-    /// Byte `i` reads byte `i` of each input, except the bytes a constant
-    /// operand of an `and` clears in the other (`cleared[j]` for input `j`).
+    /// Byte `i` reads byte `i` of each input, except the bytes one operand of an `and` is known to
+    /// hold zero in and so clears in the other (`cleared[j]` for input `j`).
     Lanewise { cleared: [u64; 2] },
     /// Output byte `i` reads bytes `0..=i` of each input: an add, subtract or multiply modulo
     /// 2^(8(i+1)), whose carries, borrows and partial products move only upward.
@@ -155,7 +155,7 @@ fn whole_bytes((size, bits): (u32, Option<u64>)) -> Option<u32> {
 
 /// The bytes of a constant at most eight bytes wide that are zero; a wider
 /// constant is taken to clear nothing.
-fn zero_bytes(size: u32, bits: Option<u64>) -> u64 {
+pub(crate) fn zero_bytes(size: u32, bits: Option<u64>) -> u64 {
     match bits.filter(|_| size <= 8) {
         Some(bits) => (0..size).fold(0, |mask, byte| match (bits >> (8 * byte)) & 0xff {
             0 => mask | (1 << byte),
@@ -165,8 +165,37 @@ fn zero_bytes(size: u32, bits: Option<u64>) -> u64 {
     }
 }
 
-/// The rule of `op`, given each operand's width in bytes and constant bits.
-pub(crate) fn rule<V>(op: &SSAOp<V>, facts: impl Fn(&V) -> (u32, Option<u64>)) -> Rule {
+/// The bytes of each value its definition alone proves zero, never a merge's: no demand is asked,
+/// so none can prove itself. One pass, a definition standing before its uses in the graph's order.
+pub(crate) fn known_zero(graph: &SsaGraph) -> Vec<u64> {
+    let mut zero = (graph.values.iter())
+        .map(|value| zero_bytes(value.var.size, value.var.constant_bits()))
+        .collect::<Vec<_>>();
+    for inst in graph.insts.iter() {
+        if let (crate::graph::InstPayload::Op(op), Some(output)) = (&inst.payload, inst.output) {
+            let held = |value: &ValueId| zero[value.0 as usize];
+            let rule = rule(op, |value| crate::op::var_facts(graph.var(*value)), held);
+            let inputs =
+                (graph.inputs(inst.id).iter()).map(|input| (graph.var(*input).size, held(input)));
+            zero[output.0 as usize] = rule.zeros(inputs, graph.var(output).size);
+        }
+    }
+    zero
+}
+
+/// The rule of `op`, an operation of `graph`.
+pub(crate) fn rule_in(graph: &SsaGraph, op: &SSAOp<ValueId>) -> Rule {
+    let facts = |value: &ValueId| crate::op::var_facts(graph.var(*value));
+    rule(op, facts, |value| graph.zero_bytes(*value))
+}
+
+/// The rule of `op`, given each operand's width in bytes and constant bits, and the bytes it is
+/// known to hold zero in.
+pub(crate) fn rule<V>(
+    op: &SSAOp<V>,
+    facts: impl Fn(&V) -> (u32, Option<u64>),
+    zero: impl Fn(&V) -> u64,
+) -> Rule {
     match op {
         SSAOp::Copy { .. } => Rule::Copy,
         SSAOp::IntZExt { src, .. } => Rule::Extend {
@@ -189,9 +218,14 @@ pub(crate) fn rule<V>(op: &SSAOp<V>, facts: impl Fn(&V) -> (u32, Option<u64>)) -
             _ => Rule::Whole,
         },
         SSAOp::IntAnd { a, b, .. } => {
-            let (a, b) = (facts(a), facts(b));
+            // Where both are zero one must stay read, or both could change: the constant, else `b`.
+            let kept_a = facts(a).1.is_some() && facts(b).1.is_none();
+            let (a, b) = (zero(a), zero(b));
             Rule::Lanewise {
-                cleared: [zero_bytes(b.0, b.1), zero_bytes(a.0, a.1)],
+                cleared: match kept_a {
+                    true => [b & !a, a],
+                    false => [b, a & !b],
+                },
             }
         }
         SSAOp::IntOr { .. } | SSAOp::IntXor { .. } => Rule::Lanewise { cleared: [0; 2] },
@@ -215,6 +249,30 @@ pub(crate) fn rule<V>(op: &SSAOp<V>, facts: impl Fn(&V) -> (u32, Option<u64>)) -
 }
 
 impl Rule {
+    /// The output bytes, of `width`, that are zero where each input, in order, is as wide as given
+    /// and zero in the given bytes: those no byte that may be nonzero reaches.
+    fn zeros(self, inputs: impl Iterator<Item = (u32, u64)>, width: u32) -> u64 {
+        // A position and a count place bytes and are none; `Whole` computes from zeros what it will.
+        let data = match self {
+            Self::Whole => return 0,
+            Self::Copy | Self::Extend { .. } | Self::Slice { .. } => 1,
+            Self::ShiftUp { .. } | Self::ShiftDown { .. } => 1,
+            Self::Concat { .. } | Self::Insert { .. } => 2,
+            Self::Lanewise { .. } | Self::LowClosed => 2,
+        };
+        let reached = (inputs.take(data).enumerate()).fold(
+            ByteMask::NONE,
+            |reached, (index, (size, zero))| {
+                let set = ByteMask::whole(size).without(ByteMask::Bytes(zero));
+                reached.union(self.forward(index, set, size, width))
+            },
+        );
+        match ByteMask::whole(width).without(reached) {
+            ByteMask::Bytes(zero) => zero,
+            ByteMask::All => 0,
+        }
+    }
+
     /// The bytes of input `index` that `out` of the output reads, before
     /// trimming to the input's width; `None` when the rule names no such input.
     pub(crate) fn backward(self, index: usize, out: ByteMask) -> Option<ByteMask> {
@@ -362,10 +420,7 @@ pub(crate) fn observed_input_bytes(
 ) -> impl Iterator<Item = (usize, ValueId, ByteMask)> {
     let rule = match &inst.payload {
         crate::graph::InstPayload::Phi { .. } => None,
-        crate::graph::InstPayload::Op(op) => Some(crate::bytes::rule(op, |value| {
-            let var = graph.var(*value);
-            (var.size, var.constant_bits())
-        })),
+        crate::graph::InstPayload::Op(op) => Some(rule_in(graph, op)),
     };
     graph
         .inputs(inst.id)
@@ -785,7 +840,7 @@ mod tests {
                 a: (8, None),
                 b: (size, Some(count)),
             };
-            rule(&op, |&fact| fact)
+            rule(&op, |&fact| fact, |fact| zero_bytes(fact.0, fact.1))
         };
         assert_eq!(shift(0x108, 1), Rule::ShiftUp { bytes: 1 });
         assert_eq!(shift(0x10c, 1), Rule::Whole);
@@ -807,5 +862,261 @@ mod tests {
             Rule::LowClosed.backward(0, ByteMask::All),
             Some(ByteMask::All)
         );
+    }
+
+    /// An operand as the rule is told of it: its width, its constant bits and its known zero bytes.
+    type Told = (u32, Option<u64>, u64);
+
+    fn told(op: &SSAOp<Told>) -> Rule {
+        rule(op, |&(size, bits, _)| (size, bits), |&(.., zero)| zero)
+    }
+
+    /// Drawn values, the same ones every run (splitmix64).
+    fn draws(seed: u64) -> impl FnMut() -> u64 {
+        let mut state = seed;
+        move || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            mixed ^ (mixed >> 31)
+        }
+    }
+
+    /// The bytes a mask of an operand of at most eight bytes names.
+    fn bits(mask: ByteMask) -> u64 {
+        match mask.intersection(ByteMask::whole(8)) {
+            ByteMask::Bytes(bits) => bits,
+            ByteMask::All => u64::MAX,
+        }
+    }
+
+    /// `value` with zero in the bytes `zero` names.
+    fn zeroed(value: u64, zero: u64) -> u128 {
+        let kept = (0..8).filter(|at| zero & (1 << at) == 0);
+        u128::from(kept.fold(0, |bits, at| bits | (value & (0xff << (8 * at)))))
+    }
+
+    /// Every pair of sets of the four bytes of two operands.
+    fn zero_pairs() -> impl Iterator<Item = [u64; 2]> {
+        (0..16).flat_map(|a| (0..16).map(move |b| [a, b]))
+    }
+
+    /// An `and` of operands known zero in any of their bytes, against the machine: every byte called
+    /// unread drawn anew, in both operands at once, leaves the demanded bytes as they were.
+    #[test]
+    fn an_and_reads_no_byte_the_other_operand_is_known_zero_in() {
+        let mut draw = draws(1);
+        let constants = [None, Some(0), Some(1)];
+        let cases = zero_pairs().flat_map(|zero| constants.map(|constant| (zero, constant)));
+        let demands = cases.flat_map(|(zero, at)| (1..16).map(move |out| (zero, at, out)));
+        for (zero, constant, demanded) in demands {
+            let values = zero.map(|zero| zeroed(draw(), zero | !0xf));
+            let operand = |at: usize| {
+                let bits = (constant == Some(at)).then_some(values[at] as u64);
+                (4, bits, zero[at])
+            };
+            let (dst, a, b) = ((4, None, 0), operand(0), operand(1));
+            let rule = told(&SSAOp::IntAnd { dst, a, b });
+            let moved = [0, 1].map(|at| {
+                let read = rule.backward(at, ByteMask::Bytes(demanded));
+                let read = bits(read.expect("an operand"));
+                zeroed(values[at] as u64, !read) | zeroed(draw(), read | !0xf)
+            });
+            let [was, is] = [values, moved]
+                .map(|case| apply(Operation::And, &words(&case, &[4, 4]), 4).expect("defined"));
+            let out = zeroed((was ^ is) as u64, !demanded);
+            assert_eq!(out, 0, "{rule:?} {demanded:b} {values:x?} {moved:x?}");
+        }
+    }
+
+    /// Where both operands are zero one stays read: a constant, which costs no read, else the second.
+    #[test]
+    fn an_and_of_two_zero_bytes_keeps_one_operand_read() {
+        let and = |a, b| {
+            let dst = (4, None, 0);
+            told(&SSAOp::IntAnd { dst, a, b })
+        };
+        let (value, constant) = (|zero| (4, None, zero), (4, Some(0xff), 0b1110));
+        let cleared = |left, right| Rule::Lanewise {
+            cleared: [left, right],
+        };
+        assert_eq!(and(value(0b1100), value(0)), cleared(0, 0b1100));
+        assert_eq!(and(value(0), value(0b1100)), cleared(0b1100, 0));
+        assert_eq!(and(value(0b0110), value(0b1100)), cleared(0b1100, 0b0010));
+        assert_eq!(and(constant, value(0b1100)), cleared(0, 0b1110));
+        assert_eq!(and(value(0b1100), constant), cleared(0b1110, 0));
+        assert_eq!(and(constant, constant), cleared(0b1110, 0));
+    }
+
+    /// Every operation whose rule can state a zero, and one whose rule states none, over operands
+    /// known zero in the bytes of `zero`.
+    fn told_operations(zero: [u64; 2]) -> Vec<(SSAOp<Told>, Operation)> {
+        let (d4, d8) = ((4, None, 0), (8, None, 0));
+        let [a, b] = zero.map(|zero| (4, None, zero));
+        let count = (1, Some(8), 0);
+        let insert = crate::op::InsertOp {
+            dst: d4,
+            src: a,
+            value: (2, None, zero[1] & 0b11),
+            position: count,
+        };
+        let slice = SSAOp::Subpiece {
+            dst: (2, None, 0),
+            src: a,
+            offset: 1,
+        };
+        let (hi, lo) = (a, b);
+        let counted = |operation| match operation {
+            Operation::Left => SSAOp::IntLeft {
+                dst: d4,
+                a,
+                b: count,
+            },
+            Operation::Right => SSAOp::IntRight {
+                dst: d4,
+                a,
+                b: count,
+            },
+            _ => SSAOp::IntSRight {
+                dst: d4,
+                a,
+                b: count,
+            },
+        };
+        vec![
+            (SSAOp::Copy { dst: d4, src: a }, Operation::Copy),
+            (SSAOp::IntZExt { dst: d8, src: a }, Operation::ZExt),
+            (SSAOp::IntSExt { dst: d8, src: a }, Operation::SExt),
+            (slice, Operation::Subpiece { offset: 1 }),
+            (SSAOp::Piece { dst: d8, hi, lo }, Operation::Piece),
+            (SSAOp::Insert(Box::new(insert)), Operation::Insert),
+            (SSAOp::IntAnd { dst: d4, a, b }, Operation::And),
+            (SSAOp::IntOr { dst: d4, a, b }, Operation::Or),
+            (SSAOp::IntXor { dst: d4, a, b }, Operation::Xor),
+            (SSAOp::IntAdd { dst: d4, a, b }, Operation::Add),
+            (SSAOp::IntSub { dst: d4, a, b }, Operation::Sub),
+            (SSAOp::IntMult { dst: d4, a, b }, Operation::Mult),
+            (counted(Operation::Left), Operation::Left),
+            (counted(Operation::Right), Operation::Right),
+            (counted(Operation::SRight), Operation::SRight),
+            (SSAOp::IntNot { dst: d4, src: a }, Operation::Not),
+        ]
+    }
+
+    /// Each output byte called zero is zero, against the machine, whatever the other bytes hold.
+    #[test]
+    fn a_byte_called_zero_is_zero() {
+        let mut draw = draws(2);
+        for (op, operation) in zero_pairs().flat_map(told_operations) {
+            let width = op.dst().expect("a result").0;
+            let inputs = op.sources().copied().collect::<Vec<_>>();
+            let zero = told(&op).zeros(inputs.iter().map(|of| (of.0, of.2)), width);
+            let widths = inputs.iter().map(|of| of.0).collect::<Vec<_>>();
+            for _ in 0..8 {
+                let drawn = |of: &Told| match of.1 {
+                    Some(bits) => u128::from(bits),
+                    None => zeroed(draw(), of.2 | (u64::MAX << of.0)),
+                };
+                let case = inputs.iter().map(drawn).collect::<Vec<_>>();
+                let value = apply(operation, &words(&case, &widths), width).expect("defined");
+                let set = zeroed(value as u64, !zero);
+                assert_eq!(set, 0, "{operation:?} {inputs:x?} {case:x?} {zero:b}");
+            }
+        }
+    }
+
+    const LEFT: u64 = 0;
+    const RIGHT: u64 = 0x10;
+    const WORD: u64 = 0x20;
+
+    fn reg(offset: u64, size: u32) -> r2il::Varnode {
+        r2il::Varnode::register(offset, size)
+    }
+
+    /// The bytes of the LEFT and RIGHT the function was entered with that `LEFT & RIGHT` reads, in
+    /// the last of blocks of `ops`.
+    fn read_by_and(blocks: &[Vec<r2il::R2ILOp>]) -> [u64; 2] {
+        let mut spec = r2il::ArchSpec::new("x86-64");
+        spec.addr_size = 8;
+        for (name, offset, size) in [("LEFT", LEFT, 16), ("RIGHT", RIGHT, 16), ("WORD", WORD, 8)] {
+            spec.add_register(r2il::RegisterDef::new(name, offset, size));
+        }
+        let (dst, a, b) = (reg(LEFT, 16), reg(LEFT, 16), reg(RIGHT, 16));
+        let and = r2il::R2ILOp::IntAnd { dst, a, b };
+        let target = reg(WORD, 8);
+        let last = [and, r2il::R2ILOp::Return { target }];
+        let blocks = (blocks.iter().enumerate())
+            .map(|(at, ops)| {
+                let mut block = r2il::R2ILBlock::new(0x1000 + 4 * at as u64, 4);
+                let tail = last.iter().filter(|_| at + 1 == blocks.len());
+                (ops.iter().chain(tail).cloned()).for_each(|op| block.push(op));
+                block
+            })
+            .collect::<Vec<_>>();
+        let arch = crate::Arch::new(spec);
+        let function = crate::SSAFunction::from_blocks_with_arch(&blocks, Some(&arch));
+        let graph = SsaGraph::from_function(&function.expect("ssa"));
+        let and = |inst: &&crate::graph::GraphInst| {
+            matches!(
+                inst.payload,
+                crate::graph::InstPayload::Op(SSAOp::IntAnd { .. })
+            )
+        };
+        let result = (graph.insts.iter().rfind(and)).and_then(|inst| inst.output);
+        let closure = closure(&graph, result);
+        [LEFT, RIGHT].map(|offset| {
+            let entry = closure.bytes.iter().find(|(value, _)| {
+                (graph.entry_storage(*value)).is_some_and(|storage| storage.offset == offset)
+            });
+            match entry.map_or(ByteMask::NONE, |(_, bytes)| *bytes) {
+                ByteMask::Bytes(bytes) => bytes,
+                ByteMask::All => panic!("sixteen bytes"),
+            }
+        })
+    }
+
+    /// A register's low word kept and the rest cleared, as `movzwl` and `movd` do.
+    fn low_word(register: u64) -> [r2il::R2ILOp; 2] {
+        let word = r2il::Varnode::unique(0x100 + register, 4);
+        let extend = |dst, src| r2il::R2ILOp::IntZExt { dst, src };
+        [
+            extend(word.clone(), reg(register, 2)),
+            extend(reg(register, 16), word),
+        ]
+    }
+
+    #[test]
+    fn an_and_with_a_register_cleared_above_its_low_word_reads_the_low_word() {
+        let (left, right) = (low_word(LEFT).to_vec(), low_word(RIGHT).to_vec());
+        let both = [low_word(LEFT), low_word(RIGHT)].concat();
+        assert_eq!(read_by_and(&[Vec::new()]), [0xffff, 0xffff]);
+        assert_eq!(read_by_and(&[left]), [0b11, 0b11]);
+        assert_eq!(read_by_and(&[right]), [0b11, 0b11]);
+        assert_eq!(read_by_and(&[both]), [0b11, 0b11]);
+    }
+
+    /// The result of an `and` with a cleared register is itself cleared, and clears the next one.
+    #[test]
+    fn what_a_cleared_register_cleared_clears_the_next() {
+        let mut ops = low_word(RIGHT).to_vec();
+        let (dst, a, b) = (reg(RIGHT, 16), reg(WORD, 8), reg(RIGHT, 16));
+        let wide = r2il::Varnode::unique(0x200, 16);
+        ops.push(r2il::R2ILOp::IntSExt {
+            dst: wide.clone(),
+            src: a,
+        });
+        ops.push(r2il::R2ILOp::IntAnd { dst, a: wide, b });
+        assert_eq!(read_by_and(&[ops]), [0b11, 0b11]);
+    }
+
+    /// A merge cleared on one path only may hold anything on the other.
+    #[test]
+    fn a_merge_one_path_clears_clears_nothing() {
+        let skip = r2il::R2ILOp::CBranch {
+            cond: reg(WORD, 1),
+            target: r2il::Varnode::constant(0x1008, 8),
+        };
+        let blocks = [vec![skip], low_word(RIGHT).to_vec(), Vec::new()];
+        assert_eq!(read_by_and(&blocks), [0xffff, 0xffff]);
     }
 }
