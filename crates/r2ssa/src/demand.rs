@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 use crate::SSAFunction;
 use crate::bytes::ByteMask;
 use crate::cfg::BlockTerminator;
+use crate::dense::{DenseId, IdSet, IdVec};
 use crate::function::EditPlan;
-use crate::graph::{GraphInst, InstPayload, SsaGraph, UseSite, ValueId};
+use crate::graph::{BlockId, GraphInst, InstPayload, SsaGraph, UseSite, ValueId};
 use crate::liveout::ReturnReach;
 use crate::op::SSAOp;
 use crate::var::{CanonicalStorageId, SSAVar};
@@ -43,22 +44,20 @@ pub(crate) fn has_effect(inst: &GraphInst) -> bool {
 
 /// Whether every way control leaves the function reads registers this
 /// module sees: a return whose outgoing values were named, or a call that
-/// does not come back, whose arguments its `CallUse`s read.
-///
-/// A conditional exit, an indirect branch, a jump out of the body, or a block
-/// the walk could not end hands the registers to code whose reads are not in
-/// the graph, so none of their bytes may be called free.
-pub(crate) fn exits_are_named(function: &SSAFunction, live_out: &ReturnReach) -> bool {
-    exits_are_named_beside(function, live_out, &BTreeSet::new())
-}
-
-/// The same, where a block in `tails` leaves by a tail transfer whose reads are named.
+/// does not come back, whose arguments its `CallUse`s read. A block in `tails`
+/// leaves by a tail transfer whose reads are named.
 pub(crate) fn exits_are_named_beside(
     function: &SSAFunction,
     live_out: &ReturnReach,
     tails: &BTreeSet<u64>,
 ) -> bool {
-    // Every unnamed exit is reported, so the evidence lists each cause (O(blocks)).
+    // Both are asked, so the evidence lists each cause (O(blocks)).
+    let returns = returns_are_named(function, live_out);
+    returns & open_exits(function, |block| tails.contains(&block)).is_empty()
+}
+
+/// Whether the outgoing values of every return were named.
+pub(crate) fn returns_are_named(function: &SSAFunction, live_out: &ReturnReach) -> bool {
     let mut named = true;
     for block in live_out.unresolved_blocks() {
         r2il::refusal_evidence!(
@@ -68,13 +67,19 @@ pub(crate) fn exits_are_named_beside(
         );
         named = false;
     }
+    named
+}
+
+/// The blocks that hand the registers to code whose reads are not in the graph, and that `known`
+/// does not name: a conditional exit, an indirect branch, a jump out, a block the walk left open.
+pub(crate) fn open_exits(function: &SSAFunction, known: impl Fn(u64) -> bool) -> Vec<u64> {
     let cfg = function.cfg();
-    cfg.blocks().fold(named, |all, block| {
+    let open = cfg.blocks().filter(|block| {
         let successors = block.successors();
         let leaves =
             successors.is_empty() || successors.iter().any(|next| cfg.get_block(*next).is_none());
-        if tails.contains(&block.addr) {
-            return all;
+        if known(block.addr) {
+            return false;
         }
         let named = match &block.terminator {
             BlockTerminator::Return => true,
@@ -93,8 +98,133 @@ pub(crate) fn exits_are_named_beside(
                 block.terminator
             );
         }
-        all && named
-    })
+        !named
+    });
+    open.map(|block| block.addr).collect()
+}
+
+/// A register's whole extent among a graph's values: the widest storage over its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Extent(u32);
+
+impl DenseId for Extent {
+    fn index(self) -> usize {
+        self.0 as usize
+    }
+    fn from_index(index: usize) -> Self {
+        Self(u32::try_from(index).expect("fewer than 2^32 registers"))
+    }
+}
+
+/// The disjoint extents of the registers `graph` holds values of, by offset. O(V log S).
+fn register_extents(graph: &SsaGraph) -> Vec<CanonicalStorageId> {
+    let storages = (graph.values.iter())
+        .filter_map(|value| value.canonical_storage)
+        .filter(|storage| storage.space == crate::CanonicalStorageSpace::Register)
+        .collect::<BTreeSet<_>>();
+    let mut extents = Vec::<CanonicalStorageId>::new();
+    for storage in storages {
+        match extents.last_mut().filter(|last| last.overlaps(storage)) {
+            Some(last) => {
+                let end = (last.offset + u64::from(last.size))
+                    .max(storage.offset + u64::from(storage.size));
+                last.size = u32::try_from(end - last.offset).unwrap_or(u32::MAX);
+            }
+            None => extents.push(storage),
+        }
+    }
+    extents
+}
+
+/// The extent `value` is written to and whether it fills it, `Some(None)` where it is in no register
+/// (memory, a constant, a temporary); `None` where nothing says, as an exit may then read it.
+fn written_extent(
+    value: &crate::graph::GraphValue,
+    extents: &[CanonicalStorageId],
+) -> Option<Option<(Extent, bool)>> {
+    use crate::CanonicalStorageSpace::{Constant, Custom, Ram};
+    let storage = value.canonical_storage;
+    if crate::var::is_lifted_temporary(&value.var, storage) {
+        return Some(None);
+    }
+    let storage = storage?;
+    if matches!(storage.space, Ram | Constant | Custom(_)) {
+        return Some(None);
+    }
+    let after = extents.partition_point(|extent| extent.offset <= storage.offset);
+    let index = after.checked_sub(1)?;
+    let extent = Extent::from_index(index);
+    (extents[index].overlaps(storage)).then(|| Some((extent, extents[index] == storage)))
+}
+
+/// Every value a register may hold, whole, where control leaves by one of `exits` (D998); `None` if an
+/// exit is no block or a value has no place. Last block first: O(V log R + E x R x R / 64).
+pub(crate) fn held_at_exits(graph: &SsaGraph, exits: &[u64]) -> Option<Vec<(ValueId, ByteMask)>> {
+    if exits.is_empty() {
+        return Some(Vec::new());
+    }
+    let extents = register_extents(graph);
+    let blocks = graph.blocks.len();
+    let mut overwritten =
+        IdVec::<BlockId, IdSet<Extent>>::filled(blocks, IdSet::new(extents.len()));
+    // Each block's register writes, in order: the value, its extent and whether it fills that.
+    let mut defined = crate::dense::Csr::<BlockId, _>::with_capacity(blocks, graph.insts.len());
+    let mut writes = Vec::new();
+    for block in graph.blocks.iter() {
+        for inst in &block.insts {
+            let Some(output) = graph.inst(*inst)?.output else {
+                continue;
+            };
+            let value = graph.value(output)?;
+            let Some(written) = written_extent(value, &extents) else {
+                r2il::refusal_evidence!("held-unplaced", "{:#x}: {}", block.addr, value.var);
+                return None;
+            };
+            if let Some((extent, true)) = written {
+                overwritten[block.id].insert(extent);
+            }
+            writes.extend(written.map(|(extent, whole)| (value.id, extent, whole)));
+        }
+        let row = defined.push_row(writes.drain(..));
+        debug_assert_eq!(row, block.id, "blocks are held in id order");
+    }
+    // The registers an exit past the block's end may read the block's last value of.
+    let mut read = IdVec::<BlockId, IdSet<Extent>>::filled(blocks, IdSet::new(extents.len()));
+    // The list hands back its least id, so a block waits there under its index from the end.
+    let from_end = |block: BlockId| BlockId::from_index(blocks - block.index());
+    let mut pending = crate::dense::IdWorklist::default();
+    for exit in exits {
+        let block = graph.block_id_for_addr(*exit)?;
+        for extent in 0..extents.len() {
+            read[block].insert(Extent::from_index(extent));
+        }
+        pending.insert(from_end(block));
+    }
+    while let Some(block) = pending.pop_first().map(from_end) {
+        let mut arriving = read[block].clone();
+        for extent in overwritten[block].iter() {
+            arriving.remove(extent);
+        }
+        for predecessor in &graph.block(block)?.predecessors {
+            if read[*predecessor].union_with(&arriving) {
+                pending.insert(from_end(*predecessor));
+            }
+        }
+    }
+    let mut held = Vec::new();
+    for block in graph.blocks.iter() {
+        let open = &mut read[block.id];
+        for (value, extent, all) in defined.get(block.id).iter().rev() {
+            let reaches = match *all {
+                true => open.remove(*extent),
+                false => open.contains(*extent),
+            };
+            if reaches {
+                held.push((*value, ByteMask::whole(graph.var(*value).size)));
+            }
+        }
+    }
+    Some(held)
 }
 
 /// The bytes of each value something reads: the one byte closure
@@ -121,18 +251,81 @@ pub(crate) struct ExitReads<'a> {
     pub(crate) passed: &'a [(ValueId, ByteMask)],
 }
 
+/// Each INSERT over a base that is no constant, whose demand a release asks.
+fn asked_inserts(
+    graph: &SsaGraph,
+) -> impl Iterator<Item = (&GraphInst, &crate::op::InsertOp<ValueId>)> {
+    (graph.insts.iter()).filter_map(|inst| match &inst.payload {
+        InstPayload::Op(SSAOp::Insert(insert)) => {
+            let asked = graph.var(insert.src).constant_bits().is_none();
+            asked.then_some((inst, &**insert))
+        }
+        _ => None,
+    })
+}
+
+/// Each result of an INSERT over a base that is no constant, and every value computed from one. Of the
+/// readers with an effect, whose inputs are read anyway, only a call is followed past. O(reads).
+fn reached_from_inserts(graph: &SsaGraph) -> IdSet<ValueId> {
+    let mut reached = IdSet::new(graph.values.len());
+    let results = asked_inserts(graph).filter_map(|(inst, _)| inst.output);
+    let mut pending = results.collect::<Vec<_>>();
+    while let Some(value) = pending.pop() {
+        if !reached.insert(value) {
+            continue;
+        }
+        for site in graph.use_sites(value) {
+            let Some(reader) = graph.inst(site.inst) else {
+                continue;
+            };
+            let takes_part = matches!(reader.payload, InstPayload::Op(SSAOp::CallUse { .. }));
+            if takes_part || !has_effect(reader) {
+                pending.extend(reader.output);
+            }
+        }
+    }
+    reached
+}
+
 impl DemandedBytes {
+    /// The demand of `live_out` and of the `held` bytes the exits beside the returns read.
     pub(crate) fn of(
         graph: &SsaGraph,
         live_out: &ReturnReach,
+        held: &[(ValueId, ByteMask)],
         context: Option<&crate::SourceMachineContext>,
     ) -> Self {
-        Self::of_returning(
-            graph,
-            live_out,
-            ExitReads::default(),
-            (&BTreeSet::new(), context),
-        )
+        let exits = ExitReads {
+            tails: held,
+            ..ExitReads::default()
+        };
+        Self::of_returning(graph, live_out, exits, (&BTreeSet::new(), context))
+    }
+
+    /// `of`, measured only at each result of an INSERT over a base that is no constant and what such a
+    /// result reaches, which alone decides its demand; any other value is stated whole.
+    pub(crate) fn of_inserts(
+        graph: &SsaGraph,
+        live_out: &ReturnReach,
+        held: &[(ValueId, ByteMask)],
+        context: Option<&crate::SourceMachineContext>,
+    ) -> Self {
+        let exits = ExitReads {
+            tails: held,
+            ..ExitReads::default()
+        };
+        let reached = reached_from_inserts(graph);
+        let asked = (&BTreeSet::new(), context);
+        let demand = Self::measured(graph, live_out, exits, asked, Some(&reached));
+        debug_assert!(
+            {
+                let whole = Self::of(graph, live_out, held, context);
+                let asked = asked_inserts(graph).filter_map(|(inst, _)| inst.output);
+                (reached.iter().chain(asked)).all(|value| demand.bytes(value) == whole.bytes(value))
+            },
+            "an INSERT's demand is not the whole closure's"
+        );
+        demand
     }
 
     /// The same, where the exits read `exits`, no `ignored` read counts, and a call reads an argument
@@ -141,8 +334,21 @@ impl DemandedBytes {
         graph: &SsaGraph,
         live_out: &ReturnReach,
         exits: ExitReads<'_>,
-        (ignored, context): (&BTreeSet<UseSite>, Option<&crate::SourceMachineContext>),
+        asked: (&BTreeSet<UseSite>, Option<&crate::SourceMachineContext>),
     ) -> Self {
+        Self::measured(graph, live_out, exits, asked, None)
+    }
+
+    /// `of_returning`, walked only through `among`, which holds every reader's result of each value
+    /// it holds.
+    fn measured(
+        graph: &SsaGraph,
+        live_out: &ReturnReach,
+        exits: ExitReads<'_>,
+        (ignored, context): (&BTreeSet<UseSite>, Option<&crate::SourceMachineContext>),
+        among: Option<&IdSet<ValueId>>,
+    ) -> Self {
+        let within = |value: ValueId| among.is_none_or(|among| among.contains(value));
         let hands_back = |value: ValueId| {
             let storage = graph.value(value)?.canonical_storage?;
             let result = exits.result?;
@@ -156,6 +362,7 @@ impl DemandedBytes {
         let effects = graph
             .insts
             .iter()
+            .filter(|inst| graph.inputs(inst.id).iter().any(|input| within(*input)))
             .filter(|inst| has_effect(inst))
             .flat_map(|inst| {
                 let read = |(input_idx, _): &(usize, &ValueId)| {
@@ -177,12 +384,16 @@ impl DemandedBytes {
             });
         let whole = |(value, mask)| (value, mask, crate::edge_fold::ALL);
         let passed = exits.passed.iter().copied();
-        let mut walk = crate::bytes::Walk::new(graph, None);
+        let mut walk = crate::bytes::Walk::new(graph, None).among(among);
         let roots = (returned.chain(exits.tails.iter().copied()))
             .chain(passed.clone().filter(|_| !exits.unread))
             .chain(effects);
         walk.grow(roots.map(whole));
-        let mut bytes = vec![0; graph.values.len()];
+        let unmeasured = among.map_or(0, |_| u64::MAX);
+        let mut bytes = vec![unmeasured; graph.values.len()];
+        for value in among.into_iter().flat_map(IdSet::iter) {
+            bytes[value.0 as usize] = 0;
+        }
         for (value, mask) in walk.bytes().iter() {
             if let Some(slot) = bytes.get_mut(value.0 as usize) {
                 *slot = match mask {
@@ -225,14 +436,8 @@ impl SSAFunction {
     ) -> EditPlan {
         let mut plan = EditPlan::new();
         let mut minting = crate::value_table::Minting::new(self.values());
-        for inst in &graph.insts {
-            let InstPayload::Op(SSAOp::Insert(insert)) = &inst.payload else {
-                continue;
-            };
+        for (inst, insert) in asked_inserts(graph) {
             let base = graph.var(insert.src);
-            if base.constant_bits().is_some() {
-                continue;
-            }
             let (Some(output), Some((_, lane))) = (
                 inst.output,
                 inserted_lane(graph.var(insert.value), graph.var(insert.position)),
@@ -281,6 +486,14 @@ mod tests {
         Varnode::new(SpaceId::Register, offset, size)
     }
 
+    fn register(offset: u64, size: u32) -> CanonicalStorageId {
+        CanonicalStorageId {
+            space: crate::CanonicalStorageSpace::Register,
+            offset,
+            size,
+        }
+    }
+
     fn x86_64_arch() -> crate::Arch {
         crate::Arch::new(x86_64_arch_spec())
     }
@@ -297,54 +510,90 @@ mod tests {
         arch
     }
 
-    /// `rcx = rdx; dl = 1; eax = zext(dl)`, then `exit`. (The copy is there
+    /// `rcx = rdx; dl = 1; eax = zext(dl)`, then `rest`. (The copy is there
     /// so the function touches all of RDX, which makes `dl` a lane of it.)
     /// Answers whether the INSERT that put `dl` into RDX was released from
     /// its base.
     fn released(exit: R2ILOp) -> bool {
-        let block = R2ILBlock {
-            addr: 0x1000,
+        released_before(vec![exit], None)
+    }
+
+    fn released_before(rest: Vec<R2ILOp>, next: Option<Vec<R2ILOp>>) -> bool {
+        let (function, graph) = lane_write(rest, next);
+        releases(&function, &graph, 0)
+    }
+
+    fn lane_write(rest: Vec<R2ILOp>, next: Option<Vec<R2ILOp>>) -> (SSAFunction, SsaGraph) {
+        let mut ops = vec![
+            R2ILOp::Copy {
+                dst: reg(0x8, 8),
+                src: reg(0x10, 8),
+            },
+            R2ILOp::Copy {
+                dst: reg(0x10, 1),
+                src: Varnode::constant(1, 1),
+            },
+            R2ILOp::IntZExt {
+                dst: reg(0, 4),
+                src: reg(0x10, 1),
+            },
+        ];
+        ops.extend(rest);
+        built(ops, next, &x86_64_arch())
+    }
+
+    fn built(
+        ops: Vec<R2ILOp>,
+        next: Option<Vec<R2ILOp>>,
+        arch: &crate::Arch,
+    ) -> (SSAFunction, SsaGraph) {
+        let block = |addr, ops| R2ILBlock {
+            addr,
             size: 8,
-            ops: vec![
-                R2ILOp::Copy {
-                    dst: reg(0x8, 8),
-                    src: reg(0x10, 8),
-                },
-                R2ILOp::Copy {
-                    dst: reg(0x10, 1),
-                    src: Varnode::constant(1, 1),
-                },
-                R2ILOp::IntZExt {
-                    dst: reg(0, 4),
-                    src: reg(0x10, 1),
-                },
-                exit,
-            ],
+            ops,
             ..R2ILBlock::default()
         };
-        let function = SSAFunction::from_blocks_raw(&[block], Some(&x86_64_arch())).expect("ssa");
+        let mut blocks = vec![block(0x1000, ops)];
+        blocks.extend(next.map(|ops| block(0x1008, ops)));
+        built_with(&blocks, arch, None)
+    }
+
+    fn built_with(
+        blocks: &[R2ILBlock],
+        arch: &crate::Arch,
+        calls: Option<&crate::rename::CallBoundaryConfig>,
+    ) -> (SSAFunction, SsaGraph) {
+        let function = SSAFunction::from_blocks_raw_with_policy_and_control(
+            crate::cfg::CFG::from_blocks(blocks).expect("cfg"),
+            Some(arch),
+            calls,
+            &[],
+            &crate::control::UncheckedSsaWorkControl,
+        )
+        .expect("ssa");
         assert!(
             function
                 .named_blocks()
                 .iter()
                 .flat_map(|block| block.ops())
                 .any(|op| matches!(op, SSAOp::Insert(_))),
-            "the byte write is an INSERT into RDX"
+            "the lane write is an INSERT into its register"
         );
         let graph = SsaGraph::from_function(&function);
-        let rax = crate::CanonicalStorageId {
-            space: crate::CanonicalStorageSpace::Register,
-            offset: 0,
-            size: 8,
-        };
-        let live_out = ReturnReach::over(&function, &graph, &[rax]);
-        if !exits_are_named(&function, &live_out) {
+        (function, graph)
+    }
+
+    /// Whether an INSERT gives up its base where a return hands back the 8 bytes at `result`.
+    fn releases(function: &SSAFunction, graph: &SsaGraph, result: u64) -> bool {
+        let live_out = ReturnReach::over(function, graph, &[register(result, 8)]);
+        if !returns_are_named(function, &live_out) {
             return false;
         }
-        let demand = DemandedBytes::of(&graph, &live_out, None);
-        !function
-            .release_undemanded_insert_bases(&graph, &demand)
-            .is_empty()
+        let Some(held) = held_at_exits(graph, &open_exits(function, |_| false)) else {
+            return false;
+        };
+        let demand = DemandedBytes::of_inserts(graph, &live_out, &held, None);
+        !(function.release_undemanded_insert_bases(graph, &demand)).is_empty()
     }
 
     #[test]
@@ -513,6 +762,55 @@ mod tests {
         assert_eq!(walk.closure().under.get(merged), Some(&0b11));
     }
 
+    /// `mov [rsi], rax; mov al, cl; mov rdx, rax; mov [rsi], rdx; ret`: what the INSERT's result
+    /// reaches is measured as the whole closure measures it, and every other value is stated whole.
+    #[test]
+    fn a_demand_asked_at_the_inserts_is_the_whole_demand_there() {
+        let copy = |dst, src| R2ILOp::Copy { dst, src };
+        let store = |val| R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: reg(0x30, 8),
+            val,
+            ordering: r2il::AccessOrdering::Plain,
+        };
+        let block = R2ILBlock {
+            addr: 0x1000,
+            size: 4,
+            ops: vec![
+                store(reg(0, 8)),
+                copy(reg(0, 1), reg(0x8, 1)),
+                copy(reg(0x10, 8), reg(0, 8)),
+                store(reg(0x10, 8)),
+                R2ILOp::Return {
+                    target: reg(0x288, 8),
+                },
+            ],
+            ..R2ILBlock::default()
+        };
+        let function = SSAFunction::from_blocks_raw(&[block], Some(&x86_64_arch())).expect("ssa");
+        let graph = SsaGraph::from_function(&function);
+        let live_out = ReturnReach::over(&function, &graph, &[]);
+        let asked = DemandedBytes::of_inserts(&graph, &live_out, &[], None);
+        let every = DemandedBytes::of(&graph, &live_out, &[], None);
+        let (reached, outside): (Vec<_>, Vec<_>) = (graph.values.iter().map(|value| value.id))
+            .partition(|value| {
+                let inst = graph.def_inst(*value).and_then(|inst| graph.op(inst));
+                matches!(inst, Some(SSAOp::Insert(_)))
+                    || inst.is_some_and(|op| {
+                        matches!(op, SSAOp::Copy { .. }) && graph.var(*value).size == 8
+                    })
+            });
+        assert_eq!(reached.len(), 2, "the INSERT and the copy of its result");
+        for value in reached {
+            assert_eq!(every.bytes(value), 0xff, "{}", graph.var(value));
+            assert_eq!(asked.bytes(value), 0xff, "{}", graph.var(value));
+        }
+        assert!(!outside.is_empty());
+        for value in outside {
+            assert_eq!(asked.bytes(value), u64::MAX, "{}", graph.var(value));
+        }
+    }
+
     /// A call that ends the body names its exit only where a statement proves its "never": none,
     /// or one only a walk derived, names none (D255, D384).
     #[test]
@@ -539,7 +837,11 @@ mod tests {
         let mut function = built.expect("ssa");
         let graph = SsaGraph::from_function(&function);
         let live_out = ReturnReach::stated(&function, &graph, &[]);
-        assert!(!exits_are_named(&function, &live_out));
+        assert!(!exits_are_named_beside(
+            &function,
+            &live_out,
+            &BTreeSet::new()
+        ));
         let closed = |never: &r2source::Never| crate::AssumedExits {
             sites: vec![crate::ExitSite {
                 block: 0x1000,
@@ -551,9 +853,17 @@ mod tests {
         let cited =
             r2source::Citation::runtime("runtime.gopanic").expect("the model names gopanic");
         function.record_assumed_exits(&closed(&r2source::Never::cited(cited)));
-        assert!(exits_are_named(&function, &live_out));
+        assert!(exits_are_named_beside(
+            &function,
+            &live_out,
+            &BTreeSet::new()
+        ));
         function.record_assumed_exits(&closed(&r2source::Never::unreached()));
-        assert!(!exits_are_named(&function, &live_out));
+        assert!(!exits_are_named_beside(
+            &function,
+            &live_out,
+            &BTreeSet::new()
+        ));
     }
 
     /// A predicated indirect jump leaves on one arm, whatever the block it continues to does: here
@@ -606,12 +916,75 @@ mod tests {
                 .get_block(0x1000)
                 .map(|block| block.terminator.clone());
             let live_out = ReturnReach::stated(&function, &SsaGraph::from_function(&function), &[]);
-            (terminator, exits_are_named(&function, &live_out))
+            (
+                terminator,
+                exits_are_named_beside(&function, &live_out, &BTreeSet::new()),
+            )
         };
         let exits = BlockTerminator::ConditionalExit { next: 0x1004 };
         assert_eq!(named(exit), (Some(exits), false));
         let falls = BlockTerminator::Fallthrough { next: 0x1004 };
         assert_eq!(named(vec![R2ILOp::Nop]), (Some(falls), true));
+    }
+
+    /// A return register the body never writes has no stated value, so no base is released.
+    #[test]
+    fn a_return_whose_value_is_not_named_releases_nothing() {
+        let returns = R2ILOp::Return {
+            target: reg(0x288, 8),
+        };
+        let (function, graph) = lane_write(vec![returns], None);
+        assert!(releases(&function, &graph, 0));
+        assert!(!releases(&function, &graph, 0x40));
+    }
+
+    /// The prepare stage's own step plans the release its demand allows.
+    #[test]
+    fn the_prepare_stage_releases_a_base_nothing_reads() {
+        let returns = R2ILOp::Return {
+            target: reg(0x288, 8),
+        };
+        let (function, graph) = lane_write(vec![returns], None);
+        let interface = crate::SourceFunctionInterface::new_exact(
+            b"lane-write".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            [],
+            crate::SourceFunctionReturn::Register {
+                storage: register(0, 8),
+            },
+            [],
+        )
+        .expect("an exact interface");
+        let context = crate::SourceMachineContext::from_blocks_with_interfaces(
+            &[],
+            Some(&x86_64_arch()),
+            Some(interface),
+            r2source::SourceMachineRoles::default(),
+            None,
+            Vec::new(),
+        );
+        assert!(!crate::function::release_undemanded_bytes(&function, &context, &graph).is_empty());
+    }
+
+    /// A lane written inside a wider register belongs to that register's extent.
+    #[test]
+    fn a_register_extent_covers_every_lane_of_it() {
+        let copy = |dst: Varnode, src: Varnode| R2ILOp::Copy { dst, src };
+        let (_, graph) = lane_write(
+            vec![
+                copy(reg(0x100, 16), reg(0x200, 16)),
+                copy(reg(0x104, 4), reg(0x204, 4)),
+                R2ILOp::Return {
+                    target: reg(0x288, 8),
+                },
+            ],
+            None,
+        );
+        let extents = register_extents(&graph);
+        for offset in [0x100, 0x200] {
+            let over = (extents.iter()).filter(|extent| extent.overlaps(register(offset + 4, 4)));
+            assert_eq!(over.collect::<Vec<_>>(), [&register(offset, 16)]);
+        }
     }
 
     /// The target of a jump out of the body may take RDX as an argument, and
@@ -621,5 +994,247 @@ mod tests {
         assert!(!released(R2ILOp::Branch {
             target: Varnode::new(SpaceId::Ram, 0x2000, 8),
         }));
+    }
+
+    fn overwrite() -> R2ILOp {
+        R2ILOp::Copy {
+            dst: reg(0x10, 8),
+            src: reg(0x8, 8),
+        }
+    }
+
+    /// The target of a jump finds only what each register holds there (D998).
+    #[test]
+    fn a_register_overwritten_before_a_jump_out_releases_its_lane_write() {
+        let jump = R2ILOp::Branch {
+            target: Varnode::new(SpaceId::Ram, 0x2000, 8),
+        };
+        assert!(released_before(vec![overwrite(), jump.clone()], None));
+        assert!(released_before(
+            vec![],
+            Some(vec![overwrite(), jump.clone()])
+        ));
+        assert!(!released_before(vec![], Some(vec![jump])));
+    }
+
+    /// A conditional exit finds the lane write its other path overwrites.
+    #[test]
+    fn a_register_overwritten_on_one_path_only_keeps_its_lane_write() {
+        let leave = R2ILOp::CBranch {
+            target: Varnode::new(SpaceId::Ram, 0x2000, 8),
+            cond: reg(0x8, 1),
+        };
+        let back = R2ILOp::Return {
+            target: reg(0x288, 8),
+        };
+        assert!(!released_before(vec![leave], Some(vec![overwrite(), back])));
+    }
+
+    /// A register's value whose place is not stated may be what the jump's target reads.
+    #[test]
+    fn a_value_without_a_place_releases_nothing_at_a_jump_out() {
+        let jump = R2ILOp::Branch {
+            target: Varnode::new(SpaceId::Ram, 0x2000, 8),
+        };
+        let (function, mut graph) = lane_write(vec![overwrite(), jump], None);
+        assert!(releases(&function, &graph, 0));
+        let insert = insert_value(&graph);
+        graph.values[insert.0 as usize].canonical_storage = None;
+        assert!(held_at_exits(&graph, &[0x1000]).is_none());
+        assert!(!releases(&function, &graph, 0));
+    }
+
+    /// A temporary is in no register, so the jump's target cannot read it.
+    #[test]
+    fn a_temporary_is_no_value_a_jump_out_hands_on() {
+        let temporary = R2ILOp::IntZExt {
+            dst: Varnode::new(SpaceId::Unique, 0x100, 4),
+            src: reg(0x10, 1),
+        };
+        let jump = R2ILOp::Branch {
+            target: Varnode::new(SpaceId::Ram, 0x2000, 8),
+        };
+        assert!(released_before(vec![temporary, overwrite(), jump], None));
+    }
+
+    /// `v<n>.d[lane] = x1`, then `rest`, in AArch64's register file; V0 takes an argument and a
+    /// callee keeps the low half of V8, and the jump's target reads either.
+    fn released_vector(n: u64, lane: u64, rest: Vec<R2ILOp>) -> bool {
+        let mut arch = ArchSpec::new("aarch64");
+        arch.addr_size = 8;
+        arch.add_register(RegisterDef::new("x0", 0x4000, 8));
+        arch.add_register(RegisterDef::new("x1", 0x4008, 8));
+        arch.add_register(RegisterDef::new("x30", 0x40f0, 8));
+        for (q, d, n) in [("q0", "d0", 0), ("q1", "d1", 1), ("q8", "d8", 8)] {
+            arch.add_register(RegisterDef::new(q, 0x5000 + 32 * n, 16));
+            arch.add_register(RegisterDef::new(d, 0x5000 + 32 * n, 8));
+        }
+        let at = 0x5000 + 32 * n;
+        let mut ops = vec![
+            R2ILOp::Copy {
+                dst: reg(0x5020, 16),
+                src: reg(at, 16),
+            },
+            R2ILOp::Copy {
+                dst: reg(at + 8 * lane, 8),
+                src: reg(0x4008, 8),
+            },
+        ];
+        ops.extend(rest);
+        let (function, graph) = built(ops, None, &crate::Arch::new(arch));
+        releases(&function, &graph, 0x4000)
+    }
+
+    #[test]
+    fn a_vector_lane_write_keeps_its_base_at_a_tail_jump() {
+        let jump = R2ILOp::Branch {
+            target: Varnode::new(SpaceId::Ram, 0x2000, 8),
+        };
+        for (n, lane) in [(0, 0), (0, 1), (8, 0), (8, 1)] {
+            let whole = |size| R2ILOp::Copy {
+                dst: reg(0x5000 + 32 * n, size),
+                src: reg(0x5020, size),
+            };
+            assert!(!released_vector(n, lane, vec![jump.clone()]));
+            assert!(released_vector(n, lane, vec![whole(16), jump.clone()]));
+            // With both halves written nothing of the old register is left.
+            assert!(released_vector(n, 1, vec![whole(8), jump.clone()]));
+        }
+    }
+
+    fn jump_out() -> R2ILOp {
+        R2ILOp::Branch {
+            target: Varnode::new(SpaceId::Ram, 0x2000, 8),
+        }
+    }
+
+    fn insert_value(graph: &SsaGraph) -> ValueId {
+        (graph.insts.iter())
+            .find(|inst| matches!(&inst.payload, InstPayload::Op(SSAOp::Insert(_))))
+            .and_then(|inst| inst.output)
+            .expect("the lane write's value")
+    }
+
+    /// A write of some of a register's bytes leaves the others for the jump's target.
+    #[test]
+    fn a_partial_overwrite_before_a_jump_out_keeps_the_lane_write() {
+        let other = R2ILOp::Copy {
+            dst: reg(0x11, 1),
+            src: reg(0x8, 1),
+        };
+        assert!(!released_before(vec![other, jump_out()], None));
+        // The same where the later write is a value of its own, narrower than the register.
+        let (function, mut graph) = lane_write(vec![overwrite(), jump_out()], None);
+        assert!(releases(&function, &graph, 0));
+        let value = (graph.values.iter_mut())
+            .filter(|value| {
+                let at = value.canonical_storage;
+                at.is_some_and(|at| (at.offset, at.size) == (0x10, 8))
+            })
+            .max_by_key(|value| value.id)
+            .expect("the overwrite's value");
+        value.canonical_storage = Some(crate::CanonicalStorageId::from_varnode(&reg(0x10, 1)));
+        assert!(!releases(&function, &graph, 0));
+    }
+
+    /// A loop whose header may jump out, whose body writes a lane of RDX, and whose other exit
+    /// overwrites RDX first. A convention prunes the header's merge of RDX, which nothing reads.
+    fn lane_write_in_a_loop(
+        calls: Option<&crate::rename::CallBoundaryConfig>,
+    ) -> (SSAFunction, SsaGraph) {
+        let branch = |target| R2ILOp::CBranch {
+            target: Varnode::new(SpaceId::Ram, target, 8),
+            cond: reg(0x8, 1),
+        };
+        let lane = R2ILOp::Copy {
+            dst: reg(0x10, 1),
+            src: Varnode::constant(1, 1),
+        };
+        let start = R2ILOp::Copy {
+            dst: reg(0, 8),
+            src: reg(0x8, 8),
+        };
+        let blocks = [
+            (0x1000, vec![start]),
+            (0x1008, vec![branch(0x2000)]),
+            (0x1010, vec![overwrite(), lane]),
+            (0x1018, vec![branch(0x1008)]),
+            (0x1020, vec![overwrite(), jump_out()]),
+        ]
+        .map(|(addr, ops)| R2ILBlock {
+            addr,
+            size: 8,
+            ops,
+            ..R2ILBlock::default()
+        });
+        built_with(&blocks, &x86_64_arch(), calls)
+    }
+
+    /// The latch is first walked for the exit that overwrites RDX, then again for the header's.
+    #[test]
+    fn a_lane_write_in_a_loop_keeps_its_base_for_the_exit_round_the_back_edge() {
+        let calls = crate::rename::CallBoundaryConfig::default();
+        let (function, graph) = lane_write_in_a_loop(Some(&calls));
+        let held = held_at_exits(&graph, &[0x1008, 0x1020]).expect("every value has a place");
+        let insert = insert_value(&graph);
+        assert!(held.iter().any(|(value, _)| *value == insert));
+        assert!(!releases(&function, &graph, 0));
+    }
+
+    /// Where the header merges RDX, the exit holds the merge, which reads the lane write.
+    #[test]
+    fn a_lane_write_in_a_loop_keeps_its_base_through_the_merge_an_exit_holds() {
+        let (function, graph) = lane_write_in_a_loop(None);
+        let held = held_at_exits(&graph, &[0x1008, 0x1020]).expect("every value has a place");
+        let insert = insert_value(&graph);
+        let merge = (graph.insts.iter())
+            .filter(|inst| matches!(inst.payload, InstPayload::Phi { .. }))
+            .filter_map(|inst| inst.output)
+            .find(|value| {
+                let at = graph
+                    .value(*value)
+                    .and_then(|value| value.canonical_storage);
+                at.is_some_and(|at| at.offset == 0x10)
+            })
+            .expect("the header's merge of RDX");
+        assert!(held.iter().any(|(value, _)| *value == merge));
+        assert!(held.iter().all(|(value, _)| *value != insert));
+        assert!(!releases(&function, &graph, 0));
+    }
+
+    /// A register a call leaves changed holds the call's value at the jump, not the lane write.
+    #[test]
+    fn a_register_a_call_writes_before_a_jump_out_releases_its_lane_write() {
+        let released = |clobbered| {
+            let call = R2ILOp::Call {
+                target: Varnode::new(SpaceId::Ram, 0x3000, 8),
+            };
+            let block = R2ILBlock {
+                addr: 0x1000,
+                size: 8,
+                ops: vec![
+                    R2ILOp::Copy {
+                        dst: reg(0x8, 8),
+                        src: reg(0x10, 8),
+                    },
+                    R2ILOp::Copy {
+                        dst: reg(0x10, 1),
+                        src: Varnode::constant(1, 1),
+                    },
+                    call,
+                    jump_out(),
+                ],
+                ..R2ILBlock::default()
+            };
+            let calls = crate::rename::CallBoundaryConfig {
+                clobbered,
+                ..Default::default()
+            };
+            let (function, graph) = built_with(&[block], &x86_64_arch(), Some(&calls));
+            releases(&function, &graph, 0)
+        };
+        let rdx = crate::CanonicalStorageId::from_varnode(&reg(0x10, 8));
+        assert!(released(vec![rdx]));
+        assert!(!released(Vec::new()));
     }
 }

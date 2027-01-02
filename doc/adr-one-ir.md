@@ -407,7 +407,7 @@ return boundary), and neither does any return of an interface that returns no
 register (`returns_no_register`); a value only such a return hands back is
 listed by `FunctionLiveOut` and now holds no range. Reads the certified call
 boundaries do not pass are left out (`unpassed_call_reads`). Where an exit
-hands registers to code outside the graph (`exits_are_named`) no demand is
+hands registers to code outside the graph (`exits_are_named_beside`) no demand is
 stated and every byte counts as needed. `DemandedBytes` is a dense `Vec<u64>` per value, where it was
 an `IdMap<ValueId, ByteMask>`: held across the liveness walk, the map cost
 15.7 MB of peak on pumasim 0x23fdf0 (+6.2%), the column costs nothing above
@@ -416,7 +416,10 @@ bytes where the ranges do not overlap or the two hold one content, the bytes
 both have read where they are slices of one location, every byte where they
 are two locations live at once; `O(segments of the two)`, no reader yet.
 `release_undemanded_bytes` keeps its standalone `DemandedBytes::of` over the
-graph before the release, where no value liveness exists.
+graph before the release, where no value liveness exists. At such an exit it demands, whole, every
+definition that reaches it in any register (`demand::held_at_exits`, D998): what an
+earlier write left in a register a later one fills is read by no target, so its base
+is released. One backward pass over the blocks with a set of registers each.
 
 Measured (Mac, release, median of 3, against 718a898b2; the range rule alone,
 with the `IdMap` column, read -0.05%, -0.18%, -0.02%, -0.03%): pumasim 0x23fdf0

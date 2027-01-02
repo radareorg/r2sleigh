@@ -231,15 +231,14 @@ impl Prepared {
     /// 3. Copy forwarding, so a copied value's readers are counted where they
     ///    are.
     /// 4. The demand pass: over a graph of the function as it now stands,
-    ///    plan the INSERT bases nothing reads; apply the plan and build the
-    ///    graph again only where it released one.
+    ///    plan the INSERT bases nothing reads; apply the plan and number the
+    ///    graph's values again only where it released one.
     /// 5. The prep facts, collected once, with the interface's frame
     ///    geometry where the context's ABI model holds it coherent.
     /// 6. The source's formals, materialised in the graph and installed in
     ///    the prep facts where they are exact.
     ///
-    /// `O(n)` per rewrite and per collection; the graph is built once, twice
-    /// for a function the demand pass changes.
+    /// `O(n)` per rewrite and per collection; the graph is built once.
     ///
     /// The sealed function validates as the prepared one did, and a function whose recovery or
     /// prep pass exhausted refuses here, so no seal-only reader sees partial facts.
@@ -255,15 +254,17 @@ impl Prepared {
         // copied value where they are, not where the copy was. It rewrites
         // reads to variables the validated function already defines.
         ir.forward_copies();
-        let mut graph = SsaGraph::from_function_with_storage(&ir);
+        let graph = SsaGraph::from_function_with_storage(&ir);
         // A lane write whose untouched bytes nothing reads does not read the
         // value it was written into (`demand`); releasing those bases changes
-        // an operand, so the graph is taken once more where it did.
+        // an operand, so the graph's values are numbered again where it did.
         let released = super::release_undemanded_bytes(&ir, machine_context, &graph);
-        if !released.is_empty() {
+        let mut graph = if released.is_empty() {
+            graph
+        } else {
             ir.apply_edits(released);
-            graph = SsaGraph::from_function_with_storage(&ir);
-        }
+            graph.renumbered(&ir)
+        };
         // The last edit is behind: the sealed function lives as long as the analysis.
         ir.shrink_to_fit();
         let mut prep = ir

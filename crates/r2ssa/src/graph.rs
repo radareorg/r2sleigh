@@ -781,7 +781,6 @@ pub(crate) fn value_index_of(values: &[GraphValue]) -> crate::dense::HashIndex {
     crate::dense::HashIndex::of(values.len(), |at| values[at as usize].var.index_hash())
 }
 
-/// The start of each value's run of uses, with a final entry for the total.
 /// The graph's values as the function's variables are first named: phis
 /// before operations, sources before the destination, block by block in
 /// order. Each variable is numbered once, in O(1), through the dense index
@@ -791,7 +790,6 @@ struct ValueNumbering<'f> {
     values: Vec<GraphValue>,
     by_var: Vec<Option<ValueId>>,
     def_of: Vec<Option<InstId>>,
-    uses_of: Vec<Vec<UseSite>>,
 }
 
 impl<'f> ValueNumbering<'f> {
@@ -801,7 +799,6 @@ impl<'f> ValueNumbering<'f> {
             values: Vec::new(),
             by_var: vec![None; function.values().len()],
             def_of: Vec::new(),
-            uses_of: Vec::new(),
         }
     }
 
@@ -826,7 +823,6 @@ impl<'f> ValueNumbering<'f> {
         });
         self.by_var[operand.0 as usize] = Some(id);
         self.def_of.push(None);
-        self.uses_of.push(Vec::new());
         id
     }
 
@@ -835,26 +831,53 @@ impl<'f> ValueNumbering<'f> {
         self.by_var[operand.0 as usize].expect("every operand is numbered before its payload")
     }
 
-    /// `inst` reads `inputs`, in order, and defines `output`.
-    fn record(&mut self, inst: InstId, inputs: &[ValueId], output: Option<ValueId>) {
-        for (input_idx, input) in inputs.iter().enumerate() {
-            self.uses_of[input.0 as usize].push(UseSite { inst, input_idx });
-        }
+    /// The value `phi`, which `inst` became, defines. A merge's storage is the phi's to state, a
+    /// cleared one included.
+    fn merge(&mut self, inst: InstId, phi: &crate::function::PhiNode<VarId>) -> ValueId {
+        let output = self.intern(phi.dst);
+        self.values[output.0 as usize].canonical_storage = phi.canonical_storage;
+        self.define(inst, Some(output));
+        output
+    }
+
+    /// `inst` defines `output`.
+    fn define(&mut self, inst: InstId, output: Option<ValueId>) {
         if let Some(output) = output {
             self.def_of[output.0 as usize] = Some(inst);
         }
     }
 }
 
-pub(crate) fn use_offsets_of(uses: &[Vec<UseSite>]) -> Vec<u32> {
-    let mut offsets = Vec::with_capacity(uses.len() + 1);
-    let mut total = 0u32;
-    for sites in uses {
-        offsets.push(total);
-        total += sites.len() as u32;
+/// Where each of `values` values is read, as offsets and sites grouped by value: the transpose of
+/// `inputs`, counted then placed in O(V + U), so a value's sites keep instruction then input order.
+fn uses_by_value(
+    values: usize,
+    inputs: &crate::dense::Csr<InstId, ValueId>,
+) -> (Vec<u32>, Vec<UseSite>) {
+    let reads = || {
+        (0..inputs.len() as u32).map(InstId).flat_map(|inst| {
+            let row = inputs.get(inst).iter().enumerate();
+            row.map(move |(input_idx, value)| (value.0 as usize, UseSite { inst, input_idx }))
+        })
+    };
+    let mut offsets = vec![0u32; values + 1];
+    for (value, _) in reads() {
+        offsets[value + 1] += 1;
     }
-    offsets.push(total);
-    offsets
+    for value in 0..values {
+        offsets[value + 1] += offsets[value];
+    }
+    let mut next = offsets.clone();
+    let unplaced = UseSite {
+        inst: InstId(0),
+        input_idx: 0,
+    };
+    let mut sites = vec![unplaced; offsets[values] as usize];
+    for (value, site) in reads() {
+        sites[next[value] as usize] = site;
+        next[value] += 1;
+    }
+    (offsets, sites)
 }
 
 impl SsaGraph {
@@ -939,13 +962,8 @@ impl SsaGraph {
                         .iter()
                         .map(|(_, value)| numbering.intern(*value)),
                 );
-                let output = numbering.intern(phi.dst);
-                // A merge's storage is the phi's to state, a cleared one included.
-                if let Some(value) = numbering.values.get_mut(output.0 as usize) {
-                    value.canonical_storage = phi.canonical_storage;
-                }
                 let inst_id = inputs.push_row(reads.iter().copied());
-                numbering.record(inst_id, &reads, Some(output));
+                let output = numbering.merge(inst_id, phi);
                 let predecessors = phi
                     .sources
                     .iter()
@@ -974,7 +992,7 @@ impl SsaGraph {
                 let output = op.dst().map(|dst| numbering.intern(*dst));
                 let payload = InstPayload::Op(op.map(&mut |operand| numbering.value_of(*operand)));
                 let inst_id = inputs.push_row(reads.iter().copied());
-                numbering.record(inst_id, &reads, output);
+                numbering.define(inst_id, output);
                 insts.push(GraphInst {
                     id: inst_id,
                     block: block_id,
@@ -990,61 +1008,101 @@ impl SsaGraph {
                 }
             }
         }
-        let ValueNumbering {
-            values,
-            by_var: value_by_var,
-            def_of,
-            uses_of,
-            ..
-        } = numbering;
-
         let entry = block_by_addr
             .get(&function.root())
             .copied()
             .unwrap_or(BlockId(0));
 
-        let formal_projections = function
-            .formal_projection_ids()
-            .filter_map(|(operand, storage)| {
-                value_by_var[operand.0 as usize].map(|value| (value, *storage))
-            })
-            .collect();
-        let formal_roots = function
-            .formal_root_ids()
-            .filter_map(|(operand, storage)| {
-                value_by_var[operand.0 as usize].map(|value| (value, *storage))
-            })
-            .collect();
         let entry_lanes = function
             .entry_lanes()
             .map(|(lane, root)| (function.var(lane).clone(), function.var(root).clone()))
             .collect();
-        let value_index = value_index_of(&values);
         let mut graph = Self {
             entry,
             block_order,
             blocks: blocks.into(),
             insts: insts.into(),
-            values: values.into(),
-            def_of,
+            values: Default::default(),
+            def_of: Vec::new(),
             inputs,
-            use_offsets: use_offsets_of(&uses_of),
-            use_sites: uses_of.into_iter().flatten().collect(),
-            value_of_var: value_by_var,
+            use_offsets: Vec::new(),
+            use_sites: Vec::new(),
+            value_of_var: Vec::new(),
             block_by_addr,
-            value_index,
+            value_index: Default::default(),
             inst_by_op,
             op_by_inst,
             runs_by_instruction: runs_by_instruction(&instructions),
             instructions,
-            formal_projections,
-            formal_roots,
+            formal_projections: Default::default(),
+            formal_roots: Default::default(),
             entry_lanes,
             entry_candidates: EntryCandidates::default(),
             walk_stops: WalkStops::default(),
         };
+        graph.read_values(function, numbering);
         graph.index_walks();
         graph
+    }
+
+    /// The graph built new over `function`, where an edit changed operands and no operation, place, result
+    /// or width: the places are kept and the values numbered anew (ROADMAP D1006). O(reads).
+    pub(crate) fn renumbered(mut self, function: &SSAFunction) -> Self {
+        let reads = self.use_sites.len();
+        // What is numbered anew goes first, so one numbering is held at the peak.
+        self.values = Default::default();
+        (self.def_of, self.value_of_var) = (Vec::new(), Vec::new());
+        (self.use_offsets, self.use_sites) = (Vec::new(), Vec::new());
+        self.inputs = crate::dense::Csr::with_capacity(0, 0);
+        self.value_index = Default::default();
+        let mut numbering = ValueNumbering::new(function);
+        let mut inputs = crate::dense::Csr::with_capacity(self.insts.len(), reads);
+        for block in function.blocks() {
+            for (_, phi) in block.sited_phis() {
+                let reads = phi.sources.iter().map(|(_, value)| *value);
+                let inst: InstId = inputs.push_row(reads.map(|value| numbering.intern(value)));
+                self.insts[inst.0 as usize].output = Some(numbering.merge(inst, phi));
+            }
+            for (_, op) in block.sited() {
+                let reads = op.sources().map(|value| numbering.intern(*value));
+                let inst: InstId = inputs.push_row(reads);
+                let output = op.dst().map(|dst| numbering.intern(*dst));
+                numbering.define(inst, output);
+                let held = &mut self.insts[inst.0 as usize];
+                held.output = output;
+                held.payload = InstPayload::Op(op.map(&mut |operand| numbering.value_of(*operand)));
+            }
+        }
+        self.inputs = inputs;
+        self.read_values(function, numbering);
+        self.entry_candidates = EntryCandidates::of(&self);
+        debug_assert!(
+            self == Self::from_function_with_storage(function),
+            "an operand edit moved more than the values"
+        );
+        self
+    }
+
+    /// Hold the values `numbering` named, and every index over them but the walks'.
+    fn read_values(&mut self, function: &SSAFunction, numbering: ValueNumbering<'_>) {
+        let ValueNumbering {
+            values,
+            by_var,
+            def_of,
+            ..
+        } = numbering;
+        let value = |operand: VarId| by_var[operand.0 as usize];
+        self.formal_projections = (function.formal_projection_ids())
+            .filter_map(|(operand, storage)| value(operand).map(|value| (value, *storage)))
+            .collect();
+        self.formal_roots = (function.formal_root_ids())
+            .filter_map(|(operand, storage)| value(operand).map(|value| (value, *storage)))
+            .collect();
+        self.value_index = value_index_of(&values);
+        (self.use_offsets, self.use_sites) = uses_by_value(values.len(), &self.inputs);
+        self.values = values.into();
+        self.def_of = def_of;
+        self.value_of_var = by_var;
     }
 
     /// Build what a reaching walk reads of the graph instead of scanning it (`EntryCandidates`,
