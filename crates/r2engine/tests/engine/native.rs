@@ -4172,6 +4172,70 @@ fn run_rendered(name: &str, units: &[&Rendered], harness: &str) {
     );
 }
 
+/// R10 as the caller left it where EDI is nonzero, its low byte written over; EAX is then CLEAR
+/// under `setne al`, `and`ed with it. Cleared by `xor`, EAX reads no other byte of R10.
+const fn masked_entry_register(clear: [u8; 2]) -> [u8; 57] {
+    [
+        0x85, 0xff, // 0x1000 test edi, edi
+        0x75, 0x03, // 0x1002 jne 0x1007
+        0x41, 0x89, 0xf2, // 0x1004 mov r10d, esi
+        0x83, 0xff, 0x31, // 0x1007 cmp edi, 0x31
+        0x0f, 0x95, 0xc1, // 0x100a setne cl
+        0x0f, 0xb6, 0xc9, // 0x100d movzx ecx, cl
+        0x41, 0x81, 0xe2, 0x00, 0xff, 0xff, 0xff, // 0x1010 and r10d, 0xffffff00
+        0x41, 0x09, 0xca, // 0x1017 or r10d, ecx
+        clear[0], clear[1], // 0x101a xor eax, eax, or mov eax, edi
+        0x81, 0xfe, 0xd0, 0x00, 0x00, 0x00, // 0x101c cmp esi, 0xd0
+        0x0f, 0x95, 0xc0, // 0x1022 setne al
+        0x44, 0x21, 0xd0, // 0x1025 and eax, r10d
+        0xc3, // 0x1028 ret
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 0x1029 nop
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 0x1031 nop
+    ]
+}
+
+/// A zero stands for an entry register only while no reader demands a byte of it: the text gives
+/// one result whatever stands there, and one reader of the bytes makes it a residual (D1007, D1012).
+#[test]
+fn a_zero_for_an_entry_register_gives_way_to_a_residual_once_a_reader_demands_it() {
+    const UNREAD: [u8; 57] = masked_entry_register([0x31, 0xc0]);
+    const DEMANDED: [u8; 57] = masked_entry_register([0x89, 0xf8]);
+    let demanded = rendered(&DEMANDED, "masked");
+    assert!(
+        demanded.contains("? (uint64_t)r2sleigh_residual_u64("),
+        "{demanded}"
+    );
+    assert!(!demanded.contains("? 0 :"), "{demanded}");
+
+    let mut unread = rendered(&UNREAD, "masked");
+    assert!(!unread.contains("r2sleigh_residual_u64("), "{unread}");
+    assert_eq!(unread.unit.matches("? 0 :").count(), 1, "{unread}");
+    let unit = unread.unit.clone();
+    for left in [
+        "0",
+        "0x100",
+        "0xffffff00",
+        "0x5a5a5a5a5a5a5a5a",
+        "UINT64_MAX",
+    ] {
+        unread.unit = unit.replace("? 0 :", &format!("? (uint64_t){left} :"));
+        run_rendered(
+            "masked",
+            &[&unread],
+            r#"int main(void) {
+    const uint32_t cases[] = {0, 1, 49, 208, 0xffffffff};
+    for (int i = 0; i < 25; i++) {
+        uint32_t edi = cases[i / 5], esi = cases[i % 5];
+        if (masked(edi, esi) != ((edi != 49) & (esi != 208))) {
+            return 1 + i;
+        }
+    }
+    return 0;
+}"#,
+        );
+    }
+}
+
 /// A repeated scan renders as the walk it is, and the walk is `strlen`.
 #[test]
 fn a_repeated_scan_renders_as_the_walk_it_is() {
