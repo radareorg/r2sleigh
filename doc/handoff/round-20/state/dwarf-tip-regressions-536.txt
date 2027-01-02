@@ -1,0 +1,387 @@
+REGRESSION: aarch64/O0/cjson globals.referenced: correct 42 -> 41
+REGRESSION: aarch64/O0/lua newly silent: locals.count: codebinK locals
+REGRESSION: aarch64/O0/mujs locals.count: correct 27 -> 25
+REGRESSION: aarch64/O0/mujs newly silent: locals.count: Dp_setDate locals
+REGRESSION: aarch64/O0/mujs newly silent: locals.count: Dp_setMilliseconds locals
+REGRESSION: aarch64/O0/mujs newly silent: locals.count: Dp_setUTCDate locals
+REGRESSION: aarch64/O0/mujs newly silent: locals.count: Dp_setUTCMilliseconds locals
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: D_parse parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: D_UTC parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_abs parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_acos parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_asin parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_atan2 parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_atan parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_ceil parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_cos parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_exp parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_floor parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_log parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_sin parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_sqrt parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Math_tan parameter 0
+REGRESSION: aarch64/O0/mujs newly silent: signature.param_type: Np_valueOf parameter 0
+REGRESSION: aarch64/O0/sdb control.loops: correct 745 -> 744
+REGRESSION: aarch64/O0/sdb control.switches: correct 781 -> 780
+REGRESSION: aarch64/O0/sdb globals.referenced: correct 71 -> 68
+REGRESSION: aarch64/O0/sdb signature.param_count: correct 797 -> 796
+REGRESSION: aarch64/O0/sdb struct.member: correct 64 -> 60
+REGRESSION: aarch64/O0/sqlite locals.count: correct 208 -> 206
+REGRESSION: aarch64/O0/sqlite newly silent: locals.count: sqlite3PagerSetMmapLimit locals
+REGRESSION: aarch64/O0/sqlite newly silent: locals.count: sqlite3WalReadFrame locals
+REGRESSION: aarch64/O0/sqlite newly silent: locals.count: vdbeSorterFlushPMA locals
+REGRESSION: aarch64/O2/sqlite globals.referenced: correct 145 -> 144
+REGRESSION: aarch64/O2/sqlite newly silent: struct.member: do_meta_command parameter 1->out
+REGRESSION: aarch64/O2/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2 parameter 1->lit
+REGRESSION: aarch64/O2/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2 parameter 1->sequences
+REGRESSION: aarch64/O2/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2 parameter 1->sequencesStart
+REGRESSION: aarch64/O2/zstd newly silent: struct.member: ZSTD_compressBlock_lazy_extDict parameter 1->lit
+REGRESSION: aarch64/O2/zstd newly silent: struct.member: ZSTD_compressBlock_lazy_extDict parameter 1->sequences
+REGRESSION: aarch64/O2/zstd newly silent: struct.member: ZSTD_compressBlock_lazy_extDict parameter 1->sequencesStart
+REGRESSION: aarch64/O2/zstd newly silent: struct.member: ZSTD_compressBlock_lazy parameter 1->lit
+REGRESSION: aarch64/O2/zstd newly silent: struct.member: ZSTD_compressBlock_lazy parameter 1->sequences
+REGRESSION: aarch64/O2/zstd newly silent: struct.member: ZSTD_compressBlock_lazy parameter 1->sequencesStart
+REGRESSION: aarch64/O3/sqlite globals.referenced: correct 249 -> 248
+REGRESSION: aarch64/O3/sqlite newly silent: struct.member: btreeOverwriteOverflowCell parameter 0->info.pPayload
+REGRESSION: aarch64/O3/sqlite newly silent: struct.member: pager_playback parameter 0->journalOff
+REGRESSION: aarch64/O3/sqlite struct.member: correct 1174 -> 1173
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2_dictMatchState parameter 1->lit
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2_dictMatchState parameter 1->sequences
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2_dictMatchState parameter 1->sequencesStart
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2_extDict parameter 1->lit
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2_extDict parameter 1->sequences
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2_extDict parameter 1->sequencesStart
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2 parameter 1->lit
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2 parameter 1->sequences
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2 parameter 1->sequencesStart
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy_extDict parameter 1->lit
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy_extDict parameter 1->sequences
+REGRESSION: aarch64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy_extDict parameter 1->sequencesStart
+REGRESSION: x86-64/O0/cjson globals.referenced: correct 40 -> 35
+REGRESSION: x86-64/O0/lua locals.count: correct 57 -> 45
+REGRESSION: x86-64/O0/lua newly silent: locals.count: codeextraarg locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: dumpInt locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: fullgen locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: loadString locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: lua_getfield locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: luaL_addstring locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: luaL_checklstring locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: luaL_checkudata locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: lua_setfield locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: lua_warning locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: math_atan locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: tag_error locals
+REGRESSION: x86-64/O0/lua newly silent: locals.count: writer locals
+REGRESSION: x86-64/O0/lua newly silent: locals.slot_type: luaK_goiffalse local pc at -12
+REGRESSION: x86-64/O0/lua newly silent: locals.slot_type: luaK_goiftrue local pc at -12
+REGRESSION: x86-64/O0/lua newly silent: signature.param_type: luaK_concat parameter 0
+REGRESSION: x86-64/O0/md4c newly silent: signature.param_type: leave_block_callback parameter 2
+REGRESSION: x86-64/O0/miniz locals.count: correct 11 -> 9
+REGRESSION: x86-64/O0/miniz newly silent: locals.count: mz_zip_writer_init_from_reader locals
+REGRESSION: x86-64/O0/miniz newly silent: locals.count: mz_zip_writer_init locals
+REGRESSION: x86-64/O0/mujs locals.count: correct 30 -> 23
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setDate locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setFullYear locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setHours locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setMilliseconds locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setMinutes locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setMonth locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setSeconds locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setUTCDate locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setUTCFullYear locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setUTCHours locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setUTCMilliseconds locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setUTCMinutes locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setUTCMonth locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Dp_setUTCSeconds locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: D_UTC locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: emitarg locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: jsB_Boolean locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: jsB_new_Boolean locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: jsB_new_Date locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: js_tonumber locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: js_toobject locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: js_tostring locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: js_unref locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Math_atan2 locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.count: Math_pow locals
+REGRESSION: x86-64/O0/mujs newly silent: locals.slot_type: escaperegexp local n at -36
+REGRESSION: x86-64/O0/mujs newly silent: signature.param_type: D_parse parameter 0
+REGRESSION: x86-64/O0/mujs newly silent: signature.param_type: Dp_setDate parameter 0
+REGRESSION: x86-64/O0/mujs newly silent: signature.param_type: Dp_setMilliseconds parameter 0
+REGRESSION: x86-64/O0/mujs newly silent: signature.param_type: Dp_setUTCDate parameter 0
+REGRESSION: x86-64/O0/mujs newly silent: signature.param_type: Dp_setUTCMilliseconds parameter 0
+REGRESSION: x86-64/O0/mujs newly silent: signature.param_type: D_UTC parameter 0
+REGRESSION: x86-64/O0/mujs newly silent: signature.param_type: jsB_new_Date parameter 0
+REGRESSION: x86-64/O0/mujs newly silent: signature.param_type: jsB_parseFloat parameter 0
+REGRESSION: x86-64/O0/mujs newly silent: signature.param_type: Math_atan2 parameter 0
+REGRESSION: x86-64/O0/mujs newly silent: signature.param_type: Math_pow parameter 0
+REGRESSION: x86-64/O0/parson locals.count: correct 8 -> 6
+REGRESSION: x86-64/O0/parson newly silent: locals.count: json_object_remove locals
+REGRESSION: x86-64/O0/parson newly silent: locals.count: parson_strdup locals
+REGRESSION: x86-64/O0/sdb locals.count: correct 90 -> 75
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: CWISS_RawTable_destroy locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: ht_pp_new_opt locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: ht_up_new_opt locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: main locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: sdb_array_pop locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: sdb_ht_delete locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: sdb_ht_find locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: sdb_ht_insert_kvp locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: sdb_ptr_get locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: set_p_add locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: set_p_delete locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: set_u_add locals
+REGRESSION: x86-64/O0/sdb newly silent: locals.count: set_u_delete locals
+REGRESSION: x86-64/O0/sqlite globals.referenced: correct 581 -> 580
+REGRESSION: x86-64/O0/sqlite locals.count: correct 200 -> 185
+REGRESSION: x86-64/O0/sqlite locals.slot_type: correct 106 -> 104
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: changes locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: expertColumn locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: last_insert_rowid locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: pcache1Fetch locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3BtreeBeginStmt locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3_create_collation_v2 locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3DeleteTableGeneric locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3ExprIsConstantOrFunction locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3FixExpr locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3FixSelect locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3PagerRekey locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3PcacheOpen locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3_result_zeroblob locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3_str_appendall locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3VdbeSetP4KeyInfo locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: sqlite3WithDeleteGeneric locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: statAccumDestructor locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: total_changes locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: unixUnlock locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.count: vdbeSorterFlushPMA locals
+REGRESSION: x86-64/O0/sqlite newly silent: locals.slot_type: exprAnalyzeOrTerm local pLeft at -128
+REGRESSION: x86-64/O0/sqlite newly silent: locals.slot_type: lengthFunc local z0 at -16
+REGRESSION: x86-64/O0/sqlite newly silent: locals.slot_type: seriesColumn local x at -24
+REGRESSION: x86-64/O0/sqlite newly silent: locals.slot_type: sqlite3VdbeMemTranslate local len at -48
+REGRESSION: x86-64/O0/sqlite newly silent: signature.param_type: changes parameter 0
+REGRESSION: x86-64/O0/sqlite newly silent: signature.param_type: last_insert_rowid parameter 0
+REGRESSION: x86-64/O0/sqlite newly silent: signature.param_type: total_changes parameter 0
+REGRESSION: x86-64/O0/xxhash locals.count: correct 21 -> 19
+REGRESSION: x86-64/O0/xxhash newly silent: locals.count: XXH128 locals
+REGRESSION: x86-64/O0/xxhash newly silent: locals.count: XXH3_128bits_update locals
+REGRESSION: x86-64/O0/zstd locals.count: correct 307 -> 305
+REGRESSION: x86-64/O0/zstd newly silent: control.loops: ZSTD_buildSeqStore loops
+REGRESSION: x86-64/O0/zstd newly silent: control.loops: ZSTD_compress_advanced loops
+REGRESSION: x86-64/O0/zstd newly silent: control.loops: ZSTD_compressBegin_advanced_internal loops
+REGRESSION: x86-64/O0/zstd newly silent: control.loops: ZSTDMT_compressionJob loops
+REGRESSION: x86-64/O0/zstd newly silent: control.loops: ZSTDMT_initCStream_internal loops
+REGRESSION: x86-64/O0/zstd newly silent: control.loops: ZSTD_resetCCtx_internal loops
+REGRESSION: x86-64/O0/zstd newly silent: locals.count: ZSTD_buildSeqStore locals
+REGRESSION: x86-64/O0/zstd newly silent: locals.count: ZSTD_compress_advanced locals
+REGRESSION: x86-64/O0/zstd newly silent: locals.count: ZSTD_compressBegin_advanced_internal locals
+REGRESSION: x86-64/O0/zstd newly silent: locals.count: ZSTD_compressBegin_usingCDict locals
+REGRESSION: x86-64/O0/zstd newly silent: locals.count: ZSTD_compress_usingCDict_advanced locals
+REGRESSION: x86-64/O0/zstd newly silent: locals.count: ZSTD_compress_usingCDict locals
+REGRESSION: x86-64/O0/zstd newly silent: locals.count: ZSTDMT_compressionJob locals
+REGRESSION: x86-64/O0/zstd newly silent: locals.count: ZSTDMT_expandSeqPool locals
+REGRESSION: x86-64/O0/zstd newly silent: locals.count: ZSTDMT_initCStream_internal locals
+REGRESSION: x86-64/O0/zstd newly silent: locals.count: ZSTD_resetCCtx_internal locals
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_count: ZSTD_compress_usingCDict_advanced parameters
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_buildSeqStore parameter 0
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_buildSeqStore parameter 1
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_compressBegin_advanced_internal parameter 0
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_compressBegin_advanced_internal parameter 1
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_compressBegin_advanced_internal parameter 5
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_compressBegin_advanced_internal parameter 6
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_compress_usingCDict parameter 0
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_compress_usingCDict parameter 1
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_compress_usingCDict parameter 3
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_compress_usingCDict parameter 5
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_findFrameSizeInfo parameter 1
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTDMT_compressionJob parameter 0
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_resetCCtx_internal parameter 0
+REGRESSION: x86-64/O0/zstd newly silent: signature.param_type: ZSTD_resetCCtx_internal parameter 1
+REGRESSION: x86-64/O2/lodepng newly silent: struct.member: lodepng_encode parameter 5->info_png.background_b
+REGRESSION: x86-64/O2/lodepng newly silent: struct.member: lodepng_encode parameter 5->info_png.background_g
+REGRESSION: x86-64/O2/lodepng newly silent: struct.member: lodepng_encode parameter 5->info_png.background_r
+REGRESSION: x86-64/O2/lodepng struct.member: correct 90 -> 87
+REGRESSION: x86-64/O2/lua newly silent: signature.param_type: lua_gc parameter 0
+REGRESSION: x86-64/O2/lua newly silent: signature.param_type: lua_gc parameter 1
+REGRESSION: x86-64/O2/lua newly silent: signature.return: lua_gc return
+REGRESSION: x86-64/O2/lua struct.member: correct 295 -> 294
+REGRESSION: x86-64/O2/miniz newly silent: struct.member: tdefl_compress parameter 0->m_pLZ_code_buf
+REGRESSION: x86-64/O2/miniz struct.member: correct 192 -> 191
+REGRESSION: x86-64/O2/mujs newly silent: signature.param_type: jsR_defproperty parameter 2
+REGRESSION: x86-64/O2/mujs newly silent: signature.param_type: jsR_setproperty parameter 2
+REGRESSION: x86-64/O2/mujs newly silent: signature.param_type: jsV_tonumber parameter 0
+REGRESSION: x86-64/O2/mujs newly silent: signature.param_type: jsV_tonumber parameter 1
+REGRESSION: x86-64/O2/mujs newly silent: signature.param_type: jsV_toobject parameter 0
+REGRESSION: x86-64/O2/mujs newly silent: signature.param_type: statement parameter 0
+REGRESSION: x86-64/O2/mujs newly silent: signature.param_type: unary parameter 0
+REGRESSION: x86-64/O2/mujs newly silent: signature.return: jsV_toobject return
+REGRESSION: x86-64/O2/mujs newly silent: signature.return: statement return
+REGRESSION: x86-64/O2/mujs newly silent: signature.return: unary return
+REGRESSION: x86-64/O2/mujs newly silent: struct.member: statement parameter 0->gcast
+REGRESSION: x86-64/O2/mujs newly silent: struct.member: statement parameter 0->lasttoken
+REGRESSION: x86-64/O2/mujs newly silent: struct.member: statement parameter 0->lexline
+REGRESSION: x86-64/O2/mujs newly silent: struct.member: unary parameter 0->gcast
+REGRESSION: x86-64/O2/mujs newly silent: struct.member: unary parameter 0->lasttoken
+REGRESSION: x86-64/O2/mujs newly silent: struct.member: unary parameter 0->lexline
+REGRESSION: x86-64/O2/mujs newly silent: struct.member: unary parameter 0->newline
+REGRESSION: x86-64/O2/parson newly silent: signature.param_type: parse_value parameter 0
+REGRESSION: x86-64/O2/sdb globals.referenced: correct 31 -> 29
+REGRESSION: x86-64/O2/zstd newly silent: signature.param_count: ZSTD_compress_advanced parameters
+REGRESSION: x86-64/O2/zstd newly silent: signature.param_count: ZSTD_compressBegin_advanced parameters
+REGRESSION: x86-64/O2/zstd newly silent: signature.param_type: HUF_decompress1X_DCtx_wksp parameter 0
+REGRESSION: x86-64/O2/zstd newly silent: signature.param_type: HUF_decompress1X_DCtx_wksp parameter 3
+REGRESSION: x86-64/O2/zstd newly silent: signature.param_type: HUF_decompress1X_DCtx_wksp parameter 5
+REGRESSION: x86-64/O2/zstd newly silent: signature.param_type: ZSTD_CCtx_init_compressStream2 parameter 0
+REGRESSION: x86-64/O2/zstd newly silent: signature.param_type: ZSTD_resetCCtx_internal parameter 0
+REGRESSION: x86-64/O2/zstd newly silent: signature.param_type: ZSTD_resetCCtx_internal parameter 1
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->cdict
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->customMem.opaque
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->frameEnded
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->localDict.cdict
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->localDict.dict
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->prefixDict.dict
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->requestedParams.searchForExternalRepcodes
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->streamStage
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->appliedParams.extSeqProdFunc
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->appliedParams.fParams.contentSizeFlag
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->appliedParams.ldmParams.hashRateLog
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->appliedParams.ldmParams.windowLog
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->appliedParams.searchForExternalRepcodes
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.prefetchCDictTables
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.window.base
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.window.nextSrc
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.nextCBlock
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.prevCBlock
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->customMem.customAlloc
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->customMem.customFree
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->customMem.opaque
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->entropyWorkspace
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->externSeqStore.seq
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->extSeqBuf
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->inBuff
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->initialized
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->isFirstBlock
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmSequences
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.bucketOffsets
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.hashTable
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.window.dictBase
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.window.dictLimit
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.window.lowLimit
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.window.nbOverflowCorrections
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->outBuff
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->seqStore.litStart
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->seqStore.llCode
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->seqStore.mlCode
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->seqStore.ofCode
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->seqStore.sequencesStart
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.allocStart
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.initOnceStart
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.objectEnd
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.tableEnd
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.tableValidEnd
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.workspaceEnd
+REGRESSION: x86-64/O2/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 1->searchForExternalRepcodes
+REGRESSION: x86-64/O3/lodepng newly silent: struct.member: lodepng_encode parameter 5->info_png.background_b
+REGRESSION: x86-64/O3/lodepng newly silent: struct.member: lodepng_encode parameter 5->info_png.background_g
+REGRESSION: x86-64/O3/lodepng newly silent: struct.member: lodepng_encode parameter 5->info_png.background_r
+REGRESSION: x86-64/O3/lodepng struct.member: correct 100 -> 97
+REGRESSION: x86-64/O3/lua newly silent: signature.param_type: lua_gc parameter 0
+REGRESSION: x86-64/O3/lua newly silent: signature.param_type: lua_gc parameter 1
+REGRESSION: x86-64/O3/lua newly silent: signature.return: lua_gc return
+REGRESSION: x86-64/O3/mujs newly silent: signature.param_type: jsV_toobject parameter 0
+REGRESSION: x86-64/O3/mujs newly silent: signature.param_type: statement parameter 0
+REGRESSION: x86-64/O3/mujs newly silent: signature.param_type: unary parameter 0
+REGRESSION: x86-64/O3/mujs newly silent: signature.return: jsV_toobject return
+REGRESSION: x86-64/O3/mujs newly silent: signature.return: statement return
+REGRESSION: x86-64/O3/mujs newly silent: signature.return: unary return
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: statement parameter 0->actx
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: statement parameter 0->alloc
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: statement parameter 0->gcast
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: statement parameter 0->lasttoken
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: statement parameter 0->lexline
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: unary parameter 0->actx
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: unary parameter 0->alloc
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: unary parameter 0->gcast
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: unary parameter 0->lasttoken
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: unary parameter 0->lexline
+REGRESSION: x86-64/O3/mujs newly silent: struct.member: unary parameter 0->newline
+REGRESSION: x86-64/O3/sbase-uniq newly silent: signature.param_type: main parameter 1
+REGRESSION: x86-64/O3/sqlite globals.referenced: correct 784 -> 783
+REGRESSION: x86-64/O3/zstd newly silent: signature.param_type: ZSTD_CCtx_init_compressStream2 parameter 0
+REGRESSION: x86-64/O3/zstd newly silent: signature.param_type: ZSTD_compressBlock parameter 1
+REGRESSION: x86-64/O3/zstd newly silent: signature.param_type: ZSTD_DCtx_loadDictionary_byReference parameter 1
+REGRESSION: x86-64/O3/zstd newly silent: signature.param_type: ZSTD_DCtx_refPrefix parameter 1
+REGRESSION: x86-64/O3/zstd newly silent: signature.param_type: ZSTD_initDStream_usingDict parameter 1
+REGRESSION: x86-64/O3/zstd newly silent: signature.param_type: ZSTD_resetCCtx_internal parameter 0
+REGRESSION: x86-64/O3/zstd newly silent: signature.param_type: ZSTD_resetCCtx_internal parameter 1
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->cdict
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->customMem.opaque
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->frameEnded
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->localDict.cdict
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->localDict.dict
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->prefixDict.dict
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->requestedParams.searchForExternalRepcodes
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_CCtx_init_compressStream2 parameter 0->streamStage
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2_extDict parameter 1->lit
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2_extDict parameter 1->sequences
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy2_extDict parameter 1->sequencesStart
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy_extDict parameter 1->lit
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy_extDict parameter 1->sequences
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_compressBlock_lazy_extDict parameter 1->sequencesStart
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->appliedParams.extSeqProdFunc
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->appliedParams.fParams.contentSizeFlag
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->appliedParams.ldmParams.hashRateLog
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->appliedParams.ldmParams.windowLog
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->appliedParams.searchForExternalRepcodes
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.chainTable
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.dictMatchState
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.hashTable
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.hashTable3
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.lazySkipping
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.opt.litFreq
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.opt.litLengthFreq
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.opt.matchLengthFreq
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.opt.matchTable
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.opt.offCodeFreq
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.opt.priceTable
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.prefetchCDictTables
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.tagTable
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.window.base
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.window.dictBase
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.window.dictLimit
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.window.lowLimit
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.window.nbOverflowCorrections
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.matchState.window.nextSrc
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.nextCBlock
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->blockState.prevCBlock
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->customMem.customAlloc
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->customMem.customFree
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->customMem.opaque
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->entropyWorkspace
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->externSeqStore.seq
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->extSeqBuf
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->inBuff
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->initialized
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->isFirstBlock
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmSequences
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.bucketOffsets
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.hashTable
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.window.dictBase
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.window.dictLimit
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.window.lowLimit
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->ldmState.window.nbOverflowCorrections
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->outBuff
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->seqStore.litStart
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->seqStore.llCode
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->seqStore.mlCode
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->seqStore.ofCode
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->seqStore.sequencesStart
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.allocStart
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.initOnceStart
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.objectEnd
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.tableEnd
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.tableValidEnd
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 0->workspace.workspaceEnd
+REGRESSION: x86-64/O3/zstd newly silent: struct.member: ZSTD_resetCCtx_internal parameter 1->searchForExternalRepcodes
+REGRESSION: x86-64/O3/zstd signature.param_type: correct 222 -> 220

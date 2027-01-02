@@ -1,0 +1,23 @@
+# Approximates confident-defaults.md's WILDCARD_OVER_OP (the D835/D836 class): a `_` arm in a match whose
+# other arms name SSAOp/R2ILOp variants, outside op.rs/opcode.rs and outside #[cfg(test)] modules.
+id: wildcard-over-op
+language: rust
+rule:
+  kind: match_arm
+  has:
+    field: pattern
+    regex: '^_$'
+  inside:
+    kind: match_block
+    has:
+      kind: match_arm
+      has:
+        field: pattern
+        regex: '\b(SSAOp|R2ILOp)::'
+  not:
+    inside:
+      stopBy: end
+      kind: mod_item
+      follows:
+        kind: attribute_item
+        regex: 'cfg\(test\)'

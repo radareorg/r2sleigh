@@ -1,0 +1,19 @@
+# Broad trend count: every Option/Result defaulting combinator in analysis crates' non-test code.
+# FACT_DEFAULT (D836, Deny) already holds the typed subset (Known/evidence values) at 0.
+id: fact-defaulting
+language: rust
+rule:
+  kind: call_expression
+  has:
+    field: function
+    kind: field_expression
+    has:
+      field: field
+      regex: '^(unwrap_or|unwrap_or_default|unwrap_or_else|map_or|map_or_else|is_none_or)$'
+  not:
+    inside:
+      stopBy: end
+      kind: mod_item
+      follows:
+        kind: attribute_item
+        regex: 'cfg\(test\)'
