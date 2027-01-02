@@ -68,6 +68,7 @@ pub mod name;
 mod naming;
 pub use naming::frame_object_name;
 mod frame_layout;
+mod lane_merge;
 pub mod natural_loops;
 pub(crate) mod obligation;
 pub(crate) mod op;

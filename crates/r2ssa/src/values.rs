@@ -12,10 +12,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::dense::{Csr, DenseId};
+use crate::dense::{Csr, DenseId, IdMap};
 use crate::fixpoint::{Evaluated, Step, Wto};
 use crate::graph::{BlockId, GraphInst, SsaGraph};
 use crate::op::SSAOp;
+use crate::reload::{Join, Reloads};
 use crate::strided::StridedInterval;
 use crate::{InstPayload, ValueId};
 
@@ -342,7 +343,8 @@ struct Guards {
     envs: Vec<Env>,
     /// Each block's environment, by [`BlockId`].
     env_of: Vec<u32>,
-    /// Each tested edge into a block with phis, `(to, from)` ascending, with its environment.
+    /// Each tested edge into a block with phis or a load its edges bring, `(to, from)` ascending,
+    /// with its environment.
     edges: Vec<((BlockId, BlockId), u32)>,
 }
 
@@ -354,6 +356,7 @@ impl Guards {
         function: crate::semantic::BuildFacts<'_>,
         predicates: &crate::semantic::PredicateFacts,
         class: &[ValueId],
+        joins: &[Join],
     ) -> Self {
         let mut guards = Self {
             envs: Vec::new(),
@@ -398,11 +401,15 @@ impl Guards {
                 false => guards.push(inherited, at, tests),
             };
         }
+        let mut merges = vec![false; graph.blocks.len()];
+        (joins.iter()).for_each(|join| merges[join.block.0 as usize] = true);
         for target in graph.blocks.iter() {
             let has_phis = (target.insts.iter())
                 .filter_map(|inst| graph.inst(*inst))
                 .any(|inst| matches!(inst.payload, InstPayload::Phi { .. }));
-            if has_phis && predicates.block_assumptions.contains_key(&target.addr) {
+            if (has_phis || merges[target.id.0 as usize])
+                && predicates.block_assumptions.contains_key(&target.addr)
+            {
                 guards.edges_into(graph, function, target, &tests_from);
             }
         }
@@ -501,10 +508,16 @@ fn solve_counted(
 ) -> (ValueRanges, crate::fixpoint::Meter) {
     // Environments are keyed by copy class: what a branch proves of a value it proves of its copies.
     let mut class = crate::view::class_values(graph, prep.map(|facts| &facts.views));
-    let reloads = crate::reload::reloads(graph, prep);
+    let Reloads {
+        rereads: reloads,
+        mut joins,
+    } = crate::reload::reloads(graph, function.domtree(), prep);
     crate::reload::unite_classes(&mut class, &reloads);
+    let (lanes, merged) = crate::lane_merge::Lanes::of(graph, function.domtree());
+    crate::reload::unite_classes(&mut class, &lanes.same(graph));
+    joins.extend(merged);
     let extended = zero_extended(graph, &class);
-    let guards = Guards::of(graph, function, predicates, &class);
+    let guards = Guards::of(graph, function, predicates, &class, &joins);
     let state = (graph.values.iter())
         .map(|value| {
             let width = width_of(value.var.size);
@@ -520,6 +533,16 @@ fn solve_counted(
         class: &class,
         extended: &extended,
         reloads: &reloads,
+        merged: (joins.iter())
+            .map(|join| StridedInterval::bottom(width_of(graph.var(join.readers[0]).size)))
+            .collect(),
+        join_of: (joins.iter().enumerate())
+            .flat_map(|(at, join)| join.readers.iter().map(move |read| (*read, at)))
+            .fold(IdMap::new(graph.values.len()), |mut of, (read, at)| {
+                of.insert(read, at);
+                of
+            }),
+        joins: &joins,
         held: vec![None; guards.envs.len()],
         guards: &guards,
         state,
@@ -555,7 +578,7 @@ fn solve_counted(
             (ranges, meter)
         }
         Err(stop) => {
-            let refusal = refused(graph, &guards, stop);
+            let refusal = refused(graph, &guards, &joins, stop);
             let ranges = unsolved(graph, class, refusal);
             (ranges, crate::fixpoint::Meter::default())
         }
@@ -566,6 +589,7 @@ fn solve_counted(
 fn refused(
     graph: &SsaGraph,
     guards: &Guards,
+    joins: &[Join],
     stop: crate::fixpoint::Unsettled<BlockId, Cell>,
 ) -> RangeRefusal {
     use crate::fixpoint::Unsettled;
@@ -578,7 +602,10 @@ fn refused(
                 value: inst.output,
             },
             None => RangeRefusal::ReadBeforeWriter {
-                block: guards.envs[cell.index() - graph.insts.len()].block,
+                block: match guards.envs.get(cell.index() - graph.insts.len()) {
+                    Some(env) => env.block,
+                    None => joins[cell.index() - graph.insts.len() - guards.envs.len()].block,
+                },
                 value: None,
             },
         },
@@ -604,12 +631,17 @@ fn unsolved(graph: &SsaGraph, class: Vec<ValueId>, refusal: RangeRefusal) -> Val
     }
 }
 
-/// One value-range solve: each instruction's cell, then each guard environment's after them.
+/// One value-range solve: each instruction's cell, then each guard environment's, then each join's.
 struct Solve<'a> {
     graph: &'a SsaGraph,
     class: &'a [ValueId],
     extended: &'a [(ValueId, ValueId)],
-    reloads: &'a crate::dense::IdMap<ValueId, ValueId>,
+    reloads: &'a IdMap<ValueId, ValueId>,
+    joins: &'a [Join],
+    /// The join each value reads, where it reads one.
+    join_of: IdMap<ValueId, usize>,
+    /// What each join's word can be.
+    merged: Vec<StridedInterval>,
     guards: &'a Guards,
     state: Vec<StridedInterval>,
     held: Vec<Option<Held>>,
@@ -617,7 +649,12 @@ struct Solve<'a> {
 
 impl Solve<'_> {
     fn cell_count(&self) -> usize {
-        self.graph.insts.len() + self.guards.envs.len()
+        self.graph.insts.len() + self.guards.envs.len() + self.joins.len()
+    }
+
+    /// The cell of a join's word, a merge of memory as a phi is one of a register.
+    fn mu(&self, join: usize) -> Cell {
+        Cell((self.graph.insts.len() + self.guards.envs.len() + join) as u32)
     }
 
     fn pi(&self, env: u32) -> Cell {
@@ -632,13 +669,16 @@ impl Solve<'_> {
         }
     }
 
-    /// Each environment's cell first in its block, then the block's defining instructions.
+    /// Each environment's cell first in its block, then each join's, then the block's defining instructions.
     fn cells(&self) -> Csr<BlockId, Cell> {
         let graph = self.graph;
         let mut cells = Csr::<BlockId, Cell>::with_capacity(graph.blocks.len(), self.cell_count());
         let mut by_block = vec![Vec::new(); graph.blocks.len()];
         for (env, Env { block, .. }) in self.guards.envs.iter().enumerate() {
             by_block[block.0 as usize].push(self.pi(env as u32));
+        }
+        for (at, join) in self.joins.iter().enumerate() {
+            by_block[join.block.0 as usize].push(self.mu(at));
         }
         for (block, row) in graph.blocks.iter().zip(&mut by_block) {
             let defining = (block.insts.iter())
@@ -676,6 +716,21 @@ impl Solve<'_> {
         let narrows = self.env_reads(&mut pairs);
         let narrowed = |env: u32, value: ValueId| narrows.holds(env, class_of(self.class, value));
         let defined = |value: ValueId| graph.def_inst(value).map(|inst| Cell(inst.0));
+        for (at, join) in self.joins.iter().enumerate() {
+            let to = self.mu(at);
+            for (from, load) in &join.sources {
+                let env = self.guards.along(*from, join.block);
+                let tested = (env != NO_ENV && narrowed(env, *load)).then(|| self.pi(env));
+                pairs.extend(
+                    defined(*load)
+                        .into_iter()
+                        .chain(tested)
+                        .map(|from| (from, to)),
+                );
+            }
+            let readers = join.readers.iter().copied().filter_map(defined);
+            pairs.extend(readers.map(|read| (to, read)));
+        }
         for inst in graph.insts.iter() {
             let Some(output) = inst.output else {
                 continue;
@@ -711,7 +766,10 @@ impl Solve<'_> {
 
     fn eval(&mut self, cell: Cell, step: Step) -> Evaluated {
         match cell.index().checked_sub(self.graph.insts.len()) {
-            Some(at) => self.eval_env(at, step),
+            Some(at) => match at.checked_sub(self.guards.envs.len()) {
+                Some(join) => self.eval_join(join, step),
+                None => self.eval_env(at, step),
+            },
             None => self.eval_inst(cell, step),
         }
     }
@@ -739,6 +797,25 @@ impl Solve<'_> {
         let moved = self.held[at].as_ref() != Some(&next);
         self.held[at] = Some(next);
         Evaluated { moved, above }
+    }
+
+    /// A join's word: what each edge's load can be under what that edge proves.
+    fn eval_join(&mut self, at: usize, step: Step) -> Evaluated {
+        let (join, slot) = (&self.joins[at], self.merged[at]);
+        let width = slot.width_bits();
+        let computed = (join.sources.iter())
+            .map(|(from, load)| {
+                let env = self.guards.along(*from, join.block);
+                read_at(self.read_under(env, *load), width)
+            })
+            .reduce(|left, right| left.join(&right))
+            .unwrap_or_else(|| StridedInterval::top(width));
+        let next = merge_step(slot, computed, step);
+        self.merged[at] = next;
+        Evaluated {
+            moved: next != slot,
+            above: next != computed,
+        }
     }
 
     /// `value` read under environment `env`.
@@ -786,15 +863,29 @@ impl Solve<'_> {
                 computed = computed.meet(&reread);
             }
         }
-        let next = match step {
-            Step::Ascend { head: true } if phi => slot.widen(&slot.join(&computed)),
-            Step::Ascend { .. } => slot.join(&computed),
-            Step::Descend { head: true } if phi => slot.refine(&slot.meet(&computed)),
-            Step::Descend { .. } => slot.meet(&computed),
+        // One whose word every edge brought is what they brought.
+        if let Some(join) = self.join_of.get(output) {
+            computed = computed.meet(&self.merged[*join]);
+        }
+        let next = match (phi, step) {
+            (true, _) => merge_step(slot, computed, step),
+            (false, Step::Ascend { .. }) => slot.join(&computed),
+            (false, Step::Descend { .. }) => slot.meet(&computed),
         };
         let (moved, above) = (next != slot, next != computed);
         self.state[output.0 as usize] = next;
         Evaluated { moved, above }
+    }
+}
+
+/// A merge's next range: widened going up and refined going down at a loop's head, where every
+/// dependency cycle passes one (doc/adr-fixpoint.md, "Weak topological order").
+fn merge_step(slot: StridedInterval, computed: StridedInterval, step: Step) -> StridedInterval {
+    match step {
+        Step::Ascend { head: true } => slot.widen(&slot.join(&computed)),
+        Step::Ascend { head: false } => slot.join(&computed),
+        Step::Descend { head: true } => slot.refine(&slot.meet(&computed)),
+        Step::Descend { head: false } => slot.meet(&computed),
     }
 }
 
@@ -957,10 +1048,12 @@ fn exact(
     crate::constant::fold_inst(graph, inst, |value| lookup(value).as_constant())
 }
 
-/// A value read at a width other than its own keeps its bounds where they fit and is otherwise unknown.
+/// A value read at a width other than its own keeps its bounds where they fit and is otherwise
+/// unknown; one with no values yet has none at any width.
 fn read_at(range: StridedInterval, width: u32) -> StridedInterval {
     match range.bounds() {
         _ if range.width_bits() == width => range,
+        _ if range.is_bottom() => StridedInterval::bottom(width),
         Some((low, high)) if high <= mask_of(width) => {
             StridedInterval::strided(width, range.stride().unwrap_or(1), low, high)
         }
@@ -1783,6 +1876,72 @@ mod tests {
         let blocks = [head, other_block, merge_block, SSABlock::new(exit, 16)];
         let (ranges, graph) = solve_over(&blocks, cfg);
         range_of(&ranges, &graph, &y)
+    }
+
+    /// Each way extends a byte, takes the low byte of that again and tests the one `tests` names.
+    fn low_byte_of_extensions(tests: [&str; 2]) -> StridedInterval {
+        let (entry, out, merge) = (0x1000, 0x1040, 0x1030);
+        let (word, low) = (var("word", 3, 4), var("low", 3, 1));
+        let mut blocks = vec![SSABlock::new(entry, 16)];
+        let mut sources = Vec::new();
+        for (version, (way, tested)) in (1..).zip([0x1010, 0x1020].into_iter().zip(tests)) {
+            let below = var("below", version, 1);
+            let (byte, own) = (var(&format!("byte{version}"), 0, 1), var("low", version, 1));
+            let mut block = SSABlock::new(way, 16);
+            block.push(crate::op::SSAOp::IntZExt {
+                dst: var("word", version, 4),
+                src: byte.clone(),
+            });
+            block.push(crate::op::SSAOp::Subpiece {
+                dst: own.clone(),
+                src: var("word", version, 4),
+                offset: 0,
+            });
+            block.push(crate::op::SSAOp::IntLess {
+                dst: below.clone(),
+                a: constant(9, 1),
+                b: if tested == "byte" { byte } else { own },
+            });
+            block.push(crate::op::SSAOp::CBranch {
+                target: constant(out, 8),
+                cond: below,
+            });
+            sources.push((way, var("word", version, 4)));
+            blocks.push(block);
+        }
+        let mut merged = SSABlock::new(merge, 16);
+        merged.push_phi(PhiNode {
+            dst: word.clone(),
+            sources,
+            canonical_storage: None,
+        });
+        merged.push(crate::op::SSAOp::Subpiece {
+            dst: low.clone(),
+            src: word,
+            offset: 0,
+        });
+        blocks.extend([merged, SSABlock::new(out, 16)]);
+        let leaves = |true_target, false_target| BlockTerminator::ConditionalBranch {
+            true_target,
+            false_target,
+        };
+        let shape = [
+            (entry, leaves(0x1010, 0x1020)),
+            (0x1010, leaves(out, merge)),
+            (0x1020, leaves(out, merge)),
+            (merge, BlockTerminator::Return),
+            (out, BlockTerminator::Return),
+        ];
+        let (ranges, graph) = solve_over(&blocks, cfg_of(entry, &shape));
+        range_of(&ranges, &graph, &low)
+    }
+
+    #[test]
+    fn a_test_of_a_byte_or_of_its_extensions_low_byte_bounds_both() {
+        for tests in [["low", "low"], ["byte", "byte"], ["low", "byte"]] {
+            let range = low_byte_of_extensions(tests);
+            assert_eq!(range.bounds(), Some((0, 9)), "{tests:?}");
+        }
     }
 
     /// gzip `main` `0x3b9a`: a table index reached from two tests, neither of whose edges dominates the dispatch.

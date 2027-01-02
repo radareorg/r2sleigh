@@ -1668,7 +1668,7 @@ fn a_redefined_temporary_stops_holding_the_frame_address() {
 }
 
 /// A machine with a stack pointer and a return address register, and the interface stating them.
-fn custom_frame() -> (ArchSpec, SourceFunctionInterface) {
+pub(super) fn custom_frame() -> (ArchSpec, SourceFunctionInterface) {
     let mut arch = ArchSpec::new("custom-frame");
     arch.addr_size = 8;
     arch.add_register(RegisterDef::new("custom_sp", 0x10, 8));

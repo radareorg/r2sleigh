@@ -83,7 +83,9 @@ step can spin.
 Lemma 1 (every dependency cycle has a phi in the head block of its smallest
 component) needs every source to dominate its reader: an operand, the
 comparison a select's arms are narrowed by, a reload's first load, and a guard
-environment's compared sides. The renumbering test
+environment's compared sides. A join of loads (`reload::Join`) reads over edges as
+a phi does, and its cell lies at the start of the join's block, so the lemma counts
+it as a phi. The renumbering test
 `values::a_renumbered_function_solves_to_the_same_ranges` failed on the FIFO
 it replaced (`p` read `[0,10]` or `[2,10]` by branch sense; base 46ce15d4a).
 

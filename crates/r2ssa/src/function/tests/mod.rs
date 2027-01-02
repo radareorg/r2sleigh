@@ -2,6 +2,7 @@ mod caller_slots;
 mod control;
 mod frame;
 mod interface;
+mod joins;
 mod lanes;
 mod lift;
 mod memory;

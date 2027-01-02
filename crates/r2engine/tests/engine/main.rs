@@ -28,6 +28,7 @@ mod gs;
 mod handed;
 mod header;
 mod imports;
+mod join_loads;
 mod kept_calls;
 mod lane_flow;
 mod language;
