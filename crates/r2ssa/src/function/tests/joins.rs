@@ -22,6 +22,9 @@ struct Shape {
     ways: [(Vec<R2ILOp>, Vec<R2ILOp>); 2],
     join: Vec<R2ILOp>,
     back: Option<(Vec<R2ILOp>, Vec<R2ILOp>)>,
+    out: Vec<R2ILOp>,
+    /// The address is merged in the entry, of two blocks above it.
+    merged_above: bool,
 }
 
 fn load(temp: u64, addr: Varnode, size: u32) -> R2ILOp {
@@ -101,11 +104,18 @@ fn both_guarded() -> Shape {
         ways: [way(FIRST, 15, 7), way(SECOND, 15, 9)],
         join: index(15),
         back: None,
+        out: vec![],
+        merged_above: false,
     }
 }
 
 /// The range of the widened index at the join.
 fn index_range(shape: Shape) -> Option<(u64, u64)> {
+    index_range_in(shape, JOIN)
+}
+
+/// The range of the index the block at `at` widens.
+fn index_range_in(shape: Shape, at: u64) -> Option<(u64, u64)> {
     let branch = |target| R2ILOp::CBranch {
         target: make_const(target, 8),
         cond: make_unique(0x45, 1),
@@ -136,22 +146,36 @@ fn index_range(shape: Shape) -> Option<(u64, u64)> {
         block(0x3650, second_after, Some(to(JOIN))),
         block(JOIN, shape.join, loops.then(|| taken(0x49, 0x3690))),
         block(0x3670, vec![], Some(leave.clone())),
-        block(OUT, vec![], Some(leave)),
+        block(OUT, shape.out, Some(leave)),
     ];
     if let Some((back, back_after)) = shape.back {
         blocks.push(block(0x3690, back, Some(branch(OUT))));
         blocks.push(block(0x36a0, back_after, Some(to(JOIN))));
     }
+    if shape.merged_above {
+        let from = |reg| vec![copy(MERGED, make_reg(reg, 8))];
+        let above = [
+            block(0x35c0, vec![], Some(taken(0x4a, 0x35e0))),
+            block(0x35d0, from(FIRST), Some(to(0x3600))),
+            block(0x35e0, from(SECOND), Some(to(0x3600))),
+        ];
+        blocks.splice(0..0, above);
+    }
+    widened_range(&blocks, at)
+}
+
+/// The range of the index the block at `at` widens.
+fn widened_range(blocks: &[R2ILBlock], at: u64) -> Option<(u64, u64)> {
     let (arch, interface) = super::stack::custom_frame();
     let arch = crate::Arch::from(arch);
-    let artifact = SsaArtifact::for_decompile_with_interface(&blocks, Some(&arch), interface)
+    let artifact = SsaArtifact::for_decompile_with_interface(blocks, Some(&arch), interface)
         .expect("the shape builds");
     let graph = artifact.graph();
     let widened = (graph.insts.iter()).find(|inst| {
         matches!(
             inst.payload,
             crate::graph::InstPayload::Op(SSAOp::IntZExt { .. })
-        ) && graph.block_id_for_addr(JOIN) == Some(inst.block)
+        ) && graph.block_id_for_addr(at) == Some(inst.block)
     })?;
     artifact.facts().values.get(widened.output?)?.bounds()
 }
@@ -175,6 +199,71 @@ fn a_byte_at_an_address_from_above_both_ways_is_bounded_at_the_join() {
         ops.remove(0);
     }
     assert_eq!(index_range(shape), Some((0, 9)));
+}
+
+/// The address is a merge of its own, above both ways: neither way names it by what was merged there.
+#[test]
+fn a_byte_at_an_address_merged_above_both_ways_is_bounded_at_the_join() {
+    let mut shape = both_guarded();
+    shape.merged_above = true;
+    for (ops, _) in &mut shape.ways {
+        ops.remove(0);
+    }
+    assert_eq!(index_range(shape), Some((0, 9)));
+}
+
+/// Both ways and the join each extend the low word of one address. The first of the three names their
+/// copy class, and it lies in one way, above neither the other nor the join.
+#[test]
+fn a_byte_at_an_address_each_block_computes_alike_is_bounded_at_the_join() {
+    let address = || {
+        [
+            low_of(0xb0, 4, make_reg(WHOLE, 8)),
+            R2ILOp::IntSExt {
+                dst: make_reg(MERGED, 8),
+                src: make_unique(0xb0, 4),
+            },
+        ]
+    };
+    let mut shape = both_guarded();
+    shape.entry = vec![
+        load(0x3a, make_reg(FIRST, 8), 8),
+        copy(WHOLE, make_unique(0x3a, 8)),
+    ];
+    for (ops, _) in &mut shape.ways {
+        ops.splice(0..1, address());
+    }
+    shape.join.splice(0..0, address());
+    assert_eq!(index_range(shape), Some((0, 9)));
+}
+
+/// The entry is a loop's head with one branch back to it, and the caller's way in tests nothing.
+#[test]
+fn a_loop_back_to_the_entry_bounds_nothing_there() {
+    let block = |addr, ops: Vec<R2ILOp>, last| R2ILBlock {
+        addr,
+        size: 0x10,
+        ops: ops.into_iter().chain([last]).collect(),
+        ..Default::default()
+    };
+    let leave = |cond| R2ILOp::CBranch {
+        target: make_const(OUT, 8),
+        cond,
+    };
+    let back = R2ILOp::Branch {
+        target: make_const(0x3600, 8),
+    };
+    let widened = widen(make_unique(0x58, 8), make_unique(0x52, 1));
+    let head = vec![load(0x52, make_reg(FIRST, 8), 1), widened];
+    let guarded = vec![load(0x42, make_reg(FIRST, 8), 1), above(9, 0x42, 1)];
+    let target = make_reg(0x20, 8);
+    let blocks = [
+        block(0x3600, head, leave(make_reg(0x48, 1))),
+        block(0x3610, guarded, leave(make_unique(0x45, 1))),
+        block(0x3620, vec![], back),
+        block(OUT, vec![], R2ILOp::Return { target }),
+    ];
+    assert_eq!(widened_range(&blocks, 0x3600), ANY);
 }
 
 /// The join also reads the bytes beside the guarded one, and only one way has a load of each.
@@ -284,13 +373,21 @@ fn a_loop_that_steps_a_bare_address_brings_the_byte_it_guards() {
     assert_eq!(index_range(shape), Some((0, 12)));
 }
 
+fn low_of(temp: u64, size: u32, src: Varnode) -> R2ILOp {
+    R2ILOp::Subpiece {
+        dst: make_unique(temp, size),
+        src,
+        offset: 0,
+    }
+}
+
+fn widen(dst: Varnode, src: Varnode) -> R2ILOp {
+    R2ILOp::IntZExt { dst, src }
+}
+
 /// Each way tests the low `size` bytes of its own value, and the join takes those of the merged one.
 fn low_bytes(tested: u32, read: u32) -> Shape {
-    let low = |temp, size| R2ILOp::Subpiece {
-        dst: make_unique(temp, size),
-        src: make_reg(WHOLE, 8),
-        offset: 0,
-    };
+    let low = |temp, size| low_of(temp, size, make_reg(WHOLE, 8));
     let way = |from: u64, limit| {
         let ops = vec![
             load(0x3a, make_reg(from, 8), 8),
@@ -309,6 +406,8 @@ fn low_bytes(tested: u32, read: u32) -> Shape {
         ways: [way(FIRST, 7), way(SECOND, 9)],
         join: vec![low(0x52, read), widened],
         back: None,
+        out: vec![],
+        merged_above: false,
     }
 }
 
@@ -322,6 +421,23 @@ fn low_bytes_each_way_tests_are_bounded_at_the_merge() {
     let mut written = low_bytes(1, 1);
     written.ways[0].1.push(store(0x50));
     assert_eq!(index_range(written), Some((0, 9)));
+}
+
+/// A vector register's own range is never stated, and its low byte's is.
+#[test]
+fn a_low_byte_of_sixteen_is_bounded_at_the_merge() {
+    let whole = || make_reg(WHOLE, 16);
+    let mut shape = low_bytes(1, 1);
+    for ((ops, _), from) in shape.ways.iter_mut().zip([FIRST, SECOND]) {
+        ops[0] = load(0xc0, make_reg(from, 8), 16);
+        ops[1] = R2ILOp::Copy {
+            dst: whole(),
+            src: make_unique(0xc0, 16),
+        };
+        ops[2] = low_of(0x42, 1, whole());
+    }
+    shape.join[0] = low_of(0x52, 1, whole());
+    assert_eq!(index_range(shape), Some((0, 9)));
 }
 
 #[test]
@@ -364,4 +480,100 @@ fn two_extensions_of_a_byte_share_its_low_byte_only() {
     };
     assert_eq!(signed(1, 9), Some((0, 9)));
     assert_eq!(signed(2, 0x90), Some((0, 0xffff)));
+}
+
+/// The way out is a join too: each way reaches it where its own byte is above its limit.
+#[test]
+fn each_of_two_joins_brings_its_own_edges_bounds() {
+    let mut shape = both_guarded();
+    shape.out = index(15);
+    assert_eq!(index_range(shape.clone()), Some((0, 9)));
+    assert_eq!(index_range_in(shape, OUT), Some((8, 0xff)));
+}
+
+#[test]
+fn a_test_of_a_low_part_of_a_low_part_is_a_test_of_the_value() {
+    let mut shape = low_bytes(1, 1);
+    for (ops, _) in &mut shape.ways {
+        ops[2] = low_of(0x42, 1, make_unique(0x80, 4));
+        ops.insert(2, low_of(0x80, 4, make_reg(WHOLE, 8)));
+    }
+    assert_eq!(index_range(shape), Some((0, 9)));
+}
+
+/// Below the test of one low byte, another low byte of the same value is bounded, of another is not.
+#[test]
+fn a_test_of_one_low_part_bounds_the_same_part_of_that_value_only() {
+    for (of, expected) in [(WHOLE, Some((0, 7))), (SECOND, ANY)] {
+        let mut shape = low_bytes(1, 1);
+        shape.ways[0].1 = vec![
+            low_of(0x80, 4, make_reg(of, 8)),
+            low_of(0x84, 1, make_unique(0x80, 4)),
+            widen(make_unique(0x88, 8), make_unique(0x84, 1)),
+        ];
+        assert_eq!(index_range_in(shape, 0x3620), expected);
+    }
+}
+
+/// The join reads the low byte of both extensions as well, which makes them one value at that size only.
+#[test]
+fn two_extensions_with_one_low_byte_stay_two_words() {
+    let (byte, zeros) = (make_unique(0x3a, 1), 0x80);
+    let stored = |temp| R2ILOp::Store {
+        space: SpaceId::Ram,
+        addr: make_reg(0x50, 8),
+        val: make_unique(temp, 1),
+        ordering: r2il::AccessOrdering::Plain,
+    };
+    let mut shape = low_bytes(2, 2);
+    shape.ways[0].0.insert(0, copy(zeros, make_reg(SECOND, 8)));
+    shape.ways[1].0 = vec![
+        load(0x3a, make_reg(SECOND, 8), 1),
+        R2ILOp::IntSExt {
+            dst: make_reg(WHOLE, 8),
+            src: byte.clone(),
+        },
+        widen(make_reg(zeros, 8), byte),
+        low_of(0x42, 2, make_reg(zeros, 8)),
+        above(0x90, 0x42, 2),
+    ];
+    let both = [
+        low_of(0x90, 1, make_reg(WHOLE, 8)),
+        low_of(0x94, 1, make_reg(zeros, 8)),
+        stored(0x90),
+        stored(0x94),
+    ];
+    shape.join.splice(0..0, both);
+    assert_eq!(index_range(shape), Some((0, 0xffff)));
+}
+
+/// sdb `0x41c3eb`: one way hands on a copy of a register and tests the low half of the register itself.
+#[test]
+fn a_test_of_a_low_part_bounds_a_copy_the_way_hands_on() {
+    let mut shape = low_bytes(4, 4);
+    shape.ways[1].0 = vec![
+        copy(WHOLE, make_reg(SECOND, 8)),
+        low_of(0x42, 4, make_reg(SECOND, 8)),
+        above(9, 0x42, 4),
+    ];
+    assert_eq!(index_range(shape), Some((0, 9)));
+}
+
+/// The loop brings its whole value, which has none yet when the join is first solved.
+#[test]
+fn a_loop_that_halves_the_low_byte_keeps_its_bound() {
+    let mut shape = low_bytes(1, 1);
+    let halved = R2ILOp::IntRight {
+        dst: make_reg(WHOLE, 8),
+        a: make_unique(0x88, 8),
+        b: make_const(1, 8),
+    };
+    let back = vec![
+        low_of(0x84, 1, make_reg(WHOLE, 8)),
+        widen(make_unique(0x88, 8), make_unique(0x84, 1)),
+        halved,
+        above(9, 0x48, 1),
+    ];
+    shape.back = Some((back, vec![]));
+    assert_eq!(index_range(shape), Some((0, 9)));
 }

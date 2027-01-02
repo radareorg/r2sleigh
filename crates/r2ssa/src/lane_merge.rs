@@ -1,7 +1,6 @@
 //! The low bytes of a register where paths meet: a path tests the low byte of its own value, and the
 //! merge names only the whole register (doc/adr-frame-model.md, "Low bytes at a merge").
 
-use crate::dense::IdMap;
 use crate::domtree::DomTree;
 use crate::graph::{BlockId, SsaGraph};
 use crate::op::SSAOp;
@@ -15,12 +14,6 @@ struct Lane {
     /// The value with every copy, extension and low part taken off.
     whole: ValueId,
     part: ValueId,
-}
-
-/// The low parts of a function's values, by size, then by the value each is the low bytes of.
-pub(crate) struct Lanes {
-    /// Ascending.
-    lanes: Vec<Lane>,
 }
 
 /// What each value was last found to be the low bytes of, and the size it was found for.
@@ -53,57 +46,32 @@ fn whole_of(graph: &SsaGraph, seen: &mut Seen, value: ValueId, size: u32) -> Val
     whole
 }
 
-impl Lanes {
-    /// The low 1, 2 and 4 bytes read of each value, and each merge's that an edge brings a part for:
-    /// O(V for each size + L log L + edges into the merges read, each with the lanes of what it brings).
-    pub(crate) fn of(graph: &SsaGraph, domtree: &DomTree) -> (Self, Vec<Join>) {
-        let low = |inst: &crate::graph::GraphInst| match &inst.payload {
-            InstPayload::Op(SSAOp::Subpiece { src, offset: 0, .. })
-                if graph.var(*src).size <= 8 =>
-            {
-                let part = inst.output?;
-                let (size, whole) = (graph.var(part).size, *src);
-                Some(Lane { size, whole, part })
-            }
-            _ => None,
-        };
-        let mut lanes = graph.insts.iter().filter_map(low).collect::<Vec<_>>();
-        lanes.sort_unstable();
-        let mut joins = Vec::new();
-        let mut all = Vec::with_capacity(lanes.len());
-        let mut seen = vec![None; graph.values.len()];
-        for sized in lanes.chunk_by_mut(|left, right| left.size == right.size) {
-            let size = sized[0].size;
-            for lane in sized.iter_mut() {
-                lane.whole = whole_of(graph, &mut seen, lane.whole, size);
-            }
-            sized.sort_unstable();
-            for read in sized.chunk_by(|left, right| left.whole == right.whole) {
-                joins.extend(merged(graph, domtree, sized, &mut seen, read));
-            }
-            all.extend_from_slice(sized);
+/// The join at each merge whose low bytes are read and that an edge brings a part for:
+/// O(V for each size + L log L + edges into the merges read, each with the lanes of what it brings).
+pub(crate) fn joins(graph: &SsaGraph, domtree: &DomTree) -> Vec<Join> {
+    let low = |inst: &crate::graph::GraphInst| match &inst.payload {
+        InstPayload::Op(SSAOp::Subpiece { src, offset: 0, .. }) => {
+            let part = inst.output?;
+            let (size, whole) = (graph.var(part).size, *src);
+            Some(Lane { size, whole, part })
         }
-        (Self { lanes: all }, joins)
-    }
-
-    /// Each lane by the first of the same bytes, or by the value itself where that is as narrow: one
-    /// value, so what a branch proves of one it proves of all.
-    pub(crate) fn same(&self, graph: &SsaGraph) -> IdMap<ValueId, ValueId> {
-        let mut same = IdMap::new(graph.values.len());
-        for equal in (self.lanes)
-            .chunk_by(|left, right| (left.size, left.whole) == (right.size, right.whole))
-        {
-            let Lane { size, whole, part } = equal[0];
-            let (first, rest) = match graph.var(whole).size == size {
-                true => (whole, equal),
-                false => (part, &equal[1..]),
-            };
-            for lane in rest {
-                same.insert(lane.part, first);
-            }
+        _ => None,
+    };
+    let mut lanes = graph.insts.iter().filter_map(low).collect::<Vec<_>>();
+    lanes.sort_unstable();
+    let mut joins = Vec::new();
+    let mut seen = vec![None; graph.values.len()];
+    for sized in lanes.chunk_by_mut(|left, right| left.size == right.size) {
+        let size = sized[0].size;
+        for lane in sized.iter_mut() {
+            lane.whole = whole_of(graph, &mut seen, lane.whole, size);
         }
-        same
+        sized.sort_unstable();
+        for read in sized.chunk_by(|left, right| left.whole == right.whole) {
+            joins.extend(merged(graph, domtree, sized, &mut seen, read));
+        }
     }
+    joins
 }
 
 /// The join at the merge the lanes `read` are the low bytes of: each edge brings its own lane where one is

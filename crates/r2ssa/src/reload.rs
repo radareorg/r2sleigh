@@ -6,11 +6,9 @@ use std::collections::BTreeMap;
 use crate::SSAOp;
 use crate::StackAddressBase;
 use crate::dense::{Csr, IdMap};
-use crate::domtree::DomTree;
 use crate::function::{DecompilePrepFacts, StackAddressRoot};
 use crate::graph::{BlockId, InstPayload, SsaGraph, ValueId};
 use crate::semantic::resolve_entry_stack_root;
-use crate::strided::StridedInterval;
 
 /// Widest access the held slots are searched for overlap at.
 const WIDEST: u32 = 64;
@@ -187,7 +185,7 @@ enum Visit {
 struct Rereads<'a> {
     graph: &'a SsaGraph,
     prep: Option<&'a DecompilePrepFacts>,
-    /// The place each load outside the exact frame reads, where another load or a join reads it.
+    /// The place each load outside the exact frame reads.
     places: IdMap<ValueId, usize>,
     found: IdMap<ValueId, ValueId>,
     joins: Joins,
@@ -283,7 +281,7 @@ struct Words<'a> {
     prep: &'a DecompilePrepFacts,
     /// Each plain load of at most `WIDEST` bytes, by its word.
     loads: Vec<(Key, ValueId)>,
-    /// Each load outside the exact frame whose place another load or a join reads, by its number.
+    /// The place each load outside the exact frame reads, by its number.
     places: IdMap<ValueId, usize>,
     count: usize,
 }
@@ -305,8 +303,8 @@ impl<'a> Words<'a> {
             else {
                 continue;
             };
-            let size = graph.value(out).map_or(0, |value| value.var.size);
-            if size > 0 && size <= WIDEST {
+            let size = graph.var(out).size;
+            if size <= WIDEST {
                 let key = match frame_slot(Some(prep), *addr, r2il::SpaceId::Ram) {
                     Some(root) => Key::Slot(root, size),
                     None => Key::Place(place_of(graph, prep, *addr, size)),
@@ -322,64 +320,42 @@ impl<'a> Words<'a> {
             places: IdMap::new(graph.values.len()),
             count: 0,
         };
-        let mut from = 0;
-        while from < words.loads.len() {
-            let run = words.run(from);
-            if run.len() > 1 {
-                words.number(run.clone());
+        let runs = (words.loads).chunk_by(|left, right| left.0 == right.0);
+        for run in runs.filter(|run| matches!(run[0].0, Key::Place(_))) {
+            for (_, load) in run {
+                words.places.insert(*load, words.count);
             }
-            from = run.end;
+            words.count += 1;
         }
         words
     }
 
-    /// The loads of the word the load at `from` is the first of.
-    fn run(&self, from: usize) -> std::ops::Range<usize> {
-        let key = self.loads[from].0;
-        from..from + self.loads[from..].partition_point(|(other, _)| *other <= key)
-    }
-
-    /// Where a path holds the word these loads read: a place gets its number here.
-    fn number(&mut self, run: std::ops::Range<usize>) -> Cell {
-        let (key, first) = self.loads[run.start];
-        if let Key::Slot(root, size) = key {
-            return Cell::Slot(root, size);
-        }
-        if let Some(place) = self.places.get(first) {
-            return Cell::Place(*place);
-        }
-        let place = self.count;
-        self.count += 1;
-        for at in run {
-            self.places.insert(self.loads[at].1, place);
-        }
-        Cell::Place(place)
-    }
-
     /// Where a path holds `key`; `None` where no load reads it. `O(log L)`.
-    fn cell(&mut self, key: Key) -> Option<Cell> {
-        let from = self.loads.partition_point(|(other, _)| *other < key);
-        (self.loads.get(from)?.0 == key).then(|| self.number(self.run(from)))
+    fn cell(&self, key: Key) -> Option<Cell> {
+        let at = (self.loads).binary_search_by_key(&key, |(other, _)| *other);
+        let (_, load) = self.loads[at.ok()?];
+        match key {
+            Key::Slot(root, size) => Some(Cell::Slot(root, size)),
+            Key::Place(_) => self.places.get(load).copied().map(Cell::Place),
+        }
     }
 
-    /// How the edges into `block` name the word that is `key` there; `None` where nothing proves one.
-    fn way(&self, key: Key, block: BlockId, domtree: &DomTree) -> Option<Way<'a>> {
+    /// How the edges into `block` name the word that is `key` there. A base defined in or below `block`
+    /// is the same word too: the edge that enters from outside has no load of it, so no join is proven.
+    fn way(&self, key: Key, block: BlockId) -> Way<'a> {
         let graph = self.graph;
         let Key::Place((Some(base), ..)) = key else {
-            return Some(Way::Same);
+            return Way::Same;
         };
         let Some(inst) = graph.def_inst(base).and_then(|inst| graph.inst(inst)) else {
-            return Some(Way::Same);
+            return Way::Same;
         };
-        let addr = |block: BlockId| graph.blocks[block.0 as usize].addr;
         match &inst.payload {
             InstPayload::Phi { predecessors } if inst.block == block => {
                 debug_assert_eq!(*predecessors, graph.blocks[block.0 as usize].predecessors);
-                Some(Way::Merged(graph.inputs(inst.id)))
+                Way::Merged(graph.inputs(inst.id))
             }
-            // Defined above every path into the block, so no path between two loads defines it again.
-            _ if domtree.strictly_dominates(addr(inst.block), addr(block)) => Some(Way::Same),
-            _ => None,
+            _ => Way::Same,
         }
     }
 
@@ -411,19 +387,17 @@ impl<'a> Words<'a> {
     }
 
     /// `key` read below `block`, with none of the block's edges taken yet.
-    fn entering(&mut self, key: Key, block: BlockId, domtree: &DomTree) -> Option<Entering<'a>> {
-        let way = self.way(key, block, domtree)?;
-        let (cell, row) = (self.cell(key)?, Vec::new());
+    fn entering(&self, key: Key, block: BlockId) -> Option<Entering<'a>> {
         Some(Entering {
             key,
-            way,
-            cell,
-            row,
+            way: self.way(key, block),
+            cell: self.cell(key)?,
+            row: Vec::new(),
         })
     }
 
     /// One edge of a block: it adds its cell to every word still held, and ends those it has no load of.
-    fn enter_by(&mut self, edge: usize, from: BlockId, words: &mut Vec<Entering<'a>>) {
+    fn enter_by(&self, edge: usize, from: BlockId, words: &mut Vec<Entering<'a>>) {
         words.retain_mut(|word| {
             let key = self.on_edge(word.key, word.way, edge);
             let cell = key.and_then(|key| self.cell(key));
@@ -434,16 +408,15 @@ impl<'a> Words<'a> {
 
     /// The joins a word read below them may be held at: every edge has a load of its word somewhere.
     /// `O(B + Q log L)` for `Q` edges over the words read below each join.
-    fn joins(&mut self, domtree: &DomTree) -> Joins {
+    fn joins(&self) -> Joins {
         let graph = self.graph;
         let roots = roots(graph);
         let mut wanted = (self.loads.iter())
-            .filter(|(key, _)| key.size() <= StridedInterval::MAX_WIDTH_BITS / 8)
             .filter_map(|(key, load)| {
                 let inst = graph.inst(graph.def_inst(*load)?)?;
                 let root = (*roots.get(inst.block.0 as usize)?)?;
-                let joins =
-                    root != graph.entry && graph.blocks[root.0 as usize].predecessors.len() > 1;
+                // No edge reaches the entry; any other chain begins where several edges meet.
+                let joins = !graph.blocks[root.0 as usize].predecessors.is_empty();
                 joins.then_some((root, *key))
             })
             .collect::<Vec<_>>();
@@ -453,7 +426,7 @@ impl<'a> Words<'a> {
         for wanted in wanted.chunk_by(|left, right| left.0 == right.0) {
             let block = wanted[0].0;
             let mut entering = (wanted.iter())
-                .filter_map(|(_, key)| self.entering(*key, block, domtree))
+                .filter_map(|(_, key)| self.entering(*key, block))
                 .collect::<Vec<_>>();
             let preds = graph.blocks[block.0 as usize].predecessors.iter();
             for (edge, from) in preds.enumerate() {
@@ -481,11 +454,11 @@ impl<'a> Words<'a> {
     }
 }
 
-/// The block a walk of single-predecessor chains continues from: none at the entry, which the caller
-/// enters too.
+/// The block a walk of single-predecessor chains continues from: none at the entry, which no edge
+/// reaches (`cfg::ENTRY_EDGE`).
 fn sole_predecessor(graph: &SsaGraph, block: BlockId) -> Option<BlockId> {
     match graph.blocks[block.0 as usize].predecessors[..] {
-        [only] if only != block && block != graph.entry => Some(only),
+        [only] => Some(only),
         _ => None,
     }
 }
@@ -518,19 +491,15 @@ fn roots(graph: &SsaGraph) -> Vec<Option<BlockId>> {
 }
 
 /// For each load that rereads a word unchanged, the load it rereads or the join it reads.
-pub(crate) fn reloads(
-    graph: &SsaGraph,
-    domtree: &DomTree,
-    prep: Option<&DecompilePrepFacts>,
-) -> Reloads {
+pub(crate) fn reloads(graph: &SsaGraph, prep: Option<&DecompilePrepFacts>) -> Reloads {
     let Some(facts) = prep else {
         return Reloads {
             rereads: IdMap::new(graph.values.len()),
             joins: Vec::new(),
         };
     };
-    let mut words = Words::of(graph, facts);
-    let joins = words.joins(domtree);
+    let words = Words::of(graph, facts);
+    let joins = words.joins();
     // A chain's first block starts with what its joins may hold: each block is entered once, and the
     // table is empty again when its tree is left.
     let mut held = Held {
@@ -572,14 +541,6 @@ pub(crate) fn reloads(
     Reloads {
         rereads: rereads.found,
         joins: rereads.joins.proven(),
-    }
-}
-
-impl Key {
-    const fn size(self) -> u32 {
-        match self {
-            Self::Slot(_, size) | Self::Place((.., size)) => size,
-        }
     }
 }
 
@@ -679,9 +640,9 @@ impl Rereads<'_> {
                 let Some(out) = output else {
                     return;
                 };
-                let size = graph.value(out).map_or(0, |value| value.var.size);
+                let size = graph.var(out).size;
                 let cell = match slot(*addr, *space) {
-                    Some(root) => (size > 0 && size <= WIDEST).then_some(Cell::Slot(root, size)),
+                    Some(root) => (size <= WIDEST).then_some(Cell::Slot(root, size)),
                     None => self.places.get(out).copied().map(Cell::Place),
                 };
                 if let Some(cell) = cell {

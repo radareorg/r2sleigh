@@ -407,9 +407,7 @@ impl Guards {
             let has_phis = (target.insts.iter())
                 .filter_map(|inst| graph.inst(*inst))
                 .any(|inst| matches!(inst.payload, InstPayload::Phi { .. }));
-            if (has_phis || merges[target.id.0 as usize])
-                && predicates.block_assumptions.contains_key(&target.addr)
-            {
+            if has_phis || merges[target.id.0 as usize] {
                 guards.edges_into(graph, function, target, &tests_from);
             }
         }
@@ -511,11 +509,9 @@ fn solve_counted(
     let Reloads {
         rereads: reloads,
         mut joins,
-    } = crate::reload::reloads(graph, function.domtree(), prep);
+    } = crate::reload::reloads(graph, prep);
     crate::reload::unite_classes(&mut class, &reloads);
-    let (lanes, merged) = crate::lane_merge::Lanes::of(graph, function.domtree());
-    crate::reload::unite_classes(&mut class, &lanes.same(graph));
-    joins.extend(merged);
+    joins.extend(crate::lane_merge::joins(graph, function.domtree()));
     let extended = zero_extended(graph, &class);
     let guards = Guards::of(graph, function, predicates, &class, &joins);
     let state = (graph.values.iter())
@@ -596,19 +592,14 @@ fn refused(
     match stop {
         Unsettled::RanPast { head, limit } => RangeRefusal::BoundBroken { head, limit },
         Unsettled::Stalled { block } => RangeRefusal::Stalled { block },
-        Unsettled::ReadBeforeWriter { cell } => match graph.inst(crate::InstId(cell.0)) {
-            Some(inst) => RangeRefusal::ReadBeforeWriter {
-                block: inst.block,
-                value: inst.output,
-            },
-            None => RangeRefusal::ReadBeforeWriter {
-                block: match guards.envs.get(cell.index() - graph.insts.len()) {
-                    Some(env) => env.block,
-                    None => joins[cell.index() - graph.insts.len() - guards.envs.len()].block,
-                },
-                value: None,
-            },
-        },
+        Unsettled::ReadBeforeWriter { cell } => {
+            let (block, value) = match Stated::by(cell, graph, guards) {
+                Stated::Inst(at) => (graph.insts[at].block, graph.insts[at].output),
+                Stated::Env(at) => (guards.envs[at].block, None),
+                Stated::Join(at) => (joins[at].block, None),
+            };
+            RangeRefusal::ReadBeforeWriter { block, value }
+        }
     }
 }
 
@@ -628,6 +619,25 @@ fn unsolved(graph: &SsaGraph, class: Vec<ValueId>, refusal: RangeRefusal) -> Val
         env_of: Vec::new(),
         envs: Vec::new(),
         refusal: Some(refusal),
+    }
+}
+
+/// What a cell of a solve states, by its place among its kind.
+enum Stated {
+    Inst(usize),
+    Env(usize),
+    Join(usize),
+}
+
+impl Stated {
+    fn by(cell: Cell, graph: &SsaGraph, guards: &Guards) -> Self {
+        let Some(at) = cell.index().checked_sub(graph.insts.len()) else {
+            return Self::Inst(cell.index());
+        };
+        match at.checked_sub(guards.envs.len()) {
+            Some(join) => Self::Join(join),
+            None => Self::Env(at),
+        }
     }
 }
 
@@ -720,7 +730,7 @@ impl Solve<'_> {
             let to = self.mu(at);
             for (from, load) in &join.sources {
                 let env = self.guards.along(*from, join.block);
-                let tested = (env != NO_ENV && narrowed(env, *load)).then(|| self.pi(env));
+                let tested = narrowed(env, *load).then(|| self.pi(env));
                 pairs.extend(
                     defined(*load)
                         .into_iter()
@@ -765,12 +775,10 @@ impl Solve<'_> {
     }
 
     fn eval(&mut self, cell: Cell, step: Step) -> Evaluated {
-        match cell.index().checked_sub(self.graph.insts.len()) {
-            Some(at) => match at.checked_sub(self.guards.envs.len()) {
-                Some(join) => self.eval_join(join, step),
-                None => self.eval_env(at, step),
-            },
-            None => self.eval_inst(cell, step),
+        match Stated::by(cell, self.graph, self.guards) {
+            Stated::Join(at) => self.eval_join(at, step),
+            Stated::Env(at) => self.eval_env(at, step),
+            Stated::Inst(_) => self.eval_inst(cell, step),
         }
     }
 
