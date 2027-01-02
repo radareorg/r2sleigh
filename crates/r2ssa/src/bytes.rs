@@ -428,6 +428,8 @@ pub(crate) struct Walk<'f, 'g> {
     bytes: crate::dense::IdMap<ValueId, ByteMask>,
     under: crate::dense::IdMap<ValueId, crate::edge_fold::Edges>,
     parents: crate::dense::IdMap<ValueId, ValueId>,
+    /// The only values walked, where stated.
+    among: Option<&'f crate::dense::IdSet<ValueId>>,
 }
 
 impl<'f, 'g> Walk<'f, 'g> {
@@ -441,7 +443,14 @@ impl<'f, 'g> Walk<'f, 'g> {
             bytes: crate::dense::IdMap::default(),
             under: crate::dense::IdMap::default(),
             parents: crate::dense::IdMap::default(),
+            among: None,
         }
+    }
+
+    /// The same walk, never entering a value outside `among`.
+    pub(crate) const fn among(mut self, among: Option<&'f crate::dense::IdSet<ValueId>>) -> Self {
+        self.among = among;
+        self
     }
 
     /// The bytes reached so far.
@@ -458,8 +467,11 @@ impl<'f, 'g> Walk<'f, 'g> {
         }
     }
 
-    /// `mask` without the bytes `value` is too narrow to hold.
+    /// `mask` without the bytes `value` is too narrow to hold; none of a value outside `among`.
     fn held(&self, value: ValueId, mask: ByteMask) -> ByteMask {
+        if (self.among).is_some_and(|among| !among.contains(value)) {
+            return ByteMask::NONE;
+        }
         (self.graph.value(value)).map_or(mask, |value| {
             mask.intersection(ByteMask::whole(value.var.size))
         })

@@ -1111,7 +1111,8 @@ pub(crate) fn release_undemanded_bytes(
         );
         return EditPlan::new();
     };
-    let demand = crate::demand::DemandedBytes::of(graph, &live_out, &held, Some(machine_context));
+    let demand =
+        crate::demand::DemandedBytes::of_inserts(graph, &live_out, &held, Some(machine_context));
     function.release_undemanded_insert_bases(graph, &demand)
 }
 

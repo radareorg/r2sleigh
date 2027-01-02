@@ -167,6 +167,8 @@ pub(crate) fn held_at_exits(graph: &SsaGraph, exits: &[u64]) -> Option<Vec<(Valu
     let blocks = graph.blocks.len();
     let mut overwritten =
         IdVec::<BlockId, IdSet<Extent>>::filled(blocks, IdSet::new(extents.len()));
+    // Each block's register writes, in order: the value, its extent and whether it fills that.
+    let mut defined = crate::dense::Csr::<BlockId, _>::with_capacity(blocks, graph.insts.len());
     let mut writes = Vec::new();
     for block in graph.blocks.iter() {
         for inst in &block.insts {
@@ -178,15 +180,13 @@ pub(crate) fn held_at_exits(graph: &SsaGraph, exits: &[u64]) -> Option<Vec<(Valu
                 r2il::refusal_evidence!("held-unplaced", "{:#x}: {}", block.addr, value.var);
                 return None;
             };
-            writes.extend(written.map(|(extent, whole)| (block.id, (value.id, extent, whole))));
+            writes.extend(written.map(|(extent, whole)| (value.id, extent, whole)));
         }
-    }
-    // Each block's register writes, in order: the value, its extent and whether it fills that.
-    let defined = crate::dense::Csr::<BlockId, _>::from_pairs(blocks, writes);
-    for block in graph.blocks.iter() {
-        for (_, extent, _) in defined.get(block.id).iter().filter(|(_, _, all)| *all) {
+        for (_, extent, _) in writes.iter().filter(|(_, _, all)| *all) {
             overwritten[block.id].insert(*extent);
         }
+        let row = defined.push_row(writes.drain(..));
+        debug_assert_eq!(row, block.id, "blocks are held in id order");
     }
     // The registers an exit past the block's end may read the block's last value of.
     let mut read = IdVec::<BlockId, IdSet<Extent>>::filled(blocks, IdSet::new(extents.len()));
@@ -251,6 +251,43 @@ pub(crate) struct ExitReads<'a> {
     pub(crate) passed: &'a [(ValueId, ByteMask)],
 }
 
+/// Each INSERT over a base that is no constant, whose demand a release asks.
+fn asked_inserts(
+    graph: &SsaGraph,
+) -> impl Iterator<Item = (&GraphInst, &crate::op::InsertOp<ValueId>)> {
+    (graph.insts.iter()).filter_map(|inst| match &inst.payload {
+        InstPayload::Op(SSAOp::Insert(insert)) => {
+            let asked = graph.var(insert.src).constant_bits().is_none();
+            asked.then_some((inst, &**insert))
+        }
+        _ => None,
+    })
+}
+
+/// Each result of an INSERT over a base that is no constant, and every value computed from one: a
+/// reader with an effect reads its inputs whatever becomes of its result, so none is followed
+/// past it but a call's. O(reads).
+fn reached_from_inserts(graph: &SsaGraph) -> IdSet<ValueId> {
+    let mut reached = IdSet::new(graph.values.len());
+    let results = asked_inserts(graph).filter_map(|(inst, _)| inst.output);
+    let mut pending = results.collect::<Vec<_>>();
+    while let Some(value) = pending.pop() {
+        if !reached.insert(value) {
+            continue;
+        }
+        for site in graph.use_sites(value) {
+            let Some(reader) = graph.inst(site.inst) else {
+                continue;
+            };
+            let takes_part = matches!(reader.payload, InstPayload::Op(SSAOp::CallUse { .. }));
+            if takes_part || !has_effect(reader) {
+                pending.extend(reader.output);
+            }
+        }
+    }
+    reached
+}
+
 impl DemandedBytes {
     /// The demand of `live_out` and of the `held` bytes the exits beside the returns read.
     pub(crate) fn of(
@@ -266,14 +303,53 @@ impl DemandedBytes {
         Self::of_returning(graph, live_out, exits, (&BTreeSet::new(), context))
     }
 
+    /// `of`, measured only at each result of an INSERT over a base that is no constant and what such a
+    /// result reaches, which alone decides its demand; any other value is stated whole.
+    pub(crate) fn of_inserts(
+        graph: &SsaGraph,
+        live_out: &ReturnReach,
+        held: &[(ValueId, ByteMask)],
+        context: Option<&crate::SourceMachineContext>,
+    ) -> Self {
+        let exits = ExitReads {
+            tails: held,
+            ..ExitReads::default()
+        };
+        let reached = reached_from_inserts(graph);
+        let asked = (&BTreeSet::new(), context);
+        let demand = Self::measured(graph, live_out, exits, asked, Some(&reached));
+        debug_assert!(
+            {
+                let whole = Self::of(graph, live_out, held, context);
+                let asked = asked_inserts(graph).filter_map(|(inst, _)| inst.output);
+                (reached.iter().chain(asked)).all(|value| demand.bytes(value) == whole.bytes(value))
+            },
+            "an INSERT's demand is not the whole closure's"
+        );
+        demand
+    }
+
     /// The same, where the exits read `exits`, no `ignored` read counts, and a call reads an argument
     /// at its callee's held lane (D366). One walk: the printed returns grow it last.
     pub(crate) fn of_returning(
         graph: &SsaGraph,
         live_out: &ReturnReach,
         exits: ExitReads<'_>,
-        (ignored, context): (&BTreeSet<UseSite>, Option<&crate::SourceMachineContext>),
+        asked: (&BTreeSet<UseSite>, Option<&crate::SourceMachineContext>),
     ) -> Self {
+        Self::measured(graph, live_out, exits, asked, None)
+    }
+
+    /// `of_returning`, walked only through `among`, which holds every reader's result of each value
+    /// it holds.
+    fn measured(
+        graph: &SsaGraph,
+        live_out: &ReturnReach,
+        exits: ExitReads<'_>,
+        (ignored, context): (&BTreeSet<UseSite>, Option<&crate::SourceMachineContext>),
+        among: Option<&IdSet<ValueId>>,
+    ) -> Self {
+        let within = |value: ValueId| among.is_none_or(|among| among.contains(value));
         let hands_back = |value: ValueId| {
             let storage = graph.value(value)?.canonical_storage?;
             let result = exits.result?;
@@ -287,6 +363,7 @@ impl DemandedBytes {
         let effects = graph
             .insts
             .iter()
+            .filter(|inst| graph.inputs(inst.id).iter().any(|input| within(*input)))
             .filter(|inst| has_effect(inst))
             .flat_map(|inst| {
                 let read = |(input_idx, _): &(usize, &ValueId)| {
@@ -308,12 +385,16 @@ impl DemandedBytes {
             });
         let whole = |(value, mask)| (value, mask, crate::edge_fold::ALL);
         let passed = exits.passed.iter().copied();
-        let mut walk = crate::bytes::Walk::new(graph, None);
+        let mut walk = crate::bytes::Walk::new(graph, None).among(among);
         let roots = (returned.chain(exits.tails.iter().copied()))
             .chain(passed.clone().filter(|_| !exits.unread))
             .chain(effects);
         walk.grow(roots.map(whole));
-        let mut bytes = vec![0; graph.values.len()];
+        let unmeasured = among.map_or(0, |_| u64::MAX);
+        let mut bytes = vec![unmeasured; graph.values.len()];
+        for value in among.into_iter().flat_map(IdSet::iter) {
+            bytes[value.0 as usize] = 0;
+        }
         for (value, mask) in walk.bytes().iter() {
             if let Some(slot) = bytes.get_mut(value.0 as usize) {
                 *slot = match mask {
@@ -356,14 +437,8 @@ impl SSAFunction {
     ) -> EditPlan {
         let mut plan = EditPlan::new();
         let mut minting = crate::value_table::Minting::new(self.values());
-        for inst in &graph.insts {
-            let InstPayload::Op(SSAOp::Insert(insert)) = &inst.payload else {
-                continue;
-            };
+        for (inst, insert) in asked_inserts(graph) {
             let base = graph.var(insert.src);
-            if base.constant_bits().is_some() {
-                continue;
-            }
             let (Some(output), Some((_, lane))) = (
                 inst.output,
                 inserted_lane(graph.var(insert.value), graph.var(insert.position)),
@@ -518,7 +593,7 @@ mod tests {
         let Some(held) = held_at_exits(graph, &open_exits(function, |_| false)) else {
             return false;
         };
-        let demand = DemandedBytes::of(graph, &live_out, &held, None);
+        let demand = DemandedBytes::of_inserts(graph, &live_out, &held, None);
         !(function.release_undemanded_insert_bases(graph, &demand)).is_empty()
     }
 
@@ -686,6 +761,55 @@ mod tests {
         walk.grow([(merged, ByteMask::All, 0b11)]);
         assert_eq!(read(&walk), [true, true]);
         assert_eq!(walk.closure().under.get(merged), Some(&0b11));
+    }
+
+    /// `mov [rsi], rax; mov al, cl; mov rdx, rax; mov [rsi], rdx; ret`: what the INSERT's result
+    /// reaches is measured as the whole closure measures it, and every other value is stated whole.
+    #[test]
+    fn a_demand_asked_at_the_inserts_is_the_whole_demand_there() {
+        let copy = |dst, src| R2ILOp::Copy { dst, src };
+        let store = |val| R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: reg(0x30, 8),
+            val,
+            ordering: r2il::AccessOrdering::Plain,
+        };
+        let block = R2ILBlock {
+            addr: 0x1000,
+            size: 4,
+            ops: vec![
+                store(reg(0, 8)),
+                copy(reg(0, 1), reg(0x8, 1)),
+                copy(reg(0x10, 8), reg(0, 8)),
+                store(reg(0x10, 8)),
+                R2ILOp::Return {
+                    target: reg(0x288, 8),
+                },
+            ],
+            ..R2ILBlock::default()
+        };
+        let function = SSAFunction::from_blocks_raw(&[block], Some(&x86_64_arch())).expect("ssa");
+        let graph = SsaGraph::from_function(&function);
+        let live_out = ReturnReach::over(&function, &graph, &[]);
+        let asked = DemandedBytes::of_inserts(&graph, &live_out, &[], None);
+        let every = DemandedBytes::of(&graph, &live_out, &[], None);
+        let (reached, outside): (Vec<_>, Vec<_>) = (graph.values.iter().map(|value| value.id))
+            .partition(|value| {
+                let inst = graph.def_inst(*value).and_then(|inst| graph.op(inst));
+                matches!(inst, Some(SSAOp::Insert(_)))
+                    || inst.is_some_and(|op| {
+                        matches!(op, SSAOp::Copy { .. }) && graph.var(*value).size == 8
+                    })
+            });
+        assert_eq!(reached.len(), 2, "the INSERT and the copy of its result");
+        for value in reached {
+            assert_eq!(every.bytes(value), 0xff, "{}", graph.var(value));
+            assert_eq!(asked.bytes(value), 0xff, "{}", graph.var(value));
+        }
+        assert!(!outside.is_empty());
+        for value in outside {
+            assert_eq!(asked.bytes(value), u64::MAX, "{}", graph.var(value));
+        }
     }
 
     /// A call that ends the body names its exit only where a statement proves its "never": none,
