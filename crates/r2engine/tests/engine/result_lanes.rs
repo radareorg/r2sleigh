@@ -625,6 +625,34 @@ fn a_tail_to_an_unstated_callee_reads_its_argument_registers_whole() {
     assert_eq!(demanded_of_narrow(&[0x48, 0x89, 0xc7]), Some(0xff));
 }
 
+/// `mov [rdi], r10; mov r10b, 1; <exit>`: whether demand is measured, and whether R10's entry
+/// bytes are still the base of the lane write.
+fn lane_write_before(exit: &[u8]) -> (bool, bool) {
+    let code = [&[0x4c, 0x89, 0x17, 0x41, 0xb2, 0x01], exit, &[0xcc; 16]].concat();
+    let size = 6 + exit.len() as u64;
+    let literal = Literal::of_code(Box::leak(code.into_boxed_slice()), &[("f", BASE, size)]);
+    let mut open = OpenProgram::of(literal);
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let artifact = prepared.artifact().shared_artifact();
+    let graph = artifact.graph();
+    let based = (graph.insts.iter()).any(|inst| match graph.op(inst.id) {
+        Some(r2ssa::SSAOp::Insert(insert)) => graph.var(insert.src).constant_bits().is_none(),
+        _ => false,
+    });
+    (artifact.facts().demanded.is_some(), based)
+}
+
+/// The renderer prints a zero for a value demand says nothing reads. A register only an unresolved
+/// jump may read is no such value: its bytes stay, and nothing measures them as unread (D998).
+#[test]
+fn a_register_only_an_unresolved_jump_reads_is_never_a_zero() {
+    let jump = lane_write_before(&[0xff, 0xe0]); // jmp rax
+    let back = lane_write_before(&[0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3]); // mov eax, 2; ret
+    assert_eq!((jump, back), ((false, true), (true, false)));
+    // ret: RAX holds nothing, so R10, the one register the body leaves written, is the result.
+    assert_eq!(lane_write_before(&[0xc3]), (true, true));
+}
+
 /// `narrow` of [`UNREAD_ABOVE`]; `calls`: `pxor xmm0, xmm0; call narrow; <call>; mov eax, 1; ret`.
 fn call_after_narrow(call: &[u8]) -> &'static [u8] {
     let mut code = [0xcc_u8; 0xa0];
