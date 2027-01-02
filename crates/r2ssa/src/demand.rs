@@ -180,10 +180,10 @@ pub(crate) fn held_at_exits(graph: &SsaGraph, exits: &[u64]) -> Option<Vec<(Valu
                 r2il::refusal_evidence!("held-unplaced", "{:#x}: {}", block.addr, value.var);
                 return None;
             };
+            if let Some((extent, true)) = written {
+                overwritten[block.id].insert(extent);
+            }
             writes.extend(written.map(|(extent, whole)| (value.id, extent, whole)));
-        }
-        for (_, extent, _) in writes.iter().filter(|(_, _, all)| *all) {
-            overwritten[block.id].insert(*extent);
         }
         let row = defined.push_row(writes.drain(..));
         debug_assert_eq!(row, block.id, "blocks are held in id order");
@@ -264,9 +264,8 @@ fn asked_inserts(
     })
 }
 
-/// Each result of an INSERT over a base that is no constant, and every value computed from one: a
-/// reader with an effect reads its inputs whatever becomes of its result, so none is followed
-/// past it but a call's. O(reads).
+/// Each result of an INSERT over a base that is no constant, and every value computed from one. Of the
+/// readers with an effect, whose inputs are read anyway, only a call is followed past. O(reads).
 fn reached_from_inserts(graph: &SsaGraph) -> IdSet<ValueId> {
     let mut reached = IdSet::new(graph.values.len());
     let results = asked_inserts(graph).filter_map(|(inst, _)| inst.output);

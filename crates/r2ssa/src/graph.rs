@@ -1045,9 +1045,8 @@ impl SsaGraph {
         graph
     }
 
-    /// This graph over `function` again, where an edit changed operands alone: which value an
-    /// operation reads, never an operation, its place, its result or a width (ROADMAP D1006).
-    /// The values are numbered anew and the places kept, so it is the graph built new. O(reads).
+    /// The graph built new over `function`, where an edit changed operands and no operation, place, result
+    /// or width: the places are kept and the values numbered anew (ROADMAP D1006). O(reads).
     pub(crate) fn renumbered(mut self, function: &SSAFunction) -> Self {
         let reads = self.use_sites.len();
         // What is numbered anew goes first, so one numbering is held at the peak.
